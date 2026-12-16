@@ -55,7 +55,7 @@ LLVMAOTPragmaPlugin class >> aotTargetForMethod: aCompiledMethod ifInvalid: inva
 	pragma := matching first.
 	pragma selector == #llvmAot ifTrue: [ ^ #all ].
 	target := pragma arguments first.
-	(self validTargets includes: target) ifTrue: [ ^ target ].
+	(self validTargets identityIncludes: target) ifTrue: [ ^ target ].
 	^ invalidBlock value:
 		  'Invalid <llvmAot:> target: expected #all, #native, or #wasm, got ' , target printString
 ]
@@ -113,7 +113,7 @@ LLVMAOTPragmaPlugin >> transform [
 		target := argNode isLiteralNode
 			          ifTrue: [ argNode value ]
 			          ifFalse: [ nil ].
-		(self class validTargets includes: target) ifFalse: [
+		(self class validTargets identityIncludes: target) ifFalse: [
 			self
 				signalCompileError:
 					'Invalid <llvmAot:> target: expected #all, #native, or #wasm, got '

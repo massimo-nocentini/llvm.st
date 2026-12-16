@@ -8,6 +8,7 @@ LLVMCompiler uninstall.      ""Unregister all <llvm*> parse plugins""
 LLVMCompiler compile: source in: MyClass.
 LLVMCompiler aotEligibilityFor: Integer >> #gcd:.
 LLVMCompiler aotAnnotatedMethods.
+LLVMCompiler jitAnnotatedMethods.
 LLVMCompiler exportAOTProfileTo: 'my_aot_profile.json'.
 ```
 
@@ -115,11 +116,35 @@ LLVMCompiler class >> isInstalled [
 	^ self plugins allSatisfy: [ :plugin | plugin isInstalled ]
 ]
 
+{ #category : 'analysis' }
+LLVMCompiler class >> jitAnnotatedMethods [
+	"Answer all installed local methods on registered classes and traits carrying a valid <llvmJit:> or <llvmJitNoOSR> pragma"
+
+	| result |
+	result := OrderedCollection new.
+	Smalltalk globals allClassesAndTraits do: [ :classOrTrait |
+		{ classOrTrait. classOrTrait classSide } do: [ :behavior |
+			behavior localMethods do: [ :method |
+				((LLVMJitPragmaPlugin jitModeForMethod: method) notNil or: [
+					 LLVMJitPragmaPlugin isNoOSRMethod: method ]) ifTrue: [
+					result add: method ] ] ] ].
+	^ result sorted: [ :a :b |
+		  (LLVMAOTProfileExporter methodDisplayNameFor: a)
+		  <= (LLVMAOTProfileExporter methodDisplayNameFor: b) ]
+]
+
+{ #category : 'analysis' }
+LLVMCompiler class >> jitHintsFor: aCompiledMethod [
+	"Answer a Dictionary describing the Pass 2 JIT pragma hints on aCompiledMethod (#mode -> #eager|#never|nil, #noOSR -> Boolean)"
+
+	^ LLVMJitPragmaPlugin jitHintsForMethod: aCompiledMethod
+]
+
 { #category : 'accessing' }
 LLVMCompiler class >> plugins [
 	"Ordered list of all OpalCompiler AST plugins managed by llvm.st"
 
-	^ { LLVMTailRecursionPlugin. LLVMAOTPragmaPlugin }
+	^ { LLVMTailRecursionPlugin. LLVMAOTPragmaPlugin. LLVMJitPragmaPlugin }
 ]
 
 { #category : 'installing' }
