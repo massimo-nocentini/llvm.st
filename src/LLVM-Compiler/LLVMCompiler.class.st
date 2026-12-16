@@ -11,6 +11,7 @@ LLVMCompiler aotAnnotatedMethods.
 LLVMCompiler jitAnnotatedMethods.
 LLVMCompiler inlineSelfAnnotatedMethods.
 LLVMCompiler exportAOTProfileTo: 'my_aot_profile.json'.
+LLVMCompiler auditAOTProfileFile: 'my_aot_profile.json'.
 ```
 
 Classes can also opt in locally without touching global compiler defaults:
@@ -64,6 +65,27 @@ LLVMCompiler class >> aotHintsFor: aCompiledMethod [
 	"Answer a Dictionary describing validated Pass 3 AOT pragma hints on aCompiledMethod (#target, #types, #unroll, #vectorize), or nil if malformed"
 
 	^ LLVMAOTPragmaPlugin aotHintsForMethod: aCompiledMethod
+]
+
+{ #category : 'auditing' }
+LLVMCompiler class >> auditAOTProfileFile: aFilePath [
+	"Audit all <llvmAot> methods in the image against the Pass 3 AOT profile JSON file at aFilePath and answer an LLVMAOTProfileAuditor"
+
+	^ LLVMAOTProfileAuditor auditFileNamed: aFilePath
+]
+
+{ #category : 'auditing' }
+LLVMCompiler class >> auditAOTProfileFile: aFilePath forTarget: aTargetSymbol [
+	"Audit all <llvmAot> methods matching aTargetSymbol (#all, #native, or #wasm) against the Pass 3 AOT profile JSON file at aFilePath and answer an LLVMAOTProfileAuditor. aTargetSymbol must match the target the profile was exported with."
+
+	^ LLVMAOTProfileAuditor auditFileNamed: aFilePath forTarget: aTargetSymbol
+]
+
+{ #category : 'auditing' }
+LLVMCompiler class >> auditAOTProfileJSON: aJSONString forTarget: aTargetSymbol [
+	"Audit all <llvmAot> methods matching aTargetSymbol (#all, #native, or #wasm) against aJSONString and answer an LLVMAOTProfileAuditor. aTargetSymbol must match the target the profile was exported with."
+
+	^ LLVMAOTProfileAuditor auditJSONString: aJSONString forTarget: aTargetSymbol
 ]
 
 { #category : 'exporting' }

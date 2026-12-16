@@ -24,9 +24,9 @@ nativeOnlyKernel: x
 - `<llvmAot>` (equivalent to `<llvmAot: #all>`): include the method in Pass 3 AOT profiles for both native (`x86_64`, `aarch64`) and WebAssembly (`wasm64`) builds.
 - `<llvmAot: #native>`: include only for native Pass 3 AOT builds.
 - `<llvmAot: #wasm>`: include only for WebAssembly Pass 3 AOT builds.
-- `<llvmAotType: #param as: #TypeName>`: specialize Pass 3 AOT codegen on `#self` or a method argument name for one of `#SmallInteger`, `#SmallFloat64`, `#Array`, `#ByteArray`, `#ByteString`.
+- `<llvmAotType: #param as: #TypeName>`: specialize Pass 3 AOT codegen on `#self` or a method argument name for one of `#SmallInteger`, `#SmallFloat64`, `#Array`, `#ByteArray`, `#ByteString`, `#Float32Array`, `#Float64Array`, `#WordArray`.
 - `<llvmAotUnroll: n>`: attach LLVM loop unroll metadata (`n` in `1..32`, where `1` means `llvm.loop.unroll.disable`).
-- `<llvmAotVectorize>`: attach LLVM loop vectorize metadata (`llvm.loop.vectorize.enable`).
+- `<llvmAotVectorize>`: enable Pass 3 AOT strip-mined auto-vectorization (and attach `llvm.loop.vectorize.enable` loop metadata) for eligible numeric and byte array loops.
 
 I do not rewrite method bytecodes. At compile time, I attach an Opal error notice (`OCCodeError` on Pharo 14+, `CodeError` on Pharo 12–13) if:
 - a method has duplicate `<llvmAot>` / `<llvmAot:>` pragmas;
@@ -283,7 +283,7 @@ LLVMAOTPragmaPlugin class >> validTargets [
 { #category : 'constants' }
 LLVMAOTPragmaPlugin class >> validTypeNames [
 
-	^ #( #SmallInteger #SmallFloat64 #Array #ByteArray #ByteString )
+	^ #( #SmallInteger #SmallFloat64 #Array #ByteArray #ByteString #Float32Array #Float64Array #WordArray )
 ]
 
 { #category : 'transforming' }

@@ -579,21 +579,24 @@ LLVMAOTSpecializationTest >> testSourcelessMethodHandling [
 
 { #category : 'tests' }
 LLVMAOTSpecializationTest >> testValidTypesSelfSubclassAndLoopHints [
-	"Valid <llvmAotType:as:> for all 5 allowed types, #self exact & subclass, multiple args, and <llvmAotUnroll: 1|4|32> + <llvmAotVectorize>"
+	"Valid <llvmAotType:as:> for all allowed types, #self exact & subclass, multiple args, and <llvmAotUnroll: 1|4|32> + <llvmAotVectorize>"
 
 	| cmAllArgs cmSelfExact cmSelfSub cmSelfFloat cmSelfStr cmUnroll1 cmUnroll32 cmVec |
 	self
 		assert: LLVMAOTPragmaPlugin validTypeNames
-		equals: #( #SmallInteger #SmallFloat64 #Array #ByteArray #ByteString ).
+		equals: #( #SmallInteger #SmallFloat64 #Array #ByteArray #ByteString #Float32Array #Float64Array #WordArray ).
 
 	cmAllArgs := LLVMAOTPragmaPlugin
-		             compile: 'allFive: a b: b c: c d: d e: e
+		             compile: 'allEight: a b: b c: c d: d e: e f: f g: g h: h
 	<llvmAot>
 	<llvmAotType: #a as: #SmallInteger>
 	<llvmAotType: #b as: #SmallFloat64>
 	<llvmAotType: #c as: #Array>
 	<llvmAotType: #d as: #ByteArray>
 	<llvmAotType: #e as: #ByteString>
+	<llvmAotType: #f as: #Float32Array>
+	<llvmAotType: #g as: #Float64Array>
+	<llvmAotType: #h as: #WordArray>
 	^ a'
 		             in: Object.
 	self
@@ -603,7 +606,10 @@ LLVMAOTSpecializationTest >> testValidTypesSelfSubclassAndLoopHints [
 				 '1' -> 'SmallFloat64'.
 				 '2' -> 'Array'.
 				 '3' -> 'ByteArray'.
-				 '4' -> 'ByteString' }).
+				 '4' -> 'ByteString'.
+				 '5' -> 'Float32Array'.
+				 '6' -> 'Float64Array'.
+				 '7' -> 'WordArray' }).
 
 	"Exact class match for #self"
 	cmSelfExact := LLVMAOTPragmaPlugin

@@ -51,6 +51,18 @@ LLVMInlineSelfPluginTest >> hasAnyClosureBytecode: aCompiledMethod [
 ]
 
 { #category : 'helpers' }
+LLVMInlineSelfPluginTest >> methodOrBlocks: aCompiledCode includesLiteral: aLiteral [
+
+	(aCompiledCode literals includes: aLiteral) ifTrue: [ ^ true ].
+	^ aCompiledCode literals anySatisfy: [ :lit |
+		  ((lit isKindOf: CompiledCode) and: [
+			   self methodOrBlocks: lit includesLiteral: aLiteral ]) or: [
+			  (lit isKindOf: BlockClosure) and: [
+				  lit compiledBlock notNil and: [
+					  self methodOrBlocks: lit compiledBlock includesLiteral: aLiteral ] ] ] ]
+]
+
+{ #category : 'helpers' }
 LLVMInlineSelfPluginTest >> newAnonymousSubclassOf: aSuperclass [
 
 	| cls |
@@ -1058,6 +1070,23 @@ LLVMInlineSelfPluginTest >> testImplicitSelfReturnInBlocksAndTransitiveInlining 
 		in: cls.
 
 	obj := cls new.
+	"Verify helpers were actually inlined (not left as uninlined sends)"
+	self deny: (self methodOrBlocks: cls >> #ifTrueUnchecked: includesLiteral: #touch:).
+	self assert: (self methodOrBlocks: cls >> #ifTrueUnchecked: includesLiteral: #add:).
+	self deny: (self hasAnyClosureBytecode: cls >> #ifTrueUnchecked:).
+	self assert: (self methodOrBlocks: cls >> #ifTrueChecked: includesLiteral: #add:).
+	self deny: (self methodOrBlocks: cls >> #collectUnchecked: includesLiteral: #touch:).
+	self assert: (self methodOrBlocks: cls >> #collectUnchecked: includesLiteral: #add:).
+	self assert: (self methodOrBlocks: cls >> #collectChecked: includesLiteral: #add:).
+	self deny: (self methodOrBlocks: cls >> #transitiveUnchecked: includesLiteral: #outer:).
+	self deny: (self methodOrBlocks: cls >> #transitiveUnchecked: includesLiteral: #touch:).
+	self assert: (self methodOrBlocks: cls >> #transitiveUnchecked: includesLiteral: #add:).
+	self deny: (self hasAnyClosureBytecode: cls >> #transitiveUnchecked:).
+	self assert: (self methodOrBlocks: cls >> #transitiveChecked: includesLiteral: #add:).
+	self deny: (self methodOrBlocks: cls >> #multiStmtBlock: includesLiteral: #touch:).
+	self assert: (self methodOrBlocks: cls >> #multiStmtBlock: includesLiteral: #add:).
+	self deny: (self hasAnyClosureBytecode: cls >> #multiStmtBlock:).
+
 	obj resetLog.
 	self assert: (obj ifTrueChecked: true) == obj.
 	self assert: (obj ifTrueChecked: false) isNil.
@@ -1154,7 +1183,7 @@ LLVMInlineSelfPluginTest >> testPerClassConfigureCompilerTracksDependenciesAndCl
 LLVMInlineSelfPluginTest >> testRecursiveAndForkedBlocksDoNotShareHoistedTemps [
 	"Regression C2: hoisted __inlK_* temps for call sites inside real (non-inlined) blocks MUST be declared inside the enclosing real block's own scope, never hoisted to method scope where recursive or concurrently forked activations would share a temp vector and clobber each other"
 
-	| cls obj fibAst |
+	| cls obj fibAst fibBlock |
 	cls := self newNamedSubclassOf: Object named: #LLVMInlRealBlockScopeFixture.
 	cls compile: 'add: a to: b
 	| sum |
@@ -1217,12 +1246,18 @@ LLVMInlineSelfPluginTest >> testRecursiveAndForkedBlocksDoNotShareHoistedTemps [
 	^ results'
 		in: cls.
 
-	"Verify hoisted __inl* temps are NOT placed in method-level temporaries of fibUnchecked:"
+	"Verify helpers were actually inlined and hoisted __inl* temps live in the enclosing real block (NOT method scope)"
+	self deny: (self methodOrBlocks: cls >> #fibUnchecked: includesLiteral: #add:to:).
+	self deny: (self methodOrBlocks: cls >> #forkedUnchecked: includesLiteral: #yieldCompute:).
+	self assert: (self methodOrBlocks: cls >> #forkedUnchecked: includesLiteral: #yield).
 	fibAst := cls compiler
 		          addParsePlugin: LLVMInlineSelfPlugin;
 		          source: (cls >> #fibUnchecked:) sourceCode;
 		          parse.
 	self assert: fibAst body temporaryNames asArray equals: #( #fib ).
+	fibBlock := fibAst body statements first value.
+	self assert: fibBlock isBlock.
+	self assert: (fibBlock body temporaryNames anySatisfy: [ :name | name beginsWith: '__inl' ]).
 
 	obj := cls new.
 	self assert: (obj fibUnchecked: 10) equals: 55.

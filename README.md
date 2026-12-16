@@ -79,6 +79,7 @@ sumUnchecked: n
 - **Automatic dependency tracking**: `LLVMInlineSelfPlugin install` (or `LLVMCompiler install`), as well as per-class opt-in (`LLVMCompiler configureCompiler:`), automatically subscribes to `SystemAnnouncer` (`MethodAdded`, `MethodModified`, `MethodRemoved`, `ClassRemoved`, `ClassModifiedClassDefinition`) so editing a direct or transitive helper or changing class definitions along the lookup chain automatically recompiles affected callers (with re-entrancy protection) and prunes removed classes. If a subclass later adds or inherits an override conflicting with an `#unchecked` caller, the announcement handler never raises an unhandled exception — it logs a warning to `Transcript` and gracefully recompiles the caller without inlining (restoring inlining automatically if the override is later removed). Discover annotated methods via `LLVMCompiler inlineSelfAnnotatedMethods`.
 - **Scope & limits**:
   - **`#unchecked` assumptions**: `#unchecked` verifies overrides against current subclasses (`allSubclasses`) and tracks `SystemAnnouncer` method/class-definition events, so it assumes no anonymous subclasses and no silent overrides installed via `addSelectorSilently:`.
+  - **Anonymous-class callers**: anonymous-class callers are not tracked in the dependency registry (so ephemeral anonymous classes are never leaked); editing a helper on an anonymous class does not automatically recompile its callers.
   - **Definition order**: unknown listed selectors are compile errors by design — define helpers before their callers, or install `LLVMCompiler` after loading packages (e.g., via Metacello) so all helpers exist when annotated methods are compiled/recompiled.
   - **Bytecode size & AOT keys**: inlining adds temporary slots and bytecode, which can push already-large methods past Pass 3 AOT's 512-byte limit and changes the method's bytecode FNV-1a key relative to pre-extracted profiles.
 
@@ -111,8 +112,8 @@ nativeOnlyKernel: x
 	...
 ```
 
-- **Supported `<llvmAotType: #param as: #TypeName>` types**: `#SmallInteger`, `#SmallFloat64`, `#Array`, `#ByteArray`, `#ByteString` (strict Symbol identity). `#param` must be `#self` or an exact method argument name (local temporaries are rejected); for `#self`, the type's class must be `methodClass` or a subclass of `methodClass`.
-- **Loop hints**: `<llvmAotUnroll: n>` accepts an integer `1..32` (`1` emits `llvm.loop.unroll.disable`); `<llvmAotVectorize>` emits `llvm.loop.vectorize.enable`. When combined with `<llvmAotType:as:>`, loop hints attach to that specialization entry; without `<llvmAotType:as:>`, they attach at the method entry's top level (`"aot_unroll"`, `"aot_vectorize"`).
+- **Supported `<llvmAotType: #param as: #TypeName>` types**: `#SmallInteger`, `#SmallFloat64`, `#Array`, `#ByteArray`, `#ByteString`, `#Float32Array`, `#Float64Array`, `#WordArray` (strict Symbol identity). `#param` must be `#self` or an exact method argument name (local temporaries are rejected); for `#self`, the type's class must be `methodClass` or a subclass of `methodClass` (e.g., `ArrayedCollection` / `SequenceableCollection` / `Object` or the exact array class).
+- **Loop hints & `<llvmAotVectorize>` strip-mined vectorization scope**: `<llvmAotUnroll: n>` accepts an integer `1..32` (`1` emits `llvm.loop.unroll.disable`); `<llvmAotVectorize>` emits `llvm.loop.vectorize.enable` and enables Pass 3 AOT strip-mined vectorization on typed `#Float32Array`, `#Float64Array`, `#WordArray`, and `#ByteArray` loops. Supported vectorizable kernels include elementwise maps (`+`, `-`, `*`, `/`, axpy, in-place scale), bitwise operations (`bitXor:`, `bitAnd:`), array copy, byte count-equal, and exact integer sums (`ByteArray` / `WordArray`). Floating-point elementwise operations preserve **bit-exact IEEE-754 semantics** (no unsafe fast-math reassociation); floating-point reductions (e.g., float sums and dot products) are intentionally deferred to preserve strict Smalltalk left-to-right IEEE-754 rounding. When combined with `<llvmAotType:as:>`, loop hints attach to that specialization entry; without `<llvmAotType:as:>`, they attach at the method entry's top level (`"aot_unroll"`, `"aot_vectorize"`).
 - **Compile-time validation** (`LLVMAOTPragmaPlugin < LLVMPragmaPlugin`, priority `90`): validates target symbols (`#all`, `#native`, `#wasm`), requires `<llvmAot>` or `<llvmAot:>` whenever `<llvmAotType:as:>`, `<llvmAotUnroll:>`, or `<llvmAotVectorize>` is present, rejects duplicate pragmas, rejects `<llvmAot>` on `<primitive: ...>` methods, and validates parameter names, `#self` class compatibility, type symbols, and unroll bounds via Opal error notices (honoring requestors, `failBlock:`, and `permitFaulty:`). Composes cleanly with `<llvmInlineSelf:>`, `<llvmTailRecursive>`, and `<llvmJit:>` on the same method.
 - **In-image inspection, discovery & JSON export** (`LLVMAOTProfileExporter`, zero external JSON dependencies):
 
@@ -126,6 +127,33 @@ exporter skipped.   "Ineligible or malformed methods with diagnostic reasons"
 ```
 
 - **Deterministic deduplication & `pharo-vm` integration**: bytecode-identical twins merge their `"specializations"` by exact `"types"` signature (sorted by descending `types` arity, then `'self'` first followed by ascending numeric argument indices `0, 1, 2, ...`, capped at 4) using "absent means no opinion" hint-merging (`unroll` conflicts dropped order-independently, `vectorize` opt-in union). `src/llvmir/tools/extract_aot_profile.py` discovers `<llvmAot*>` methods alongside `CURATED_METHODS` (or standalone with `--pragmas-only`, mergeable via `--merge-profile my_aot_profile.json`, filterable via `--target native|wasm`), and `lower_pass3_aot.py` emits guarded specialized clones and LLVM loop metadata.
+
+### In-Image AOT Profile Drift Auditor (`LLVMAOTProfileAuditor`) & `pharo-vm` CI/Batteries Integration
+Detects bytecode, header, duplicate-entry, derived-field, hash, or pragma-metadata drift between a live Pharo image and a pre-extracted Pass 3 AOT profile JSON (zero external JSON dependencies):
+
+```smalltalk
+"Audit a combined (#all) profile such as aot_core_profile.json:"
+auditor := LLVMCompiler auditAOTProfileFile: 'my_aot_profile.json'.
+auditor := LLVMCompiler auditAOTProfileJSON: jsonString forTarget: #all.
+
+"Target-specific profiles must be audited with the matching target (#wasm or #native):"
+(LLVMCompiler exportAOTProfileForTarget: #wasm sourceTag: 'my-app')
+	writeToFileNamed: 'my_wasm_aot_profile.json'.
+auditor := LLVMCompiler auditAOTProfileFile: 'my_wasm_aot_profile.json' forTarget: #wasm.
+
+auditor isClean.        "true when drifted isEmpty and ineligible isEmpty"
+auditor matchRate.      "0.0..100.0 (100.0 when 0 eligible methods)"
+auditor matched.        "Matching (header_oop, bytecodes, fnv1a_64, target, loop/specialization hints)"
+auditor drifted.        "Missing, duplicate, bytecode/header-changed (e.g. post-<llvmInlineSelf:> helper edit), derived-field, or hint-drifted entries"
+auditor ineligible.     "<llvmAot> methods failing eligibility or pragma validation (e.g. >512 bytes, primitives)"
+auditor unreferenced.   "Profile entries not among the audited <llvmAot> methods (e.g. curated VM kernels or deleted <llvmAot> methods; does not fail isClean)"
+```
+
+- **Target matching (`forTarget:`)**: `forTarget:` must match the target the profile was exported with (`#all` for a combined profile like `aot_core_profile.json`, `#wasm` for a `--target wasm` profile, `#native` for a `--target native` profile), because `#native` and `#wasm` bytecode-identical twins merge into a single `'all'` entry with combined specializations in `#all` exports. Deleted `<llvmAot>` methods appear in `unreferenced` without failing `isClean`.
+- **Strict RFC 8259 JSON parser & schema checks**: built directly into `LLVMAOTProfileAuditor` (handles objects, arrays, standard escapes including `\uXXXX` and UTF-16 surrogates, integers and full RFC 8259 floats including `E`/`e+`/`-0.0` with safe exponent overflow/underflow bounds, booleans, `null`), flagging duplicate `(header_oop, bytecodes)` entries, derived field mismatches (`num_args`, `num_temps`, `num_literals`, `bc_start`, `bc_len`), and invalid non-integer `aot_unroll` / non-boolean `aot_vectorize` types as drift while normalizing integer or hex `header_oop` and `fnv1a_64` values.
+- **Offline CI drift check (`pharo-vm`)**: CI runs `src/llvmir/tools/check_aot_profile_drift.py --check-pragmas --min-match-rate 95.0` (enforcing the curated match-rate threshold alongside a 100% default pragma match gate when `<llvmAot>` methods are present, including specialization and loop-hint metadata) against checked-in Pass 3 AOT profiles.
+- **Batteries image integration (`BATTERIES_LLVM`)**: `pharo-vm`'s Batteries build supports `BATTERIES_LLVM=tonel:///path/to/llvm.st/src` (with optional `BATTERIES_LLVM_GROUPS`) to load `llvm.st` into the Batteries image (`packaging/batteries/load.st`) and run smoke checks plus `LLVM-Compiler-Tests` (`packaging/batteries/smoke.st`).
+- **Real-world kernel showcase (`LLVMRealWorldKernelsTest`)**: verifies Smalltalk-level reference semantics, `<llvmInlineSelf:>` inlining and `<llvmTailRecursive>` `O(1)` stack-depth verification, Pass 3 AOT eligibility, profile JSON export, and drift auditing across four practical kernels: an `fzf.st`-style fuzzy subsequence & ASCII case-fold scanner (`<llvmInlineSelf: #(asciiLower:) mode: #unchecked>` + `<llvmAot>` + `<llvmAotType:as:>` + `<llvmAotUnroll:>`), ARGB `WordArray` alpha masking (`16r00FFFFFF` — Pharo `Form` pixel layout) & `ByteArray` XOR/sum checksums (`<llvmAotVectorize>`), 2D Affine / Roassal `Float32Array` & `Float64Array` batch coordinate transforms (bit-exact IEEE-754), and an `O(1)`-stack tail-recursive accumulator fold (`<llvmTailRecursive>` + `<llvmJit: #eager>`).
 
 ### `<llvmJit:>` & `<llvmJitNoOSR>` (`LLVMJitPragmaPlugin` + `pharo-vm` Pass 2 JIT)
 Per-method runtime hints read directly by `pharo-vm`'s Pass 2 Copy-and-Patch JIT (`src/llvmir/src/jit_pass2.inc` & `runtime_bridge.inc`):
@@ -167,8 +195,8 @@ LLVMCompiler aotEligibilityFor: SmallInteger >> #+.
 
 ## Packages & Groups
 
-- `LLVM-Compiler` (group `Core`): `LLVMCompiler`, `LLVMPragmaPlugin`, `LLVMInlineSelfPlugin`, `LLVMTailRecursionPlugin`, `LLVMAOTPragmaPlugin`, `LLVMJitPragmaPlugin`, `LLVMAOTEligibility`, `LLVMAOTProfileExporter`
-- `LLVM-Compiler-Tests` (group `Tests`): `LLVMInlineSelfPluginTest`, `LLVMTailRecursionPluginTest`, `LLVMAOTEligibilityTest`, `LLVMAOTProfileExporterTest`, `LLVMAOTSpecializationTest`, `LLVMJitPragmaPluginTest`
+- `LLVM-Compiler` (group `Core`): `LLVMCompiler`, `LLVMPragmaPlugin`, `LLVMInlineSelfPlugin`, `LLVMTailRecursionPlugin`, `LLVMAOTPragmaPlugin`, `LLVMJitPragmaPlugin`, `LLVMAOTEligibility`, `LLVMAOTProfileExporter`, `LLVMAOTProfileAuditor`
+- `LLVM-Compiler-Tests` (group `Tests`): `LLVMInlineSelfPluginTest`, `LLVMTailRecursionPluginTest`, `LLVMAOTEligibilityTest`, `LLVMAOTProfileExporterTest`, `LLVMAOTProfileAuditorTest`, `LLVMAOTSpecializationTest`, `LLVMAOTVectorizationTest`, `LLVMJitPragmaPluginTest`, `LLVMRealWorldKernelsTest`
 - `default`: `Core` and `Tests`
 
 ## License
