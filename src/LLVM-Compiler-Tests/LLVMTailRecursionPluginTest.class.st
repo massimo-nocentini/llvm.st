@@ -19,7 +19,7 @@ Class {
 	#name : 'LLVMTailRecursionPluginTest',
 	#superclass : 'TestCase',
 	#instVars : [
-		'wasInstalled',
+		'previouslyInstalledPlugins',
 		'anonymousClasses',
 		'temporaryGlobalClasses'
 	],
@@ -90,8 +90,8 @@ LLVMTailRecursionPluginTest >> newNamedSubclassOf: aSuperclass named: aSymbol in
 LLVMTailRecursionPluginTest >> setUp [
 
 	super setUp.
-	wasInstalled := LLVMTailRecursionPlugin isInstalled.
-	LLVMTailRecursionPlugin uninstall.
+	previouslyInstalledPlugins := LLVMCompiler plugins select: #isInstalled.
+	LLVMCompiler uninstall.
 	anonymousClasses := OrderedCollection new.
 	temporaryGlobalClasses := OrderedCollection new
 ]
@@ -104,9 +104,10 @@ LLVMTailRecursionPluginTest >> tearDown [
 			(Smalltalk globals at: cls name ifAbsent: [ nil ]) == cls ifTrue: [
 				cls removeFromSystem ] ] ].
 	temporaryGlobalClasses := nil.
-	wasInstalled
-		ifTrue: [ LLVMTailRecursionPlugin install ]
-		ifFalse: [ LLVMTailRecursionPlugin uninstall ].
+	LLVMCompiler uninstall.
+	previouslyInstalledPlugins ifNotNil: [
+		previouslyInstalledPlugins do: #install ].
+	previouslyInstalledPlugins := nil.
 	anonymousClasses := nil.
 	super tearDown
 ]

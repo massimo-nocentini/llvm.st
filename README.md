@@ -56,6 +56,36 @@ gcd: a with: b
 
 Use `<llvmTailRecursive>` (`#checked`) by default — on exact-class calls the guard is a single `==` check and on deep loops the subclass fallback is amortized to noise. Use `<llvmTailRecursive: #unchecked>` for very shallow hot methods inherited across a subclass hierarchy when overrides are intentionally disallowed.
 
+### `<llvmAot>` & Pass 3 AOT Profile Exporter (`LLVMAOTPragmaPlugin`, `LLVMAOTProfileExporter`)
+Declaratively pin hot Pure-Smalltalk kernels into `pharo-vm`'s Pass 3 Offline Whole-Method AOT builds (native and/or WebAssembly) instead of relying solely on curated lists or `MessageTally` profiling:
+
+```smalltalk
+hotKernel: x
+	<llvmAot>            "both native (x86_64/aarch64) and WebAssembly"
+	...
+
+wasmOnlyKernel: x
+	<llvmAot: #wasm>     "WebAssembly Pass 3 AOT only"
+	...
+
+nativeOnlyKernel: x
+	<llvmAot: #native>   "Native Pass 3 AOT only"
+	...
+```
+
+- **Compile-time validation** (`LLVMAOTPragmaPlugin < LLVMPragmaPlugin`): validates target symbols (`#all`, `#native`, `#wasm`), rejects duplicate `<llvmAot>` pragmas, and rejects `<llvmAot>` on `<primitive: ...>` methods via Opal error notices (honoring requestors, `failBlock:`, and `permitFaulty:`). Composes cleanly with `<llvmTailRecursive>` on the same method.
+- **In-image discovery & JSON export** (`LLVMAOTProfileExporter`, zero external JSON dependencies):
+
+```smalltalk
+LLVMCompiler aotAnnotatedMethods.
+LLVMCompiler aotAnnotatedMethodsForTarget: #wasm.
+exporter := LLVMCompiler exportAOTProfileTo: 'my_aot_profile.json'.
+exporter entries.   "Eligible, deduplicated entries (max 512)"
+exporter skipped.   "Ineligible or malformed methods with diagnostic reasons"
+```
+
+- **`pharo-vm` integration**: `src/llvmir/tools/extract_aot_profile.py` automatically discovers `<llvmAot>` / `<llvmAot:>` methods alongside `CURATED_METHODS` (or standalone with `--pragmas-only`, mergeable via `--merge-profile my_aot_profile.json`, filterable via `--target native|wasm`), and `lower_pass3_aot.py` respects per-entry `"aot_target"` (`"all"`, `"native"`, `"wasm"`).
+
 ### Pass 3 AOT Eligibility Inspector (`LLVMAOTEligibility`)
 Inspects any `CompiledMethod` directly in Pharo against `pharo-vm`'s Pass 3 Offline Whole-Method AOT validator rules (`extract_aot_profile.py` / `lower_pass3_aot.py`), including SistaV1 header/trailer checks, bytecode length (`1..512`), opcode & `extA`/`extB` whitelists, static CFG/stack-depth verification (`<= 48`), runtime bailout warnings (`thisContext`, full closures), backward-jump OSR detection, and the exact 64-bit FNV-1a content hash (`fnv1a_64`). Note that `isEligible` reports whether the method passes the SistaV1 eligibility validator — not whether it is already compiled into a particular VM binary's curated AOT profile:
 
@@ -69,15 +99,15 @@ LLVMCompiler aotEligibilityFor: SmallInteger >> #+.
 
 ## Roadmap (`<llvm*>` Pragma Vocabulary)
 
-- **OpalCompiler AST plugins**: `<llvmTailRecursive>`, `<llvmInlineSelf:>`, `<llvmHoistInvariants>`, `<llvmSimdDispatch>`
-- **Pass 3 Offline Whole-Method AOT** (`pharo-vm`): `<llvmAot>`, `<llvmAot: #wasm>`, `<llvmAotType:as:>`, `<llvmAotSpecialize:>`, `<llvmAotInline>` / `<llvmAotNoInline>`, `<llvmAotUnroll:>`, `<llvmAotVectorize>`
+- **OpalCompiler AST plugins**: `<llvmTailRecursive>` (done), `<llvmInlineSelf:>`, `<llvmHoistInvariants>`, `<llvmSimdDispatch>`
+- **Pass 3 Offline Whole-Method AOT** (`pharo-vm`): `<llvmAot>` / `<llvmAot: #native|#wasm|#all>` (done), `<llvmAotType:as:>`, `<llvmAotSpecialize:>`, `<llvmAotInline>` / `<llvmAotNoInline>`, `<llvmAotUnroll:>`, `<llvmAotVectorize>`
 - **Pass 2 Copy-and-Patch JIT** (`pharo-vm`): `<llvmJit: #eager>` / `<llvmJit: #never>`, `<llvmJitNoOSR>`, `<llvmJitInline>`
 - **Slang / Stage 3 SIMD** (`pharo-vm`): `<llvmSimd:>`, `<llvmIntrinsic:>`, `<llvmNoAlias>`, `<llvmCold>`, `<llvmFPContract:>`
 
 ## Packages & Groups
 
-- `LLVM-Compiler` (group `Core`): `LLVMCompiler`, `LLVMPragmaPlugin`, `LLVMTailRecursionPlugin`, `LLVMAOTEligibility`
-- `LLVM-Compiler-Tests` (group `Tests`): `LLVMTailRecursionPluginTest`, `LLVMAOTEligibilityTest`
+- `LLVM-Compiler` (group `Core`): `LLVMCompiler`, `LLVMPragmaPlugin`, `LLVMTailRecursionPlugin`, `LLVMAOTPragmaPlugin`, `LLVMAOTEligibility`, `LLVMAOTProfileExporter`
+- `LLVM-Compiler-Tests` (group `Tests`): `LLVMTailRecursionPluginTest`, `LLVMAOTEligibilityTest`, `LLVMAOTProfileExporterTest`
 - `default`: `Core` and `Tests`
 
 ## License

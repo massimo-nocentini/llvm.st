@@ -7,6 +7,8 @@ LLVMCompiler isInstalled.
 LLVMCompiler uninstall.      ""Unregister all <llvm*> parse plugins""
 LLVMCompiler compile: source in: MyClass.
 LLVMCompiler aotEligibilityFor: Integer >> #gcd:.
+LLVMCompiler aotAnnotatedMethods.
+LLVMCompiler exportAOTProfileTo: 'my_aot_profile.json'.
 ```
 
 Classes can also opt in locally without touching global compiler defaults:
@@ -24,10 +26,53 @@ Class {
 }
 
 { #category : 'analysis' }
+LLVMCompiler class >> aotAnnotatedMethods [
+	"Answer all installed local methods on registered classes and traits carrying a valid <llvmAot> or <llvmAot:> pragma"
+
+	^ self aotAnnotatedMethodsForTarget: #all
+]
+
+{ #category : 'analysis' }
+LLVMCompiler class >> aotAnnotatedMethodsForTarget: aTargetSymbol [
+	"Answer all installed local methods on registered classes and traits carrying a valid <llvmAot> pragma applicable to aTargetSymbol (#all, #native, or #wasm)"
+
+	| result |
+	(LLVMAOTPragmaPlugin validTargets includes: aTargetSymbol) ifFalse: [
+		self error: 'Invalid AOT target: expected #all, #native, or #wasm, got ' , aTargetSymbol printString ].
+	result := OrderedCollection new.
+	Smalltalk globals allClassesAndTraits do: [ :classOrTrait |
+		{ classOrTrait. classOrTrait classSide } do: [ :behavior |
+			behavior localMethods do: [ :method |
+				(LLVMAOTPragmaPlugin method: method matchesTarget: aTargetSymbol) ifTrue: [
+					result add: method ] ] ] ].
+	^ result sorted: [ :a :b |
+		  (LLVMAOTProfileExporter methodDisplayNameFor: a)
+		  <= (LLVMAOTProfileExporter methodDisplayNameFor: b) ]
+]
+
+{ #category : 'analysis' }
 LLVMCompiler class >> aotEligibilityFor: aCompiledMethod [
 	"Inspect aCompiledMethod against pharo-vm Pass 3 Offline Whole-Method AOT eligibility rules and answer an LLVMAOTEligibility report"
 
 	^ LLVMAOTEligibility check: aCompiledMethod
+]
+
+{ #category : 'exporting' }
+LLVMCompiler class >> exportAOTProfileForTarget: aTargetSymbol sourceTag: aTagString [
+	"Build and answer an LLVMAOTProfileExporter for all <llvmAot> methods matching aTargetSymbol (#all, #native, or #wasm)"
+
+	^ LLVMAOTProfileExporter
+		  forSystemTarget: aTargetSymbol
+		  sourceTag: aTagString
+]
+
+{ #category : 'exporting' }
+LLVMCompiler class >> exportAOTProfileTo: aFilePath [
+	"Export all eligible <llvmAot> methods in the image to aFilePath as Pass 3 AOT profile JSON and answer the exporter"
+
+	^ (self exportAOTProfileForTarget: #all sourceTag: 'pharo')
+		  writeToFileNamed: aFilePath;
+		  yourself
 ]
 
 { #category : 'accessing' }
@@ -74,15 +119,15 @@ LLVMCompiler class >> isInstalled [
 LLVMCompiler class >> plugins [
 	"Ordered list of all OpalCompiler AST plugins managed by llvm.st"
 
-	^ { LLVMTailRecursionPlugin }
+	^ { LLVMTailRecursionPlugin. LLVMAOTPragmaPlugin }
 ]
 
 { #category : 'installing' }
 LLVMCompiler class >> uninstall [
-	"Unregister all <llvm*> OpalCompiler parse plugins"
+	"Unregister all <llvm*> OpalCompiler parse plugins in reverse order (removing validation plugins before bytecode-recompiling plugins)"
 
 	<script>
-	self plugins do: [ :plugin | plugin uninstall ]
+	self plugins reverseDo: [ :plugin | plugin uninstall ]
 ]
 
 { #category : 'class initialization' }
