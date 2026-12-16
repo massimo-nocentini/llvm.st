@@ -101,9 +101,9 @@ LLVMAOTEligibility class >> supportedExtAOpcodes [
 
 { #category : 'constants' }
 LLVMAOTEligibility class >> supportedExtBOpcodes [
-	"Opcodes that accept extB in extract_aot_profile.py / lower_pass3_aot.py"
+	"Opcodes that accept extB in extract_aot_profile.py / lower_pass3_aot.py (op 234 requires extB in 0..31)"
 
-	^ #( 232 237 238 239 )
+	^ #( 232 234 237 238 239 )
 ]
 
 { #category : 'constants' }
@@ -289,6 +289,10 @@ LLVMAOTEligibility >> decodeBytecodes: aByteArray [
 		(hasExtB and: [ (extBOps includes: op) not ]) ifTrue: [
 			reasons add:
 				'Unsupported extB prefix on opcode ' , op asString , ' at pc ' , startPC asString ].
+		(hasExtB and: [ op = 234 and: [ (extB between: 0 and: 31) not ] ]) ifTrue: [
+			reasons add:
+				'Unsupported extB value ' , extB asString , ' on opcode 234 (expected 0..31) at pc '
+				, startPC asString ].
 
 		insns
 			at: startPC
@@ -485,6 +489,11 @@ LLVMAOTEligibility >> verifyStackAndCFG: insns bytecodeLength: bcLen [
 			| b na |
 			(hasExtB and: [ extB < 0 ]) ifTrue: [
 				reasons add: 'Negative extB on extended send at pc ' , cur asString.
+				^ self ].
+			(op = 234 and: [ hasExtB and: [ extB > 31 ] ]) ifTrue: [
+				reasons add:
+					'Unsupported extB value ' , extB asString
+					, ' on extended send 234 (expected 0..31) at pc ' , cur asString.
 				^ self ].
 			(op = 235 and: [ hasExtB and: [ extB >= 64 ] ]) ifTrue: [
 				reasons add: 'Unsupported directedSuperclassSend at pc ' , cur asString.

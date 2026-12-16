@@ -206,6 +206,51 @@ LLVMAOTEligibilityTest >> testThisContextAndFullClosureProduceAdvisoryWarnings [
 ]
 
 { #category : 'tests' }
+LLVMAOTEligibilityTest >> testExtendedSendWithEightOrMoreArgumentsIsEligible [
+	"SistaV1 extB (0..31) on extSend (opcode 234) enables 8+ argument sends in Pass 3 AOT"
+
+	| cls cm9 cm10 rep9 rep10 bc9 bc10 negCheck bigCheck |
+	cls := Object newAnonymousSubclass.
+	cm9 := cls compiler
+		       source: 'callNine: a1 b: a2 c: a3 d: a4 e: a5 f: a6 g: a7 h: a8 i: a9
+	^ self a: a1 b: a2 c: a3 d: a4 e: a5 f: a6 g: a7 h: a8 i: a9';
+		       compile.
+	cm10 := cls compiler
+		        source: 'callTen: a1 b: a2 c: a3 d: a4 e: a5 f: a6 g: a7 h: a8 i: a9 j: a10
+	^ self a: a1 b: a2 c: a3 d: a4 e: a5 f: a6 g: a7 h: a8 i: a9 j: a10';
+		        compile.
+
+	"Confirm OpalCompiler actually emitted extB (225) + extSend (234)"
+	bc9 := (cm9 initialPC to: cm9 endPC) collect: [ :i | cm9 at: i ] as: ByteArray.
+	bc10 := (cm10 initialPC to: cm10 endPC) collect: [ :i | cm10 at: i ] as: ByteArray.
+	self assert: (bc9 includes: 225).
+	self assert: (bc9 includes: 234).
+	self assert: (bc10 includes: 225).
+	self assert: (bc10 includes: 234).
+
+	rep9 := LLVMCompiler aotEligibilityFor: cm9.
+	self assert: rep9 isEligible.
+	self assert: rep9 reasons isEmpty.
+	self assert: rep9 maxStackDepth equals: 10.
+
+	rep10 := LLVMCompiler aotEligibilityFor: cm10.
+	self assert: rep10 isEligible.
+	self assert: rep10 reasons isEmpty.
+	self assert: rep10 maxStackDepth equals: 11.
+
+	"Out-of-range extB (< 0 or > 31) on op 234 MUST be rejected (matching extract_aot_profile.py)"
+	negCheck := LLVMAOTEligibility new.
+	negCheck decodeBytecodes: #[ 76 64 225 255 234 0 92 ].
+	self deny: negCheck isEligible.
+	self assert: (negCheck reasons anySatisfy: [ :r | r includesSubstring: 'expected 0..31' ]).
+
+	bigCheck := LLVMAOTEligibility new.
+	bigCheck decodeBytecodes: #[ 76 64 225 32 234 0 92 ].
+	self deny: bigCheck isEligible.
+	self assert: (bigCheck reasons anySatisfy: [ :r | r includesSubstring: 'expected 0..31' ])
+]
+
+{ #category : 'tests' }
 LLVMAOTEligibilityTest >> testUnsupportedStoreIntoLiteralVariableIsIneligible [
 	"Storing into a class variable emits SistaV1 popIntoLiteralVariable (241) or storeIntoLiteralVariable (244), which Pass 3 AOT rejects"
 
