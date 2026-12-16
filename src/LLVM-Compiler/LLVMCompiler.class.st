@@ -6,6 +6,7 @@ LLVMCompiler install.        ""Register all <llvm*> parse plugins (no-op on meth
 LLVMCompiler isInstalled.
 LLVMCompiler uninstall.      ""Unregister all <llvm*> parse plugins""
 LLVMCompiler compile: source in: MyClass.
+LLVMCompiler aotEligibilityFor: Integer >> #gcd:.
 ```
 
 Classes can also opt in locally without touching global compiler defaults:
@@ -22,13 +23,18 @@ Class {
 	#package : 'LLVM-Compiler'
 }
 
+{ #category : 'analysis' }
+LLVMCompiler class >> aotEligibilityFor: aCompiledMethod [
+	"Inspect aCompiledMethod against pharo-vm Pass 3 Offline Whole-Method AOT eligibility rules and answer an LLVMAOTEligibility report"
+
+	^ LLVMAOTEligibility check: aCompiledMethod
+]
+
 { #category : 'accessing' }
 LLVMCompiler class >> compilationContextClass [
 	"OCCompilationContext in Pharo 14+, CompilationContext in Pharo 12-13"
 
-	^ Smalltalk globals
-		  at: #OCCompilationContext
-		  ifAbsent: [ Smalltalk globals at: #CompilationContext ]
+	^ LLVMPragmaPlugin compilationContextClass
 ]
 
 { #category : 'compiling' }

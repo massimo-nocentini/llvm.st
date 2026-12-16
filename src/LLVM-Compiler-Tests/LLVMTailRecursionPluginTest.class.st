@@ -20,7 +20,8 @@ Class {
 	#superclass : 'TestCase',
 	#instVars : [
 		'wasInstalled',
-		'anonymousClasses'
+		'anonymousClasses',
+		'temporaryGlobalClasses'
 	],
 	#category : 'LLVM-Compiler-Tests',
 	#package : 'LLVM-Compiler-Tests'
@@ -71,18 +72,38 @@ LLVMTailRecursionPluginTest >> newAnonymousSubclassOf: aSuperclass [
 	^ cls
 ]
 
+{ #category : 'helpers' }
+LLVMTailRecursionPluginTest >> newNamedSubclassOf: aSuperclass named: aSymbol instVarNames: ivarNames classVarNames: cvarNames [
+	"Create a temporary named class in Smalltalk globals (cleaned up in tearDown) across Pharo 12-15 with zero deprecations"
+
+	| cls |
+	(Smalltalk globals at: aSymbol ifAbsent: [ nil ]) ifNotNil: [ :old | old removeFromSystem ].
+	cls := (aSuperclass << aSymbol
+		        slots: ivarNames;
+		        sharedVariables: cvarNames;
+		        package: 'LLVM-Compiler-Tests-Temp') install.
+	temporaryGlobalClasses add: cls.
+	^ cls
+]
+
 { #category : 'running' }
 LLVMTailRecursionPluginTest >> setUp [
 
 	super setUp.
 	wasInstalled := LLVMTailRecursionPlugin isInstalled.
 	LLVMTailRecursionPlugin uninstall.
-	anonymousClasses := OrderedCollection new
+	anonymousClasses := OrderedCollection new.
+	temporaryGlobalClasses := OrderedCollection new
 ]
 
 { #category : 'running' }
 LLVMTailRecursionPluginTest >> tearDown [
 
+	temporaryGlobalClasses ifNotNil: [
+		temporaryGlobalClasses reverseDo: [ :cls |
+			(Smalltalk globals at: cls name ifAbsent: [ nil ]) == cls ifTrue: [
+				cls removeFromSystem ] ] ].
+	temporaryGlobalClasses := nil.
 	wasInstalled
 		ifTrue: [ LLVMTailRecursionPlugin install ]
 		ifFalse: [ LLVMTailRecursionPlugin uninstall ].
@@ -515,4 +536,331 @@ LLVMTailRecursionPluginTest >> testZeroArgTailRecursion [
 		       counter: 100000;
 		       yourself.
 	self assert: obj drain equals: #empty
+]
+
+{ #category : 'tests' }
+LLVMTailRecursionPluginTest >> testPrimitiveMethodIsNotTransformed [
+	"Methods with <primitive: ...> (numbered or named) must NOT be loop-transformed, because jumping back would skip the primitive on iteration 2+"
+
+	| cls cmNum cmNamed obj |
+	cls := self newAnonymousSubclassOf: Object.
+	cmNum := self
+		         compile: 'primCountdown: n
+	<primitive: 1>
+	<llvmTailRecursive>
+	n = 0 ifTrue: [ ^ 0 ].
+	^ self primCountdown: n - 1'
+		         in: cls.
+	cmNamed := self
+		           compile: 'primSum: n acc: acc
+	<primitive: ''nonExistentPrimitive'' module: ''NonExistentModule''>
+	<llvmTailRecursive>
+	n = 0 ifTrue: [ ^ acc ].
+	^ self primSum: n - 1 acc: acc + n'
+		           in: cls.
+	self assert: cmNum primitive equals: 1.
+	self deny: (self hasBackwardJump: cmNum).
+	self assert: cmNamed primitive equals: 117.
+	self deny: (self hasBackwardJump: cmNamed).
+	obj := cls new.
+	self assert: (obj primCountdown: 10) equals: 0.
+	self assert: (obj primSum: 10 acc: 0) equals: 55
+]
+
+{ #category : 'tests' }
+LLVMTailRecursionPluginTest >> testInstallAndUninstallRecompileExistingAnnotatedMethods [
+	"Installing the plugin automatically recompiles pre-existing <llvmTailRecursive> methods into loops; uninstalling recompiles them back to plain recursive bytecode"
+
+	| cls |
+	cls := self
+		       newNamedSubclassOf: Object
+		       named: #LLVMTRRecompileFixture
+		       instVarNames: #(  )
+		       classVarNames: #(  ).
+	"Compiled while plugin is uninstalled -> plain recursion, no backward jump"
+	cls compile: 'sum: n acc: acc
+	<llvmTailRecursive>
+	n = 0 ifTrue: [ ^ acc ].
+	^ self sum: n - 1 acc: acc + n'.
+	self deny: (self hasBackwardJump: (cls >> #sum:acc:)).
+
+	"Install -> automatically recompiled with backward jump, runs in O(1) stack"
+	LLVMTailRecursionPlugin install.
+	self assert: (self hasBackwardJump: (cls >> #sum:acc:)).
+	self assert: (cls new sum: 100000 acc: 0) equals: 5000050000.
+
+	"Uninstall -> automatically recompiled back to plain bytecode matching freshly parsed AST"
+	LLVMTailRecursionPlugin uninstall.
+	self deny: (self hasBackwardJump: (cls >> #sum:acc:)).
+	self assert: ((cls >> #sum:acc:) ast hasPragmaNamed: #llvmTailRecursive).
+	self assert: (cls new sum: 20 acc: 0) equals: 210
+]
+
+{ #category : 'tests' }
+LLVMTailRecursionPluginTest >> testInvalidPragmaHonorsFailBlockPermitFaultyAndInstallResilience [
+	"Compile errors are attached as Opal error notices so failBlock:, permitFaulty:, and install/uninstall across images containing a malformed pragma all work cleanly"
+
+	| cls failedResult faultyMethod goodCls badCls |
+	cls := self newAnonymousSubclassOf: Object.
+	failedResult := cls compiler
+		                addParsePlugin: LLVMTailRecursionPlugin;
+		                failBlock: [ :notice | #failed -> notice ];
+		                source: 'badMode: n
+	<llvmTailRecursive: #uncheked>
+	n = 0 ifTrue: [ ^ 0 ].
+	^ self badMode: n - 1';
+		                compile.
+	self assert: failedResult key equals: #failed.
+	self assert: (failedResult value messageText includesSubstring: '#uncheked').
+
+	faultyMethod := cls compiler
+		                addParsePlugin: LLVMTailRecursionPlugin;
+		                permitFaulty: true;
+		                source: 'badMode: n
+	<llvmTailRecursive: #uncheked>
+	n = 0 ifTrue: [ ^ 0 ].
+	^ self badMode: n - 1';
+		                compile.
+	self assert: faultyMethod isCompiledMethod.
+	self deny: (self hasBackwardJump: faultyMethod).
+
+	"A malformed pragma on one class must not stop install from recompiling valid methods on other classes"
+	badCls := self
+		          newNamedSubclassOf: Object
+		          named: #LLVMTRBadPragmaFixture
+		          instVarNames: #(  )
+		          classVarNames: #(  ).
+	goodCls := self
+		           newNamedSubclassOf: Object
+		           named: #LLVMTRGoodPragmaFixture
+		           instVarNames: #(  )
+		           classVarNames: #(  ).
+	badCls compile: 'bad: n
+	<llvmTailRecursive: #uncheked>
+	n = 0 ifTrue: [ ^ 0 ].
+	^ self bad: n - 1'.
+	goodCls compile: 'good: n acc: acc
+	<llvmTailRecursive>
+	n = 0 ifTrue: [ ^ acc ].
+	^ self good: n - 1 acc: acc + n'.
+	LLVMTailRecursionPlugin install.
+	self assert: (self hasBackwardJump: (goodCls >> #good:acc:)).
+	self assert: (goodCls new good: 50000 acc: 0) equals: 1250025000.
+	LLVMTailRecursionPlugin uninstall.
+	self deny: (self hasBackwardJump: (goodCls >> #good:acc:))
+]
+
+{ #category : 'tests' }
+LLVMTailRecursionPluginTest >> testClassShapeChangeAndSelfClassMentionPreserveGlobalBinding [
+	"Adding an ivar to a named class (ShiftClassInstaller recompiles before updating Smalltalk globals) and mentioning the class name in the method body must both keep the global binding reference"
+
+	| cls cmAfterShapeChange cmSelfRef |
+	LLVMTailRecursionPlugin install.
+	cls := self
+		       newNamedSubclassOf: Object
+		       named: #LLVMTRShapeFixture
+		       instVarNames: #(  )
+		       classVarNames: #(  ).
+	cls compile: 'sum: n acc: acc
+	<llvmTailRecursive>
+	n = 0 ifTrue: [ ^ acc ].
+	^ self sum: n - 1 acc: acc + n'.
+	self assert: ((cls >> #sum:acc:) refersToLiteral: cls binding).
+
+	"Migrate class shape by adding an instance variable"
+	cls := (Object << #LLVMTRShapeFixture
+		        slots: #( #extraSlot );
+		        package: 'LLVM-Compiler-Tests-Temp') install.
+	temporaryGlobalClasses at: temporaryGlobalClasses size put: cls.
+	cmAfterShapeChange := cls >> #sum:acc:.
+	self assert: (cmAfterShapeChange refersToLiteral: cls binding).
+	self deny: (cmAfterShapeChange literals includes: cls).
+	self assert: (self hasBackwardJump: cmAfterShapeChange).
+	self assert: (cls new sum: 100000 acc: 0) equals: 5000050000.
+
+	"Method body referencing its own class name must still emit a global binding in the guard"
+	cmSelfRef := self
+		             compile: 'tagSum: n acc: acc
+	<llvmTailRecursive>
+	n = 0 ifTrue: [ ^ LLVMTRShapeFixture -> acc ].
+	^ self tagSum: n - 1 acc: acc + n'
+		             in: cls.
+	self assert: (cmSelfRef refersToLiteral: cls binding).
+	self deny: (cmSelfRef literals includes: cls).
+	self assert: (cls new tagSum: 10000 acc: 0) equals: cls -> 50005000
+]
+
+{ #category : 'tests' }
+LLVMTailRecursionPluginTest >> testSharedPoolVariableCollisionAvoided [
+	"Generated __tr_* temp names must never shadow shared pool variables of the defining class"
+
+	| pool cls cm |
+	pool := self
+		        newNamedSubclassOf: SharedPool
+		        named: #LLVMTRSharedPoolFixture
+		        instVarNames: #(  )
+		        classVarNames: #( #__tr_loop #__tr_n ).
+	pool classVarNamed: #__tr_loop put: 700.
+	pool classVarNamed: #__tr_n put: 300.
+
+	(Smalltalk globals at: #LLVMTRPoolUserFixture ifAbsent: [ nil ])
+		ifNotNil: [ :old | old removeFromSystem ].
+	cls := (Object << #LLVMTRPoolUserFixture
+		        sharedPools: { pool };
+		        package: 'LLVM-Compiler-Tests-Temp') install.
+	temporaryGlobalClasses add: cls.
+
+	cm := self
+		      compile: 'addPool: n acc: acc
+	<llvmTailRecursive>
+	n = 0 ifTrue: [ ^ acc + __tr_loop + __tr_n ].
+	^ self addPool: n - 1 acc: acc + n'
+		      in: cls.
+	self assert: (self hasBackwardJump: cm).
+	self assert: (cls new addPool: 1000 acc: 0) equals: 500500 + 700 + 300
+]
+
+{ #category : 'tests' }
+LLVMTailRecursionPluginTest >> testInvalidAndDuplicatePragmaSignalsCompileError [
+	"Misspelled modes, non-symbol modes, and duplicate <llvmTailRecursive> pragmas must fail fast at compile time"
+
+	| cls errClass |
+	cls := self newAnonymousSubclassOf: Object.
+	errClass := LLVMPragmaPlugin compileErrorClass.
+
+	self
+		should: [
+			LLVMTailRecursionPlugin
+				compile: 'badMode: n
+	<llvmTailRecursive: #uncheked>
+	n = 0 ifTrue: [ ^ 0 ].
+	^ self badMode: n - 1'
+				in: cls ]
+		raise: errClass.
+
+	self
+		should: [
+			LLVMTailRecursionPlugin
+				compile: 'nonSymMode: n
+	<llvmTailRecursive: 42>
+	n = 0 ifTrue: [ ^ 0 ].
+	^ self nonSymMode: n - 1'
+				in: cls ]
+		raise: errClass.
+
+	self
+		should: [
+			LLVMTailRecursionPlugin
+				compile: 'dupPragma: n
+	<llvmTailRecursive>
+	<llvmTailRecursive: #unchecked>
+	n = 0 ifTrue: [ ^ 0 ].
+	^ self dupPragma: n - 1'
+				in: cls ]
+		raise: errClass.
+
+	self
+		should: [
+			LLVMTailRecursionPlugin
+				compile: 'dupModePragma: n
+	<llvmTailRecursive: #checked>
+	<llvmTailRecursive: #checked>
+	n = 0 ifTrue: [ ^ 0 ].
+	^ self dupModePragma: n - 1'
+				in: cls ]
+		raise: errClass.
+
+	"Invalid pragma mode is caught even on primitive methods"
+	self
+		should: [
+			LLVMTailRecursionPlugin
+				compile: 'primBadMode: n
+	<primitive: 1>
+	<llvmTailRecursive: #bogus>
+	n = 0 ifTrue: [ ^ 0 ].
+	^ self primBadMode: n - 1'
+				in: cls ]
+		raise: errClass
+]
+
+{ #category : 'tests' }
+LLVMTailRecursionPluginTest >> testNamedClassUsesGlobalBindingInGuard [
+	"For named classes, the checked guard references the class via its global binding (so allReferencesTo: finds it) rather than embedding a bare class literal"
+
+	| cls subOverride cm classCm log |
+	cls := self
+		       newNamedSubclassOf: Object
+		       named: #LLVMTRNamedGuardFixture
+		       instVarNames: #(  )
+		       classVarNames: #(  ).
+	cm := self
+		      compile: 'sum: n acc: acc
+	<llvmTailRecursive>
+	n = 0 ifTrue: [ ^ acc ].
+	^ self sum: n - 1 acc: acc + n'
+		      in: cls.
+	classCm := self
+		           compile: 'classSum: n acc: acc
+	<llvmTailRecursive>
+	n = 0 ifTrue: [ ^ acc ].
+	^ self classSum: n - 1 acc: acc + n'
+		           in: cls class.
+
+	self assert: (cm refersToLiteral: cls binding).
+	self deny: (cm literals includes: cls).
+	self assert: (classCm refersToLiteral: cls binding).
+	self deny: (classCm literals includes: cls class).
+
+	self assert: (cls new sum: 100000 acc: 0) equals: 5000050000.
+	self assert: (cls classSum: 100000 acc: 0) equals: 5000050000.
+
+	"Polymorphic subclass override still works with the global binding guard"
+	subOverride := self newAnonymousSubclassOf: cls.
+	self
+		compilePlain: 'sum: n acc: acc
+	^ (super sum: n acc: acc) + 1'
+		in: subOverride.
+	log := subOverride new sum: 3 acc: 0.
+	"4 calls (n=3,2,1,0) each add +1 to the returned sum 6 => 10"
+	self assert: log equals: 10
+]
+
+{ #category : 'tests' }
+LLVMTailRecursionPluginTest >> testIvarAndClassVarCollisionAvoided [
+	"Generated __tr_* temporary names must never shadow instance variables or class variables of the defining class"
+
+	| cls obj cm |
+	cls := self
+		       newNamedSubclassOf: Object
+		       named: #LLVMTRShadowFixture
+		       instVarNames: #( #__tr_loop #__tr_canLoop #__tr_n #__tr_next_n #__tr_iter_n )
+		       classVarNames: #( #SharedCounter ).
+	self
+		compilePlain: 'initState
+	__tr_loop := 100.
+	__tr_canLoop := 200.
+	__tr_n := 0.
+	__tr_next_n := 0.
+	__tr_iter_n := 0.
+	SharedCounter := 0'
+		in: cls.
+	self compilePlain: 'trLoop ^ __tr_loop' in: cls.
+	self compilePlain: 'trN ^ __tr_n' in: cls.
+	self compilePlain: 'sharedCounter ^ SharedCounter' in: cls.
+	cm := self
+		      compile: 'count: n
+	<llvmTailRecursive>
+	n = 0 ifTrue: [ ^ __tr_loop + __tr_canLoop + __tr_n + SharedCounter ].
+	__tr_n := __tr_n + 1.
+	SharedCounter := SharedCounter + 1.
+	^ self count: n - 1'
+		      in: cls.
+	self assert: (self hasBackwardJump: cm).
+	obj := cls new
+		       initState;
+		       yourself.
+	self assert: (obj count: 5000) equals: 100 + 200 + 5000 + 5000.
+	self assert: obj trLoop equals: 100.
+	self assert: obj trN equals: 5000.
+	self assert: obj sharedCounter equals: 5000
 ]

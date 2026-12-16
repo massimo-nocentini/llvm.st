@@ -1,5 +1,5 @@
 "
-I am an opt-in OpalCompiler AST plugin (`OCStaticASTCompilerPlugin`) that rewrites self-tail-recursive methods into `whileTrue` loops with zero VM changes.
+I am an opt-in OpalCompiler AST plugin (`LLVMPragmaPlugin`) that rewrites self-tail-recursive methods into `whileTrue` loops with zero VM changes.
 
 A method opts in with a pragma:
 
@@ -10,8 +10,9 @@ gcd: a with: b
 	^ self gcd: b with: a \\ b
 ```
 
-- `<llvmTailRecursive>` (or `<llvmTailRecursive: #checked>`): safe polymorphic mode. On entry, a single guard checks `self class == DefiningClass or: [ (self class lookupSelector: #selector) == (DefiningClass lookupSelector: #selector) ]` (without touching `thisContext` or allocating any block). When true, self-tail-calls rebind arguments in parallel and jump back to the start of the method in O(1) stack space; when a subclass overrides the selector (including via `super`), execution falls back to a normal dynamic `self` send so open recursion is preserved.
-- `<llvmTailRecursive: #unchecked>`: closed-recursion mode with no entry guard, for private/final helpers or maximum loop throughput.
+- `<llvmTailRecursive>` (or `<llvmTailRecursive: #checked>`): safe polymorphic mode. On entry, a single guard checks `self class == DefiningClass or: [ (self class lookupSelector: #selector) == (DefiningClass lookupSelector: #selector) ]` (referencing `DefiningClass` by global binding when named, without touching `thisContext` or allocating any block). When true, self-tail-calls rebind arguments in parallel and jump back to the start of the method in O(1) stack space; when a subclass overrides the selector (including via `super`), execution falls back to a normal dynamic `self` send so open recursion is preserved.
+- `<llvmTailRecursive: #unchecked>`: closed-recursion mode with no entry guard, for private/final helpers or shallow inherited subclass calls where eliminating the entry `lookupSelector:` guard matters.
+- Invalid modes (e.g. `<llvmTailRecursive: #uncheked>`) or duplicate `<llvmTailRecursive>` pragmas on the same method signal a compile error (`OCCodeError` / `CodeError`).
 
 ## Activation
 
@@ -20,7 +21,7 @@ gcd: a with: b
 MyClass class >> compiler
 	^ super compiler addParsePlugin: LLVMTailRecursionPlugin
 ```
-2. System-wide opt-in (a no-op on any method without an `<llvmTailRecursive>` pragma):
+2. System-wide opt-in (automatically recompiles installed `<llvmTailRecursive>` methods on `install` and `uninstall`; a no-op on any method without the pragma):
 ```smalltalk
 LLVMTailRecursionPlugin install.
 LLVMTailRecursionPlugin uninstall.
@@ -30,19 +31,23 @@ LLVMTailRecursionPlugin uninstall.
 LLVMTailRecursionPlugin compile: source in: MyClass
 ```
 
-## Semantics preserved
+## Semantics preserved & known limits
 
 - Parallel argument evaluation (left-to-right into temporaries before rebinding).
 - Original method temporaries are moved inside the loop so they reset to `nil` on every iteration and escaping closures capture a fresh temp-vector slot per iteration.
 - Arguments captured by potentially escaping closures get a per-iteration local copy inside the loop so each closure captures its own iteration's value.
-- Block parameter / temporary shadowing is respected when renaming arguments.
-- Only true tail positions are transformed: top-level `^`, branches of single-shot inlined conditionals (`ifTrue:`, `ifFalse:`, `ifTrue:ifFalse:`, `ifFalse:ifTrue:`, `ifNil:`, `ifNotNil:`, `ifNil:ifNotNil:`, `ifNotNil:ifNil:`), and `^` over `and:` / `or:`. Non-inlined blocks (`ensure:`, `ifCurtailed:`, `on:do:`, `do:`, `to:do:`, etc.) and methods referencing `thisContext` are left untouched.
+- Generated `__tr_*` temporary names avoid colliding with arguments, temporaries, instance variables, class variables, and shared pool variables.
+- Primitive methods (`<primitive: ...>`), methods referencing `thisContext`, and non-tail positions (`ensure:`, `ifCurtailed:`, `on:do:`, `do:`, `to:do:`, etc.) are left untouched.
+- `<llvmTailRecursive>` (`#checked`) is a no-op on trait methods and classless methods (use `<llvmTailRecursive: #unchecked>` if closed recursion is desired on a trait).
+- `install` and `uninstall` recompile installed local methods with source code on classes and traits registered in `Smalltalk globals` (anonymous classes are not recompiled automatically).
+- **Debugger note:** because recursive self-frames are elided into a loop, the debugger shows a single activation frame; restarting that frame restarts with the original call arguments.
 "
 Class {
 	#name : 'LLVMTailRecursionPlugin',
-	#superclass : 'OCStaticASTCompilerPlugin',
+	#superclass : 'LLVMPragmaPlugin',
 	#instVars : [
 		'usedNames',
+		'localShadowNames',
 		'argMap',
 		'nextArgMap',
 		'iterArgMap',
@@ -56,92 +61,16 @@ Class {
 	#package : 'LLVM-Compiler'
 }
 
-{ #category : 'compiling' }
-LLVMTailRecursionPlugin class >> compile: aSourceString in: aBehavior [
-	"Compile aSourceString in aBehavior with this plugin enabled and answer the CompiledMethod"
-
-	^ aBehavior compiler
-		  addParsePlugin: self;
-		  source: aSourceString;
-		  compile
-]
-
-{ #category : 'accessing' }
-LLVMTailRecursionPlugin class >> compilationContextClass [
-	"OCCompilationContext in Pharo 14+, CompilationContext in Pharo 12-13"
-
-	^ Smalltalk globals
-		  at: #OCCompilationContext
-		  ifAbsent: [ Smalltalk globals at: #CompilationContext ]
-]
-
 { #category : 'accessing' }
 LLVMTailRecursionPlugin class >> defaultPriority [
 
 	^ 100
 ]
 
-{ #category : 'installing' }
-LLVMTailRecursionPlugin class >> install [
-	"Register myself as a default OpalCompiler parse plugin so any method with <llvmTailRecursive> is transformed"
+{ #category : 'accessing' }
+LLVMTailRecursionPlugin class >> pragmaSelectors [
 
-	<script>
-	| plugins |
-	plugins := self compilationContextClass defaultParseTransformationPlugins.
-	(plugins includes: self) ifFalse: [
-		self compilationContextClass addDefaultParseTransformationPlugin: self ]
-]
-
-{ #category : 'testing' }
-LLVMTailRecursionPlugin class >> isInstalled [
-
-	^ self compilationContextClass defaultParseTransformationPlugins includes: self
-]
-
-{ #category : 'installing' }
-LLVMTailRecursionPlugin class >> uninstall [
-	"Remove myself from the default OpalCompiler parse plugins"
-
-	<script>
-	self compilationContextClass defaultParseTransformationPlugins
-		remove: self
-		ifAbsent: [  ]
-]
-
-{ #category : 'class initialization' }
-LLVMTailRecursionPlugin class >> unload [
-
-	self uninstall
-]
-
-{ #category : 'ast nodes' }
-LLVMTailRecursionPlugin >> assignmentNodeClass [
-
-	^ Smalltalk globals
-		  at: #OCAssignmentNode
-		  ifAbsent: [ Smalltalk globals at: #RBAssignmentNode ]
-]
-
-{ #category : 'ast nodes' }
-LLVMTailRecursionPlugin >> assign: aVarName value: aValueNode [
-
-	^ self assignmentNodeClass
-		  variable: (self varNode: aVarName)
-		  value: aValueNode
-]
-
-{ #category : 'ast nodes' }
-LLVMTailRecursionPlugin >> blockNode: aSequenceNode [
-
-	^ self blockNodeClass body: aSequenceNode
-]
-
-{ #category : 'ast nodes' }
-LLVMTailRecursionPlugin >> blockNodeClass [
-
-	^ Smalltalk globals
-		  at: #OCBlockNode
-		  ifAbsent: [ Smalltalk globals at: #RBBlockNode ]
+	^ #( #llvmTailRecursive #llvmTailRecursive: )
 ]
 
 { #category : 'ast building' }
@@ -153,13 +82,13 @@ LLVMTailRecursionPlugin >> buildCanLoopInitStatement [
 	exactClassCheck := self
 		                   message: selfClassMsg
 		                   selector: #==
-		                   arguments: { self literalNode: definingClass }.
+		                   arguments: { self behaviorReferenceNodeFor: definingClass shadowedNames: localShadowNames }.
 	lookupMsg := self
 		             message: (self message: self selfNode selector: #class arguments: #(  ))
 		             selector: #lookupSelector:
 		             arguments: { self literalNode: ast selector }.
 	defMethodMsg := self
-		                message: (self literalNode: definingClass)
+		                message: (self behaviorReferenceNodeFor: definingClass shadowedNames: localShadowNames)
 		                selector: #lookupSelector:
 		                arguments: { self literalNode: ast selector }.
 	fallbackCheck := self message: lookupMsg selector: #== arguments: { defMethodMsg }.
@@ -273,12 +202,14 @@ LLVMTailRecursionPlugin >> collectCapturedInBlock: aBlockNode into: capturedSet 
 { #category : 'analysis' }
 LLVMTailRecursionPlugin >> collectUsedNamesIn: aNode [
 
-	usedNames := Set new.
-	usedNames addAll: ast argumentNames.
+	localShadowNames := Set new.
+	self
+		collectLocalDeclaredNamesIn: aNode
+		forBehavior: definingClass
+		into: localShadowNames.
+	usedNames := localShadowNames copy.
 	aNode nodesDo: [ :node |
-		node isVariable ifTrue: [ usedNames add: node name ].
-		node isSequence ifTrue: [ usedNames addAll: node temporaryNames ].
-		node isBlock ifTrue: [ usedNames addAll: node argumentNames ] ]
+		node isVariable ifTrue: [ usedNames add: node name asSymbol ] ]
 ]
 
 { #category : 'analysis' }
@@ -322,36 +253,17 @@ LLVMTailRecursionPlugin >> containsEligibleTailCallInTailSequence: aSequenceNode
 		  ifFalse: [ self containsEligibleTailCallInTailExpr: stmts last ]
 ]
 
-{ #category : 'analysis' }
-LLVMTailRecursionPlugin >> containsThisContextIn: aNode [
-
-	aNode nodesDo: [ :node |
-		(node isVariable and: [ node name = #thisContext ]) ifTrue: [ ^ true ] ].
-	^ false
-]
-
-{ #category : 'analysis' }
-LLVMTailRecursionPlugin >> hasAnalyzedSelfVariableIn: aNode [
-	"Before semantic analysis (addParsePlugin:), `self` is still an unresolved variable (isSelfVariable = false);
-	after semantic analysis (addPlugin:), semantic analysis has bound `self` (isSelfVariable = true)."
-
-	aNode nodesDo: [ :node |
-		(node isVariable and: [ node name = #self and: [ node isSelfVariable ] ])
-			ifTrue: [ ^ true ] ].
-	^ false
-]
-
 { #category : 'private' }
 LLVMTailRecursionPlugin >> freshTempName: aPrefix [
 
 	| candidate index |
-	candidate := aPrefix.
+	candidate := aPrefix asSymbol.
 	index := 1.
 	[ usedNames includes: candidate ] whileTrue: [
 		index := index + 1.
-		candidate := aPrefix , '_' , index printString ].
+		candidate := (aPrefix , '_' , index printString) asSymbol ].
 	usedNames add: candidate.
-	^ candidate
+	^ candidate asString
 ]
 
 { #category : 'analysis' }
@@ -421,55 +333,31 @@ LLVMTailRecursionPlugin >> isSelfRecursiveSend: aNode [
 					  aNode arguments size = ast arguments size ] ] ] ]
 ]
 
-{ #category : 'ast nodes' }
-LLVMTailRecursionPlugin >> literalNode: aValue [
-
-	^ self literalValueNodeClass value: aValue
-]
-
-{ #category : 'ast nodes' }
-LLVMTailRecursionPlugin >> literalValueNodeClass [
-
-	^ Smalltalk globals
-		  at: #OCLiteralValueNode
-		  ifAbsent: [ Smalltalk globals at: #RBLiteralValueNode ]
-]
-
-{ #category : 'ast nodes' }
-LLVMTailRecursionPlugin >> message: aReceiver selector: aSelector arguments: anArray [
-
-	^ self messageNodeClass
-		  receiver: aReceiver
-		  selector: (self selectorNodeClass value: aSelector)
-		  arguments: anArray asOrderedCollection
-]
-
-{ #category : 'ast nodes' }
-LLVMTailRecursionPlugin >> messageNodeClass [
-
-	^ Smalltalk globals
-		  at: #OCMessageNode
-		  ifAbsent: [ Smalltalk globals at: #RBMessageNode ]
-]
-
-{ #category : 'ast nodes' }
-LLVMTailRecursionPlugin >> selectorNodeClass [
-
-	^ Smalltalk globals
-		  at: #OCSelectorNode
-		  ifAbsent: [ Smalltalk globals at: #RBSelectorNode ]
-]
-
 { #category : 'analysis' }
 LLVMTailRecursionPlugin >> pragmaModeFor: aMethodNode [
-	"Answer #checked for <llvmTailRecursive> / <llvmTailRecursive: #checked>, #unchecked for <llvmTailRecursive: #unchecked>, or nil if the method did not opt in"
+	"Answer #checked for <llvmTailRecursive> / <llvmTailRecursive: #checked>, #unchecked for <llvmTailRecursive: #unchecked>, or nil if the method did not opt in.
+	Signal a compile error on duplicate pragmas or invalid mode arguments."
 
-	(aMethodNode hasPragmaNamed: #llvmTailRecursive) ifTrue: [ ^ #checked ].
-	(aMethodNode pragmaNamed: #llvmTailRecursive: ifAbsent: [ nil ]) ifNotNil: [ :pragma |
-		| arg |
-		pragma arguments size = 1 ifFalse: [ ^ nil ].
-		arg := pragma arguments first value.
-		(arg == #checked or: [ arg == #unchecked ]) ifTrue: [ ^ arg ] ].
+	| matching pragma argNode arg |
+	matching := self pragmasNamedAnyOf: self class pragmaSelectors in: aMethodNode.
+	matching isEmpty ifTrue: [ ^ nil ].
+	matching size > 1 ifTrue: [
+		self
+			signalCompileError: 'Duplicate <llvmTailRecursive> pragma'
+			on: matching second.
+		^ nil ].
+	pragma := matching first.
+	pragma selector == #llvmTailRecursive ifTrue: [ ^ #checked ].
+	argNode := pragma arguments first.
+	arg := argNode isLiteralNode
+		       ifTrue: [ argNode value ]
+		       ifFalse: [ nil ].
+	(arg == #checked or: [ arg == #unchecked ]) ifTrue: [ ^ arg ].
+	self
+		signalCompileError:
+			'Invalid <llvmTailRecursive:> mode: expected #checked or #unchecked, got '
+			, argNode formattedCode
+		on: pragma.
 	^ nil
 ]
 
@@ -556,20 +444,6 @@ LLVMTailRecursionPlugin >> pushReturnIntoConditional: aMessageNode [
 					  self blockNode: (self sequenceNode: { self returnNode: (self literalNode: true) }).
 					  self pushReturnIntoBlock: args first } ].
 	^ self returnNode: aMessageNode
-]
-
-{ #category : 'ast nodes' }
-LLVMTailRecursionPlugin >> returnNode: aValueNode [
-
-	^ self returnNodeClass value: aValueNode
-]
-
-{ #category : 'ast nodes' }
-LLVMTailRecursionPlugin >> returnNodeClass [
-
-	^ Smalltalk globals
-		  at: #OCReturnNode
-		  ifAbsent: [ Smalltalk globals at: #RBReturnNode ]
 ]
 
 { #category : 'transforming' }
@@ -704,36 +578,6 @@ LLVMTailRecursionPlugin >> rewriteVariableReferencesIn: aNode shadowed: shadowed
 		self rewriteVariableReferencesIn: child shadowed: shadowedBag ]
 ]
 
-{ #category : 'ast nodes' }
-LLVMTailRecursionPlugin >> selfNode [
-
-	^ self variableNodeClass selfNode
-]
-
-{ #category : 'ast nodes' }
-LLVMTailRecursionPlugin >> sequenceNode: aStatementCollection [
-
-	^ self
-		  sequenceNodeTemporaries: #(  )
-		  statements: aStatementCollection
-]
-
-{ #category : 'ast nodes' }
-LLVMTailRecursionPlugin >> sequenceNodeClass [
-
-	^ Smalltalk globals
-		  at: #OCSequenceNode
-		  ifAbsent: [ Smalltalk globals at: #RBSequenceNode ]
-]
-
-{ #category : 'ast nodes' }
-LLVMTailRecursionPlugin >> sequenceNodeTemporaries: aTempCollection statements: aStatementCollection [
-
-	^ self sequenceNodeClass
-		  temporaries: aTempCollection asOrderedCollection
-		  statements: aStatementCollection asOrderedCollection
-]
-
 { #category : 'private' }
 LLVMTailRecursionPlugin >> targetTempNameForArgument: aName [
 
@@ -750,6 +594,7 @@ LLVMTailRecursionPlugin >> transform [
 	(#( #DoIt #DoItIn: ) includes: ast selector) ifTrue: [ ^ self ].
 	mode := self pragmaModeFor: ast.
 	mode ifNil: [ ^ self ].
+	ast isPrimitive ifTrue: [ ^ self ].
 	(self containsThisContextIn: ast) ifTrue: [ ^ self ].
 	(self containsEligibleTailCallInSequence: ast body) ifFalse: [ ^ self ].
 
@@ -832,18 +677,4 @@ LLVMTailRecursionPlugin >> transform [
 			compilationContext: ast compilationContext;
 			outerScope: ast scope outerScope;
 			analyze: ast ]
-]
-
-{ #category : 'ast nodes' }
-LLVMTailRecursionPlugin >> varNode: aName [
-
-	^ self variableNodeClass named: aName
-]
-
-{ #category : 'ast nodes' }
-LLVMTailRecursionPlugin >> variableNodeClass [
-
-	^ Smalltalk globals
-		  at: #OCVariableNode
-		  ifAbsent: [ Smalltalk globals at: #RBVariableNode ]
 ]
