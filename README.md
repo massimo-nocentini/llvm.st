@@ -56,12 +56,50 @@ gcd: a with: b
 
 Use `<llvmTailRecursive>` (`#checked`) by default — on exact-class calls the guard is a single `==` check and on deep loops the subclass fallback is amortized to noise. Use `<llvmTailRecursive: #unchecked>` for very shallow hot methods inherited across a subclass hierarchy when overrides are intentionally disallowed.
 
-### `<llvmAot>` & Pass 3 AOT Profile Exporter (`LLVMAOTPragmaPlugin`, `LLVMAOTProfileExporter`)
-Declaratively pin hot Pure-Smalltalk kernels into `pharo-vm`'s Pass 3 Offline Whole-Method AOT builds (native and/or WebAssembly) instead of relying solely on curated lists or `MessageTally` profiling:
+### `<llvmInlineSelf:>` (`LLVMInlineSelfPlugin < LLVMPragmaPlugin`)
+Compile-time self-helper inlining at priority `110` (runs before `<llvmTailRecursive>` at `100`, `<llvmAot>` at `90`, and `<llvmJit:>` at `85`) with zero closure allocation, strict compile-time validation, transitive inlining up to depth 3, and automatic `SystemAnnouncer` dependency tracking:
+
+```smalltalk
+sumTransformed: n
+	<llvmInlineSelf: #(step:with:)>
+	| acc |
+	acc := 0.
+	1 to: n do: [ :i | acc := self step: acc with: i ].
+	^ acc
+
+sumUnchecked: n
+	<llvmInlineSelf: #(step:with:) mode: #unchecked>
+	...
+```
+
+- **`<llvmInlineSelf: #(helperA: helperB:)>`** (or **`mode: #checked`**): evaluates arguments left-to-right exactly once into collision-free `__inl<k>_*` temporaries and guards each site with `self class == DefiningClass ifTrue: [ <inlined> ] ifFalse: [ self helper: ... ]` (referencing named classes via global binding). Exact-class calls execute inline with zero closure allocation; overriding subclasses fall back dynamically without re-evaluating side-effecting arguments.
+- **`<llvmInlineSelf: #(helperA:) mode: #unchecked>`**: emits the inlined body directly with no class guard. Verified at compile time against all current subclasses (`allSubclasses`).
+- **Strict compile-time validation**: rejects duplicate pragmas, empty/non-array/non-symbol/duplicate selector lists, invalid/non-symbol modes, traits and classless methods, unknown selectors, cascades on `self` containing listed selectors, primitive helpers (while allowing quick constant/ivar getters), sourceless helpers, `thisContext`, `super`, non-local `^` in non-inlined blocks, `^` inside inlined loops (`whileTrue:`, `whileFalse:`, `whileTrue`, `whileFalse`, `repeat`, `to:do:`, `to:by:do:`, `timesRepeat:`), `<llvmTailRecursive>` helpers, unstructured mid-body returns, direct/indirect cycles, non-local binding mismatches (`callerClass` vs `helperClass`), and caller local shadowing.
+- **Preserves Smalltalk semantics**: left-to-right single argument evaluation, explicit per-call `nil` reset of helper local temporaries (no stale values across loop iterations), per-iteration block-scoped temps when a helper contains an escaping closure, real-closure-scoped temps when a call site lives inside a non-inlined block (so recursive and concurrently forked blocks stay re-entrant and thread-safe), return rewriting (`^ expr`, implicit `self` in both blocks and transitive helpers, guard clauses `ifTrue:`/`ifFalse:`/`ifNil:`/`ifNotNil:`, and 2-branch conditionals), and call-site source interval stamping for debugger highlighting.
+- **Automatic dependency tracking**: `LLVMInlineSelfPlugin install` (or `LLVMCompiler install`), as well as per-class opt-in (`LLVMCompiler configureCompiler:`), automatically subscribes to `SystemAnnouncer` (`MethodAdded`, `MethodModified`, `MethodRemoved`, `ClassRemoved`, `ClassModifiedClassDefinition`) so editing a direct or transitive helper or changing class definitions along the lookup chain automatically recompiles affected callers (with re-entrancy protection) and prunes removed classes. If a subclass later adds or inherits an override conflicting with an `#unchecked` caller, the announcement handler never raises an unhandled exception — it logs a warning to `Transcript` and gracefully recompiles the caller without inlining (restoring inlining automatically if the override is later removed). Discover annotated methods via `LLVMCompiler inlineSelfAnnotatedMethods`.
+- **Scope & limits**:
+  - **`#unchecked` assumptions**: `#unchecked` verifies overrides against current subclasses (`allSubclasses`) and tracks `SystemAnnouncer` method/class-definition events, so it assumes no anonymous subclasses and no silent overrides installed via `addSelectorSilently:`.
+  - **Definition order**: unknown listed selectors are compile errors by design — define helpers before their callers, or install `LLVMCompiler` after loading packages (e.g., via Metacello) so all helpers exist when annotated methods are compiled/recompiled.
+  - **Bytecode size & AOT keys**: inlining adds temporary slots and bytecode, which can push already-large methods past Pass 3 AOT's 512-byte limit and changes the method's bytecode FNV-1a key relative to pre-extracted profiles.
+
+#### Measured Speedup: Plain Sends vs `<llvmInlineSelf:>` (Pharo 15, `stack-llvm-jit-aot`)
+
+| Workload (4M loop iterations, median of 5 trials) | Plain sends | `#checked` inline | `#unchecked` inline |
+|---|---:|---:|---:|
+| 3-deep helper chain (`pTop:` → `pMid:` → `pLeaf:`) | 56 ms | **41 ms** (1.37×) | **30 ms** (1.87×) |
+
+Composes with `<llvmTailRecursive>`, `<llvmAot>`, and `<llvmJit:>` on the same method, allowing multi-helper kernels to collapse into a single Pass 3 Offline Whole-Method AOT function.
+
+### `<llvmAot>`, `<llvmAotType:as:>`, `<llvmAotUnroll:>`, `<llvmAotVectorize>` & Pass 3 AOT Profile Exporter (`LLVMAOTPragmaPlugin`, `LLVMAOTProfileExporter`)
+Declaratively pin hot Pure-Smalltalk kernels into `pharo-vm`'s Pass 3 Offline Whole-Method AOT builds (native and/or WebAssembly), optionally specializing codegen on receiver/argument Spur64 types and attaching LLVM loop unroll/vectorize metadata:
 
 ```smalltalk
 hotKernel: x
 	<llvmAot>            "both native (x86_64/aarch64) and WebAssembly"
+	<llvmAotType: #self as: #ByteArray>
+	<llvmAotType: #x as: #SmallInteger>
+	<llvmAotUnroll: 4>   "1..32 (1 = llvm.loop.unroll.disable)"
+	<llvmAotVectorize>   "llvm.loop.vectorize.enable"
 	...
 
 wasmOnlyKernel: x
@@ -73,18 +111,21 @@ nativeOnlyKernel: x
 	...
 ```
 
-- **Compile-time validation** (`LLVMAOTPragmaPlugin < LLVMPragmaPlugin`): validates target symbols (`#all`, `#native`, `#wasm`), rejects duplicate `<llvmAot>` pragmas, and rejects `<llvmAot>` on `<primitive: ...>` methods via Opal error notices (honoring requestors, `failBlock:`, and `permitFaulty:`). Composes cleanly with `<llvmTailRecursive>` on the same method.
-- **In-image discovery & JSON export** (`LLVMAOTProfileExporter`, zero external JSON dependencies):
+- **Supported `<llvmAotType: #param as: #TypeName>` types**: `#SmallInteger`, `#SmallFloat64`, `#Array`, `#ByteArray`, `#ByteString` (strict Symbol identity). `#param` must be `#self` or an exact method argument name (local temporaries are rejected); for `#self`, the type's class must be `methodClass` or a subclass of `methodClass`.
+- **Loop hints**: `<llvmAotUnroll: n>` accepts an integer `1..32` (`1` emits `llvm.loop.unroll.disable`); `<llvmAotVectorize>` emits `llvm.loop.vectorize.enable`. When combined with `<llvmAotType:as:>`, loop hints attach to that specialization entry; without `<llvmAotType:as:>`, they attach at the method entry's top level (`"aot_unroll"`, `"aot_vectorize"`).
+- **Compile-time validation** (`LLVMAOTPragmaPlugin < LLVMPragmaPlugin`, priority `90`): validates target symbols (`#all`, `#native`, `#wasm`), requires `<llvmAot>` or `<llvmAot:>` whenever `<llvmAotType:as:>`, `<llvmAotUnroll:>`, or `<llvmAotVectorize>` is present, rejects duplicate pragmas, rejects `<llvmAot>` on `<primitive: ...>` methods, and validates parameter names, `#self` class compatibility, type symbols, and unroll bounds via Opal error notices (honoring requestors, `failBlock:`, and `permitFaulty:`). Composes cleanly with `<llvmInlineSelf:>`, `<llvmTailRecursive>`, and `<llvmJit:>` on the same method.
+- **In-image inspection, discovery & JSON export** (`LLVMAOTProfileExporter`, zero external JSON dependencies):
 
 ```smalltalk
 LLVMCompiler aotAnnotatedMethods.
 LLVMCompiler aotAnnotatedMethodsForTarget: #wasm.
+LLVMCompiler aotHintsFor: MyClass >> #hotKernel:.
 exporter := LLVMCompiler exportAOTProfileTo: 'my_aot_profile.json'.
-exporter entries.   "Eligible, deduplicated entries (max 512)"
+exporter entries.   "Eligible, deduplicated entries (max 512; up to 4 sorted specializations/method)"
 exporter skipped.   "Ineligible or malformed methods with diagnostic reasons"
 ```
 
-- **`pharo-vm` integration**: `src/llvmir/tools/extract_aot_profile.py` automatically discovers `<llvmAot>` / `<llvmAot:>` methods alongside `CURATED_METHODS` (or standalone with `--pragmas-only`, mergeable via `--merge-profile my_aot_profile.json`, filterable via `--target native|wasm`), and `lower_pass3_aot.py` respects per-entry `"aot_target"` (`"all"`, `"native"`, `"wasm"`).
+- **Deterministic deduplication & `pharo-vm` integration**: bytecode-identical twins merge their `"specializations"` by exact `"types"` signature (sorted by descending `types` arity, then `'self'` first followed by ascending numeric argument indices `0, 1, 2, ...`, capped at 4) using "absent means no opinion" hint-merging (`unroll` conflicts dropped order-independently, `vectorize` opt-in union). `src/llvmir/tools/extract_aot_profile.py` discovers `<llvmAot*>` methods alongside `CURATED_METHODS` (or standalone with `--pragmas-only`, mergeable via `--merge-profile my_aot_profile.json`, filterable via `--target native|wasm`), and `lower_pass3_aot.py` emits guarded specialized clones and LLVM loop metadata.
 
 ### `<llvmJit:>` & `<llvmJitNoOSR>` (`LLVMJitPragmaPlugin` + `pharo-vm` Pass 2 JIT)
 Per-method runtime hints read directly by `pharo-vm`'s Pass 2 Copy-and-Patch JIT (`src/llvmir/src/jit_pass2.inc` & `runtime_bridge.inc`):
@@ -119,15 +160,15 @@ LLVMCompiler aotEligibilityFor: SmallInteger >> #+.
 
 ## Roadmap (`<llvm*>` Pragma Vocabulary)
 
-- **OpalCompiler AST plugins**: `<llvmTailRecursive>` (done), `<llvmInlineSelf:>`, `<llvmHoistInvariants>`, `<llvmSimdDispatch>`
-- **Pass 3 Offline Whole-Method AOT** (`pharo-vm`): `<llvmAot>` / `<llvmAot: #native|#wasm|#all>` (done), `<llvmAotType:as:>`, `<llvmAotSpecialize:>`, `<llvmAotInline>` / `<llvmAotNoInline>`, `<llvmAotUnroll:>`, `<llvmAotVectorize>`
+- **OpalCompiler AST plugins**: `<llvmTailRecursive>` (done), `<llvmInlineSelf:>` (done), `<llvmHoistInvariants>`, `<llvmSimdDispatch>`
+- **Pass 3 Offline Whole-Method AOT** (`pharo-vm`): `<llvmAot>` / `<llvmAot: #native|#wasm|#all>` (done), `<llvmAotType:as:>` (done), `<llvmAotUnroll:>` (done), `<llvmAotVectorize>` (done), `<llvmAotSpecialize:>`, `<llvmAotInline>` / `<llvmAotNoInline>`
 - **Pass 2 Copy-and-Patch JIT** (`pharo-vm`): `<llvmJit: #eager>` / `<llvmJit: #never>` / `<llvmJitNoOSR>` (done), `<llvmJitInline>`
 - **Slang / Stage 3 SIMD** (`pharo-vm`): `<llvmSimd:>`, `<llvmIntrinsic:>`, `<llvmNoAlias>`, `<llvmCold>`, `<llvmFPContract:>`
 
 ## Packages & Groups
 
-- `LLVM-Compiler` (group `Core`): `LLVMCompiler`, `LLVMPragmaPlugin`, `LLVMTailRecursionPlugin`, `LLVMAOTPragmaPlugin`, `LLVMJitPragmaPlugin`, `LLVMAOTEligibility`, `LLVMAOTProfileExporter`
-- `LLVM-Compiler-Tests` (group `Tests`): `LLVMTailRecursionPluginTest`, `LLVMAOTEligibilityTest`, `LLVMAOTProfileExporterTest`, `LLVMJitPragmaPluginTest`
+- `LLVM-Compiler` (group `Core`): `LLVMCompiler`, `LLVMPragmaPlugin`, `LLVMInlineSelfPlugin`, `LLVMTailRecursionPlugin`, `LLVMAOTPragmaPlugin`, `LLVMJitPragmaPlugin`, `LLVMAOTEligibility`, `LLVMAOTProfileExporter`
+- `LLVM-Compiler-Tests` (group `Tests`): `LLVMInlineSelfPluginTest`, `LLVMTailRecursionPluginTest`, `LLVMAOTEligibilityTest`, `LLVMAOTProfileExporterTest`, `LLVMAOTSpecializationTest`, `LLVMJitPragmaPluginTest`
 - `default`: `Core` and `Tests`
 
 ## License

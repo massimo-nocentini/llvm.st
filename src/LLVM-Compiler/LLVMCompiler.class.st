@@ -9,6 +9,7 @@ LLVMCompiler compile: source in: MyClass.
 LLVMCompiler aotEligibilityFor: Integer >> #gcd:.
 LLVMCompiler aotAnnotatedMethods.
 LLVMCompiler jitAnnotatedMethods.
+LLVMCompiler inlineSelfAnnotatedMethods.
 LLVMCompiler exportAOTProfileTo: 'my_aot_profile.json'.
 ```
 
@@ -58,6 +59,13 @@ LLVMCompiler class >> aotEligibilityFor: aCompiledMethod [
 	^ LLVMAOTEligibility check: aCompiledMethod
 ]
 
+{ #category : 'analysis' }
+LLVMCompiler class >> aotHintsFor: aCompiledMethod [
+	"Answer a Dictionary describing validated Pass 3 AOT pragma hints on aCompiledMethod (#target, #types, #unroll, #vectorize), or nil if malformed"
+
+	^ LLVMAOTPragmaPlugin aotHintsForMethod: aCompiledMethod
+]
+
 { #category : 'exporting' }
 LLVMCompiler class >> exportAOTProfileForTarget: aTargetSymbol sourceTag: aTagString [
 	"Build and answer an LLVMAOTProfileExporter for all <llvmAot> methods matching aTargetSymbol (#all, #native, or #wasm)"
@@ -102,6 +110,22 @@ LLVMCompiler class >> configureCompiler: anOpalCompiler [
 	^ anOpalCompiler
 ]
 
+{ #category : 'analysis' }
+LLVMCompiler class >> inlineSelfAnnotatedMethods [
+	"Answer all installed local methods on registered classes and traits carrying a valid <llvmInlineSelf:> or <llvmInlineSelf:mode:> pragma"
+
+	| result |
+	result := OrderedCollection new.
+	Smalltalk globals allClassesAndTraits do: [ :classOrTrait |
+		{ classOrTrait. classOrTrait classSide } do: [ :behavior |
+			behavior localMethods do: [ :method |
+				(LLVMInlineSelfPlugin inlineSelfSpecForMethod: method) ifNotNil: [
+					result add: method ] ] ] ].
+	^ result sorted: [ :a :b |
+		  (LLVMAOTProfileExporter methodDisplayNameFor: a)
+		  <= (LLVMAOTProfileExporter methodDisplayNameFor: b) ]
+]
+
 { #category : 'installing' }
 LLVMCompiler class >> install [
 	"Register all <llvm*> OpalCompiler parse plugins system-wide (no-op on methods without <llvm*> pragmas)"
@@ -144,7 +168,7 @@ LLVMCompiler class >> jitHintsFor: aCompiledMethod [
 LLVMCompiler class >> plugins [
 	"Ordered list of all OpalCompiler AST plugins managed by llvm.st"
 
-	^ { LLVMTailRecursionPlugin. LLVMAOTPragmaPlugin. LLVMJitPragmaPlugin }
+	^ { LLVMInlineSelfPlugin. LLVMTailRecursionPlugin. LLVMAOTPragmaPlugin. LLVMJitPragmaPlugin }
 ]
 
 { #category : 'installing' }

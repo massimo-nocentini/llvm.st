@@ -1,11 +1,15 @@
 "
-I am an OpalCompiler AST plugin (`LLVMPragmaPlugin`) that validates declarative `<llvmAot>` pragmas targeting `pharo-vm`'s Pass 3 Offline Whole-Method AOT compiler.
+I am an OpalCompiler AST plugin (`LLVMPragmaPlugin`) that validates declarative Pass 3 Offline Whole-Method AOT pragmas targeting `pharo-vm`:
 
 Supported pragma forms:
 
 ```smalltalk
 hotKernel: x
 	<llvmAot>
+	<llvmAotType: #self as: #ByteArray>
+	<llvmAotType: #x as: #SmallInteger>
+	<llvmAotUnroll: 4>
+	<llvmAotVectorize>
 	...
 
 wasmOnlyKernel: x
@@ -20,13 +24,20 @@ nativeOnlyKernel: x
 - `<llvmAot>` (equivalent to `<llvmAot: #all>`): include the method in Pass 3 AOT profiles for both native (`x86_64`, `aarch64`) and WebAssembly (`wasm64`) builds.
 - `<llvmAot: #native>`: include only for native Pass 3 AOT builds.
 - `<llvmAot: #wasm>`: include only for WebAssembly Pass 3 AOT builds.
+- `<llvmAotType: #param as: #TypeName>`: specialize Pass 3 AOT codegen on `#self` or a method argument name for one of `#SmallInteger`, `#SmallFloat64`, `#Array`, `#ByteArray`, `#ByteString`.
+- `<llvmAotUnroll: n>`: attach LLVM loop unroll metadata (`n` in `1..32`, where `1` means `llvm.loop.unroll.disable`).
+- `<llvmAotVectorize>`: attach LLVM loop vectorize metadata (`llvm.loop.vectorize.enable`).
 
 I do not rewrite method bytecodes. At compile time, I attach an Opal error notice (`OCCodeError` on Pharo 14+, `CodeError` on Pharo 12–13) if:
 - a method has duplicate `<llvmAot>` / `<llvmAot:>` pragmas;
 - `<llvmAot:>` is given a target other than `#all`, `#native`, or `#wasm`;
-- `<llvmAot>` is placed on a `<primitive: ...>` method (Pass 3 AOT compiles pure Smalltalk methods only).
+- `<llvmAot>` is placed on a `<primitive: ...>` method (Pass 3 AOT compiles pure Smalltalk methods only);
+- `<llvmAotType:as:>`, `<llvmAotUnroll:>`, or `<llvmAotVectorize>` is used without `<llvmAot>` or `<llvmAot:>`;
+- `<llvmAotType:as:>` uses a non-Symbol parameter, a local temporary or unknown name (not `#self` or a method argument), an unsupported or non-Symbol type name, a duplicate parameter, or a `#self` type incompatible with `methodClass`;
+- `<llvmAotUnroll:>` is duplicated or outside `1..32` (or non-integer);
+- `<llvmAotVectorize>` is duplicated.
 
-Combined with `<llvmTailRecursive>`, my priority (`90`) runs after `LLVMTailRecursionPlugin` (`100`), so a method carrying both pragmas is rewritten into a loop and then validated for AOT export.
+Combined with `<llvmInlineSelf:>` (`110`) and `<llvmTailRecursive>` (`100`), my priority (`90`) runs after both rewrites, so a method carrying those pragmas is rewritten first and then validated for AOT export.
 "
 Class {
 	#name : 'LLVMAOTPragmaPlugin',
@@ -34,6 +45,104 @@ Class {
 	#category : 'LLVM-Compiler',
 	#package : 'LLVM-Compiler'
 }
+
+{ #category : 'accessing' }
+LLVMAOTPragmaPlugin class >> aotHintPragmaSelectors [
+
+	^ #( #llvmAotType:as: #llvmAotUnroll: #llvmAotVectorize )
+]
+
+{ #category : 'inspecting' }
+LLVMAOTPragmaPlugin class >> aotHintsForMethod: aCompiledMethod [
+	"Answer a Dictionary describing validated Pass 3 AOT hints (#target, #types, #unroll, #vectorize), or nil if any AOT pragma is malformed or unresolvable"
+
+	^ self aotHintsForMethod: aCompiledMethod ifInvalid: [ :msg | nil ]
+]
+
+{ #category : 'inspecting' }
+LLVMAOTPragmaPlugin class >> aotHintsForMethod: aCompiledMethod ifInvalid: invalidBlock [
+	"Validate and extract Pass 3 AOT pragmas from aCompiledMethod, answering a Dictionary (#target, #types, #unroll, #vectorize), or the value of invalidBlock with a diagnostic message if malformed or unresolvable"
+
+	| target typePragmas unrollPragmas vecPragmas typesDict unrollVal vecVal argNames |
+	target := self
+		          aotTargetForMethod: aCompiledMethod
+		          ifInvalid: [ :msg | ^ invalidBlock value: msg ].
+	typePragmas := aCompiledMethod pragmas select: [ :p | p selector == #llvmAotType:as: ].
+	unrollPragmas := aCompiledMethod pragmas select: [ :p | p selector == #llvmAotUnroll: ].
+	vecPragmas := aCompiledMethod pragmas select: [ :p | p selector == #llvmAotVectorize ].
+
+	(target isNil and: [
+		 typePragmas notEmpty or: [ unrollPragmas notEmpty or: [ vecPragmas notEmpty ] ] ])
+		ifTrue: [
+			^ invalidBlock value:
+				  'AOT specialization/loop pragma requires <llvmAot> or <llvmAot:> on the same method' ].
+
+	unrollVal := nil.
+	unrollPragmas size > 1 ifTrue: [
+		^ invalidBlock value: 'Duplicate <llvmAotUnroll:> pragma' ].
+	unrollPragmas size = 1 ifTrue: [
+		| u |
+		u := unrollPragmas first arguments first.
+		(self isValidUnrollCount: u) ifFalse: [
+			^ invalidBlock value:
+				  'Invalid <llvmAotUnroll:> count: expected an integer in ' , self minUnrollCount asString
+				  , '..' , self maxUnrollCount asString , ', got ' , u printString ].
+		unrollVal := u ].
+
+	vecVal := false.
+	vecPragmas size > 1 ifTrue: [
+		^ invalidBlock value: 'Duplicate <llvmAotVectorize> pragma' ].
+	vecPragmas size = 1 ifTrue: [ vecVal := true ].
+
+	typesDict := Dictionary new.
+	argNames := nil.
+	typePragmas do: [ :tp |
+		| param typeName paramKey argIdx |
+		param := tp arguments first.
+		typeName := tp arguments second.
+		param isSymbol ifFalse: [
+			^ invalidBlock value:
+				  'Invalid <llvmAotType:as:> parameter: expected a Symbol (#self or method argument name), got '
+				  , param printString ].
+		(self validTypeNames identityIncludes: typeName) ifFalse: [
+			^ invalidBlock value:
+				  'Invalid <llvmAotType:as:> type: expected one of ' , (', ' join: (self validTypeNames collect: #printString))
+				  , ', got ' , typeName printString ].
+		param == #self
+			ifTrue: [
+				(self isType: typeName compatibleWithSelfClass: aCompiledMethod methodClass) ifFalse: [
+					^ invalidBlock value:
+						  'Incompatible <llvmAotType: #self as: #' , typeName asString , '> for '
+						  , aCompiledMethod methodClass name asString ].
+				paramKey := 'self' ]
+			ifFalse: [
+				argNames ifNil: [
+					aCompiledMethod hasSourceCode ifFalse: [
+						^ invalidBlock value:
+							  'Cannot resolve <llvmAotType:as:> argument ' , param printString , ' on sourceless method' ].
+					argNames := [ aCompiledMethod ast arguments collect: [ :a | a name asSymbol ] ]
+						            on: Error
+						            do: [ nil ].
+					argNames ifNil: [
+						^ invalidBlock value:
+							  'Cannot parse AST argument names to resolve <llvmAotType:as:> parameter ' , param printString ] ].
+				argIdx := argNames indexOf: param ifAbsent: [ 0 ].
+				argIdx = 0 ifTrue: [
+					^ invalidBlock value:
+						  'Parameter ' , param printString , ' is not #self or a method argument' ].
+				paramKey := (argIdx - 1) asString ].
+		(typesDict includesKey: paramKey) ifTrue: [
+			^ invalidBlock value:
+				  'Duplicate <llvmAotType:as:> pragma for parameter ' , param printString ].
+		typesDict at: paramKey put: typeName asString ].
+
+	^ Dictionary new
+		  at: #target put: target;
+		  at: #types put: typesDict;
+		  at: #unroll put: unrollVal;
+		  at: #vectorize put: vecVal;
+		  yourself
+]
 
 { #category : 'inspecting' }
 LLVMAOTPragmaPlugin class >> aotTargetForMethod: aCompiledMethod [
@@ -47,7 +156,7 @@ LLVMAOTPragmaPlugin class >> aotTargetForMethod: aCompiledMethod ifInvalid: inva
 	"Answer #all, #native, or #wasm for a valid <llvmAot> pragma on aCompiledMethod, nil if no <llvmAot> pragma is present, or the value of invalidBlock with a diagnostic message if malformed or duplicated"
 
 	| selectors matching pragma target |
-	selectors := self pragmaSelectors.
+	selectors := self aotTargetPragmaSelectors.
 	matching := aCompiledMethod pragmas select: [ :p | selectors includes: p selector ].
 	matching isEmpty ifTrue: [ ^ nil ].
 	matching size > 1 ifTrue: [
@@ -61,9 +170,50 @@ LLVMAOTPragmaPlugin class >> aotTargetForMethod: aCompiledMethod ifInvalid: inva
 ]
 
 { #category : 'accessing' }
+LLVMAOTPragmaPlugin class >> aotTargetPragmaSelectors [
+
+	^ #( #llvmAot #llvmAot: )
+]
+
+{ #category : 'accessing' }
 LLVMAOTPragmaPlugin class >> defaultPriority [
 
 	^ 90
+]
+
+{ #category : 'testing' }
+LLVMAOTPragmaPlugin class >> isType: aTypeSymbol compatibleWithSelfClass: aBehavior [
+	"Answer whether aTypeSymbol denotes aBehavior or one of its subclasses (traits and nil behaviors are unconstrained)"
+
+	| typeClass |
+	aBehavior ifNil: [ ^ true ].
+	aBehavior isTrait ifTrue: [ ^ true ].
+	typeClass := Smalltalk globals at: aTypeSymbol ifAbsent: [ nil ].
+	typeClass ifNil: [ ^ false ].
+	^ typeClass == aBehavior or: [ typeClass inheritsFrom: aBehavior ]
+]
+
+{ #category : 'testing' }
+LLVMAOTPragmaPlugin class >> isValidUnrollCount: anObject [
+
+	^ anObject isInteger and: [
+		  anObject >= self minUnrollCount and: [ anObject <= self maxUnrollCount ] ]
+]
+
+{ #category : 'testing' }
+LLVMAOTPragmaPlugin class >> isVectorizeMethod: aCompiledMethod [
+	"Answer whether aCompiledMethod carries a valid <llvmAotVectorize> pragma"
+
+	| hints |
+	hints := self aotHintsForMethod: aCompiledMethod.
+	hints ifNil: [ ^ false ].
+	^ hints at: #vectorize
+]
+
+{ #category : 'constants' }
+LLVMAOTPragmaPlugin class >> maxUnrollCount [
+
+	^ 32
 ]
 
 { #category : 'testing' }
@@ -77,10 +227,16 @@ LLVMAOTPragmaPlugin class >> method: aCompiledMethod matchesTarget: aTargetSymbo
 	^ declared == #all or: [ declared == aTargetSymbol ]
 ]
 
+{ #category : 'constants' }
+LLVMAOTPragmaPlugin class >> minUnrollCount [
+
+	^ 1
+]
+
 { #category : 'accessing' }
 LLVMAOTPragmaPlugin class >> pragmaSelectors [
 
-	^ #( #llvmAot #llvmAot: )
+	^ #( #llvmAot #llvmAot: #llvmAotType:as: #llvmAotUnroll: #llvmAotVectorize )
 ]
 
 { #category : 'installing' }
@@ -90,39 +246,189 @@ LLVMAOTPragmaPlugin class >> recompileAnnotatedMethods [
 	^ self
 ]
 
+{ #category : 'inspecting' }
+LLVMAOTPragmaPlugin class >> typeHintsForMethod: aCompiledMethod [
+	"Answer a Dictionary mapping 'self' or 0-based argument index strings ('0', '1', ...) to type name Strings, or an empty Dictionary if none or invalid"
+
+	^ self typeHintsForMethod: aCompiledMethod ifInvalid: [ :msg | Dictionary new ]
+]
+
+{ #category : 'inspecting' }
+LLVMAOTPragmaPlugin class >> typeHintsForMethod: aCompiledMethod ifInvalid: invalidBlock [
+	"Answer a Dictionary mapping 'self' or 0-based argument index strings ('0', '1', ...) to type name Strings, or the value of invalidBlock with a diagnostic message if invalid or unresolvable"
+
+	| hints |
+	hints := self
+		         aotHintsForMethod: aCompiledMethod
+		         ifInvalid: [ :msg | ^ invalidBlock value: msg ].
+	^ hints at: #types
+]
+
+{ #category : 'inspecting' }
+LLVMAOTPragmaPlugin class >> unrollCountForMethod: aCompiledMethod [
+	"Answer the validated <llvmAotUnroll:> integer (1..32) on aCompiledMethod, or nil if absent or invalid"
+
+	| hints |
+	hints := self aotHintsForMethod: aCompiledMethod.
+	hints ifNil: [ ^ nil ].
+	^ hints at: #unroll
+]
+
 { #category : 'constants' }
 LLVMAOTPragmaPlugin class >> validTargets [
 
 	^ #( #all #native #wasm )
 ]
 
+{ #category : 'constants' }
+LLVMAOTPragmaPlugin class >> validTypeNames [
+
+	^ #( #SmallInteger #SmallFloat64 #Array #ByteArray #ByteString )
+]
+
 { #category : 'transforming' }
 LLVMAOTPragmaPlugin >> transform [
 
-	| matching pragma argNode target |
+	| aotPragmas typePragmas unrollPragmas vecPragmas hintPragmas pragma argNode target |
 	ast isMethod ifFalse: [ ^ self ].
 	(#( #DoIt #DoItIn: ) includes: ast selector) ifTrue: [ ^ self ].
-	matching := self pragmasNamedAnyOf: self class pragmaSelectors in: ast.
-	matching isEmpty ifTrue: [ ^ self ].
-	matching size > 1 ifTrue: [
-		self signalCompileError: 'Duplicate <llvmAot> pragma' on: matching second.
-		^ self ].
-	pragma := matching first.
-	pragma selector == #llvmAot: ifTrue: [
-		argNode := pragma arguments first.
-		target := argNode isLiteralNode
-			          ifTrue: [ argNode value ]
-			          ifFalse: [ nil ].
-		(self class validTargets identityIncludes: target) ifFalse: [
-			self
-				signalCompileError:
-					'Invalid <llvmAot:> target: expected #all, #native, or #wasm, got '
-					, argNode formattedCode
-				on: pragma.
-			^ self ] ].
-	ast isPrimitive ifTrue: [
+
+	aotPragmas := self pragmasNamedAnyOf: self class aotTargetPragmaSelectors in: ast.
+	typePragmas := self pragmasNamedAnyOf: #( #llvmAotType:as: ) in: ast.
+	unrollPragmas := self pragmasNamedAnyOf: #( #llvmAotUnroll: ) in: ast.
+	vecPragmas := self pragmasNamedAnyOf: #( #llvmAotVectorize ) in: ast.
+	hintPragmas := self pragmasNamedAnyOf: self class aotHintPragmaSelectors in: ast.
+
+	(aotPragmas isEmpty and: [ hintPragmas isEmpty ]) ifTrue: [ ^ self ].
+
+	aotPragmas isEmpty ifTrue: [
 		self
 			signalCompileError:
-				'Cannot mark primitive method with <llvmAot> (Pass 3 AOT compiles pure Smalltalk methods only)'
+				'Pragma <' , hintPragmas first selector , '> requires <llvmAot> or <llvmAot:> on the same method'
+			on: hintPragmas first ].
+
+	aotPragmas size > 1 ifTrue: [
+		self signalCompileError: 'Duplicate <llvmAot> pragma' on: aotPragmas second ].
+
+	aotPragmas size = 1 ifTrue: [
+		pragma := aotPragmas first.
+		pragma selector == #llvmAot: ifTrue: [
+			argNode := pragma arguments first.
+			target := argNode isLiteralNode
+				          ifTrue: [ argNode value ]
+				          ifFalse: [ nil ].
+			(self class validTargets identityIncludes: target) ifFalse: [
+				self
+					signalCompileError:
+						'Invalid <llvmAot:> target: expected #all, #native, or #wasm, got '
+						, argNode formattedCode
+					on: pragma ] ].
+		ast isPrimitive ifTrue: [
+			self
+				signalCompileError:
+					'Cannot mark primitive method with <llvmAot> (Pass 3 AOT compiles pure Smalltalk methods only)'
+				on: pragma ] ].
+
+	self validateTypePragmas: typePragmas.
+	self validateUnrollPragmas: unrollPragmas.
+	self validateVectorizePragmas: vecPragmas
+]
+
+{ #category : 'private' }
+LLVMAOTPragmaPlugin >> validateTypePragma: aPragma argNames: argNames seenParams: seenParams methodClass: methodClass [
+
+	| paramNode typeNode param typeName isSelf isArg |
+	paramNode := aPragma arguments first.
+	typeNode := aPragma arguments second.
+	param := paramNode isLiteralNode
+		         ifTrue: [ paramNode value ]
+		         ifFalse: [ nil ].
+	typeName := typeNode isLiteralNode
+		            ifTrue: [ typeNode value ]
+		            ifFalse: [ nil ].
+
+	param isSymbol ifFalse: [
+		self
+			signalCompileError:
+				'Invalid <llvmAotType:as:> parameter: expected a Symbol (#self or method argument name), got '
+				, paramNode formattedCode
+			on: aPragma.
+		^ self ].
+
+	isSelf := param == #self.
+	isArg := isSelf not and: [ argNames identityIncludes: param ].
+	(isSelf or: [ isArg ]) ifFalse: [
+		self
+			signalCompileError: 'Parameter ' , param printString , ' is not #self or a method argument'
+			on: aPragma.
+		^ self ].
+
+	(seenParams includes: param) ifTrue: [
+		self
+			signalCompileError: 'Duplicate <llvmAotType:as:> pragma for parameter ' , param printString
+			on: aPragma.
+		^ self ].
+	seenParams add: param.
+
+	(self class validTypeNames identityIncludes: typeName) ifFalse: [
+		self
+			signalCompileError:
+				'Invalid <llvmAotType:as:> type: expected one of '
+				, (', ' join: (self class validTypeNames collect: #printString))
+				, ', got ' , typeNode formattedCode
+			on: aPragma.
+		^ self ].
+
+	(isSelf and: [ (self class isType: typeName compatibleWithSelfClass: methodClass) not ]) ifTrue: [
+		self
+			signalCompileError:
+				'Incompatible <llvmAotType: #self as: #' , typeName asString , '> for '
+				, methodClass name asString
+				, ' (must be ' , methodClass name asString , ' or one of its subclasses)'
+			on: aPragma ]
+]
+
+{ #category : 'private' }
+LLVMAOTPragmaPlugin >> validateTypePragmas: typePragmas [
+
+	| argNames seenParams methodClass |
+	typePragmas isEmpty ifTrue: [ ^ self ].
+	argNames := ast arguments collect: [ :argNode | argNode name asSymbol ].
+	seenParams := IdentitySet new.
+	methodClass := ast methodClass.
+	typePragmas do: [ :pragma |
+		self
+			validateTypePragma: pragma
+			argNames: argNames
+			seenParams: seenParams
+			methodClass: methodClass ]
+]
+
+{ #category : 'private' }
+LLVMAOTPragmaPlugin >> validateUnrollPragmas: unrollPragmas [
+
+	| pragma argNode val |
+	unrollPragmas isEmpty ifTrue: [ ^ self ].
+	unrollPragmas size > 1 ifTrue: [
+		self signalCompileError: 'Duplicate <llvmAotUnroll:> pragma' on: unrollPragmas second.
+		^ self ].
+	pragma := unrollPragmas first.
+	argNode := pragma arguments first.
+	val := argNode isLiteralNode
+		       ifTrue: [ argNode value ]
+		       ifFalse: [ nil ].
+	(self class isValidUnrollCount: val) ifFalse: [
+		self
+			signalCompileError:
+				'Invalid <llvmAotUnroll:> count: expected an integer in '
+				, self class minUnrollCount asString , '..' , self class maxUnrollCount asString
+				, ', got ' , argNode formattedCode
 			on: pragma ]
+]
+
+{ #category : 'private' }
+LLVMAOTPragmaPlugin >> validateVectorizePragmas: vecPragmas [
+
+	vecPragmas size > 1 ifTrue: [
+		self signalCompileError: 'Duplicate <llvmAotVectorize> pragma' on: vecPragmas second ]
 ]

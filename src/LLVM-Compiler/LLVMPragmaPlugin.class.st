@@ -80,8 +80,8 @@ LLVMPragmaPlugin class >> recompileAnnotatedMethods [
 			| toRecompile |
 			toRecompile := OrderedCollection new.
 			behavior localMethods do: [ :method |
-				(method hasSourceCode and: [
-					 method pragmas anySatisfy: [ :p | selectors includes: p selector ] ])
+				((method pragmas anySatisfy: [ :p | selectors includes: p selector ])
+					and: [ method hasSourceCode ])
 					ifTrue: [ toRecompile add: method selector ] ].
 			toRecompile do: [ :sel |
 				[ behavior recompile: sel ]
