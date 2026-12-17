@@ -312,7 +312,7 @@ LLVMAOTProfileAuditorTest >> jsonEntryStringFrom: anEntryDict [
 
 { #category : 'tests' }
 LLVMAOTProfileAuditorTest >> testIneligibleMethodsReported [
-	"Methods carrying <llvmAot> that exceed 512 bytes or carry a primitive are recorded in ineligible and mark the audit not clean"
+	"Methods carrying <llvmAot> that exceed 1024 bytes or carry a primitive are recorded in ineligible and mark the audit not clean"
 
 	| cls bigSource cmBig cmPrim cmGood exporter json auditor onlyIneligibleAuditor |
 	"Leave plugins uninstalled so we can install a <primitive: 1> + <llvmAot> method simulating an existing image method"
@@ -324,8 +324,8 @@ LLVMAOTProfileAuditorTest >> testIneligibleMethodsReported [
 			             tab; nextPutAll: '<llvmAot>'; cr;
 			             tab; nextPutAll: '| acc |'; cr;
 			             tab; nextPutAll: 'acc := x.'; cr.
-		             1 to: 180 do: [ :i |
-			             s tab; nextPutAll: 'acc := acc + '; print: i; nextPutAll: '.'; cr ].
+		             270 timesRepeat: [
+			             s tab; nextPutAll: 'acc := acc + 1.'; cr ].
 		             s tab; nextPutAll: '^ acc' ].
 	cls compile: bigSource.
 	cls compile: 'primMethod: x
@@ -339,7 +339,7 @@ LLVMAOTProfileAuditorTest >> testIneligibleMethodsReported [
 	cmBig := cls >> #tooLarge:.
 	cmPrim := cls >> #primMethod:.
 	cmGood := cls >> #smallGood:.
-	self assert: (LLVMCompiler aotEligibilityFor: cmBig) bytecodeSize > 512.
+	self assert: (LLVMCompiler aotEligibilityFor: cmBig) bytecodeSize > 1024.
 
 	exporter := LLVMAOTProfileExporter
 		            forMethods: { cmBig. cmPrim. cmGood }
@@ -360,7 +360,7 @@ LLVMAOTProfileAuditorTest >> testIneligibleMethodsReported [
 	self assert: auditor matchRate equals: 100.0.
 	self assert: (auditor ineligible anySatisfy: [ :entry |
 			 (entry at: 'method') == cmBig and: [
-				 (entry at: 'reason') includesSubstring: '512' ] ]).
+				 (entry at: 'reason') includesSubstring: '1024' ] ]).
 	self assert: (auditor ineligible anySatisfy: [ :entry |
 			 (entry at: 'method') == cmPrim and: [
 				 (entry at: 'reason') includesSubstring: 'primitive' ] ]).

@@ -94,6 +94,7 @@ LLVMJitPragmaPluginTest >> testInvalidAndDuplicateJitPragmasSignalCompileErrors 
 
 	failedResult := cls compiler
 		                addParsePlugin: LLVMJitPragmaPlugin;
+		                requestor: OCMockRequestor new;
 		                failBlock: [ :notice | #failed -> notice ];
 		                source: 'badMode: x
 	<llvmJit: #always>

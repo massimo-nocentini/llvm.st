@@ -6,7 +6,7 @@ I have zero external JSON library dependencies (embedding a strict RFC 8259 recu
 - duplicate `(header_oop, bytecodes)` entries in the profile JSON;
 - `fnv1a_64` hash inconsistency and derived header/bytecode field mismatches (`num_args`, `num_temps`, `num_literals`, `bc_start`, `bc_len` when present);
 - specialization and loop-hint metadata drift (`aot_target`, `aot_unroll`, `aot_vectorize`, and `specializations` `{types, unroll, vectorize}`, strictly checking integer `unroll` and boolean `vectorize`, ignoring `sources`/`aliases`/`id`);
-- ineligible or malformed `<llvmAot>` methods (e.g. exceeding 512 bytes after inlining or carrying primitives);
+- ineligible or malformed `<llvmAot>` methods (e.g. exceeding 1024 bytes after inlining or carrying primitives);
 - unreferenced profile entries (e.g. curated VM kernel methods without `<llvmAot>` pragmas or deleted `<llvmAot>` methods; these appear in `unreferenced` without failing `isClean`).
 
 Important: `forTarget:` must match the target the profile was exported with (`#all` for a combined profile such as `aot_core_profile.json`, `#wasm` for a `--target wasm` profile, `#native` for a `--target native` profile), because `#native` and `#wasm` bytecode-identical twins merge into a single `'all'` entry with combined specializations when exported with `#all`.

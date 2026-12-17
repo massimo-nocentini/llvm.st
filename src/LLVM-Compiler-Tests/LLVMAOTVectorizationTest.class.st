@@ -427,6 +427,7 @@ LLVMAOTVectorizationTest >> testCompileTimeValidationForNumericArrayTypes [
 	"Verify failBlock: diagnostic lists the new valid types"
 	failedResult := Object compiler
 		                addParsePlugin: LLVMAOTPragmaPlugin;
+		                requestor: OCMockRequestor new;
 		                failBlock: [ :notice | #failed -> notice ];
 		                source: 'badTypeNotice: a
 	<llvmAot>

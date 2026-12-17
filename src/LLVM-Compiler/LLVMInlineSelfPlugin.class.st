@@ -39,7 +39,7 @@ At compile time I attach an Opal error notice (`OCCodeError` on Pharo 14+, `Code
 ## Transitive inlining & dependency tracking
 
 - Helpers that carry `<llvmInlineSelf:>` or call other listed selectors are inlined transitively up to depth `3` with cycle detection.
-- Installing me (`LLVMInlineSelfPlugin install` or `LLVMCompiler install`) — or compiling any named class via per-class opt-in (`LLVMCompiler configureCompiler:`) — automatically subscribes to `SystemAnnouncer` (`MethodAdded`, `MethodModified`, `MethodRemoved`, `ClassRemoved`, `ClassModifiedClassDefinition`) so editing or removing a helper or changing the class hierarchy along the lookup chain automatically recompiles affected callers (with a re-entrancy guard) and prunes removed classes. Uninstalling unsubscribes and clears the registry.
+- Installing me (`LLVMInlineSelfPlugin install` or `LLVMCompiler install`) — or compiling any named class via per-class opt-in (`LLVMCompiler configureCompiler:`) or post-load recompilation (`LLVMCompiler recompileInlineSelfMethods`, `recompileInlineSelfMethodsInPackage:`, `recompileInlineSelfMethodsInClass:`) — automatically subscribes to `SystemAnnouncer` (`MethodAdded`, `MethodModified`, `MethodRemoved`, `ClassRemoved`, `ClassModifiedClassDefinition`) so editing or removing a helper or changing the class hierarchy along the lookup chain automatically recompiles affected callers (with a re-entrancy guard) and prunes removed classes. When a caller is compiled with `permitFaulty: true` (such as during alphabetical Monticello/Tonel package loading) before a listed helper exists, I record a pending dependency so `MethodAdded` automatically recompiles the caller once the helper finishes loading. Uninstalling unsubscribes and clears the registry.
 "
 Class {
 	#name : 'LLVMInlineSelfPlugin',
@@ -52,7 +52,8 @@ Class {
 		'inlinedCount',
 		'recordedHelpers',
 		'hasError',
-		'activeErrorNode'
+		'activeErrorNode',
+		'missingHelperSelectors'
 	],
 	#classInstVars : [
 		'dependenciesBySelector',
@@ -208,7 +209,8 @@ LLVMInlineSelfPlugin class >> handleMethodChangeOn: aBehavior selector: aSelecto
 	affected do: [ :callerAssoc |
 		self
 			recompileDependentCaller: callerAssoc value
-			in: callerAssoc key ]
+			in: callerAssoc key
+			skipIfMissingHelpers: isRemoval not ]
 ]
 
 { #category : 'dependency tracking' }
@@ -312,21 +314,91 @@ LLVMInlineSelfPlugin class >> pragmaSelectors [
 	^ #( #llvmInlineSelf: #llvmInlineSelf:mode: )
 ]
 
+{ #category : 'private' }
+LLVMInlineSelfPlugin class >> findPackageNamed: aPackageName [
+	"Look up a package by String or Symbol across Pharo 14+ (PackageOrganizer) and Pharo 12-13 (RPackageOrganizer), or answer aPackageName directly if it is already a package object."
+
+	| org |
+	aPackageName isString ifFalse: [ ^ aPackageName ].
+	org := (Smalltalk globals
+		        at: #PackageOrganizer
+		        ifAbsent: [ Smalltalk globals at: #RPackageOrganizer ifAbsent: [ nil ] ])
+		       ifNotNil: [ :cls | cls default ].
+	org ifNil: [
+		self error: 'No package organizer available in this image' ].
+	^ org
+		  packageNamed: aPackageName asString
+		  ifAbsent: [
+			  org
+				  packageNamed: aPackageName asSymbol
+				  ifAbsent: [ self error: 'Package not found: ' , aPackageName asString ] ]
+]
+
+{ #category : 'private' }
+LLVMInlineSelfPlugin class >> inlineSelfMethodsInBehavior: aBehavior [
+
+	| result |
+	result := OrderedCollection new.
+	(aBehavior isNil or: [ aBehavior isTrait ]) ifTrue: [ ^ result ].
+	aBehavior localMethods do: [ :method |
+		((self inlineSelfSpecForMethod: method) notNil and: [ method hasSourceCode ])
+			ifTrue: [ result add: method ] ].
+	^ result
+]
+
+{ #category : 'installing' }
+LLVMInlineSelfPlugin class >> recompileAnnotatedMethods [
+	"Recompile all installed local <llvmInlineSelf:> methods in Smalltalk globals in dependency-safe order (helpers before callers)."
+
+	| methods ordered |
+	methods := OrderedCollection new.
+	Smalltalk globals allClassesAndTraits do: [ :classOrTrait |
+		classOrTrait isTrait ifFalse: [
+			{ classOrTrait. classOrTrait classSide } do: [ :behavior |
+				methods addAll: (self inlineSelfMethodsInBehavior: behavior) ] ] ].
+	ordered := self sortMethodsInDependencyOrder: methods.
+	ordered do: [ :method |
+		| behavior sel |
+		behavior := method methodClass.
+		sel := method selector.
+		(behavior notNil and: [ behavior isObsolete not and: [ behavior includesSelector: sel ] ])
+			ifTrue: [
+				[ behavior recompile: sel ]
+					on: self compileErrorClass
+					do: [ :err | "Skip invalid methods so one broken pragma never aborts recompiling the rest" ] ] ]
+]
+
 { #category : 'dependency tracking' }
 LLVMInlineSelfPlugin class >> recompileDependentCaller: callerSelector in: callerClass [
-	"Recompile callerClass>>callerSelector with re-entrancy protection.
-	If recompiling raises a compile error (e.g. a subclass just added an override conflicting with #unchecked, or a helper became invalid), fall back cleanly by recompiling without inlining and logging a warning to Transcript."
+	"Recompile callerClass>>callerSelector with re-entrancy protection, falling back cleanly without inlining if any helper is missing or invalid."
 
-	| key active |
+	^ self
+		  recompileDependentCaller: callerSelector
+		  in: callerClass
+		  skipIfMissingHelpers: false
+]
+
+{ #category : 'dependency tracking' }
+LLVMInlineSelfPlugin class >> recompileDependentCaller: callerSelector in: callerClass skipIfMissingHelpers: skipIfMissingHelpers [
+	"Recompile callerClass>>callerSelector with re-entrancy protection.
+	When skipIfMissingHelpers is true (MethodAdded/MethodModified during multi-helper alphabetical loading), if any selector listed in the caller's <llvmInlineSelf:> spec is still missing on callerClass, return early without triggering strict recompilation, bypass, or a spurious Transcript fallback warning, keeping pending dependencies intact until the final helper arrives.
+	When skipIfMissingHelpers is false (e.g. MethodRemoved or ClassModifiedClassDefinition), always recompile so stale inlined code from a removed or lost helper is invalidated and falls back cleanly without inlining."
+
+	| key active callerMethod |
 	(callerClass isObsolete or: [ (callerClass includesSelector: callerSelector) not ])
 		ifTrue: [ ^ self ].
-	((callerClass >> callerSelector) hasSourceCode) ifFalse: [ ^ self ].
+	callerMethod := callerClass >> callerSelector.
+	callerMethod hasSourceCode ifFalse: [ ^ self ].
+	skipIfMissingHelpers ifTrue: [
+		(self inlineSelfSpecForMethod: callerMethod) ifNotNil: [ :spec |
+			((spec at: #selectors) anySatisfy: [ :sel |
+				 (callerClass lookupSelector: sel) isNil ]) ifTrue: [ ^ self ] ] ].
 	key := callerClass -> callerSelector.
 	active := self recompilingCallers.
 	(active includes: key) ifTrue: [ ^ self ].
 	active add: key.
 	[
-		[ callerClass recompile: callerSelector ]
+		[ self recompileMethodForDependentCaller: callerSelector in: callerClass ]
 			on: self compileErrorClass
 			do: [ :err |
 				| className |
@@ -339,6 +411,168 @@ LLVMInlineSelfPlugin class >> recompileDependentCaller: callerSelector in: calle
 				[ callerClass recompile: callerSelector ]
 					ensure: [ self bypassedCallers remove: key ifAbsent: [  ] ] ] ]
 		ensure: [ active remove: key ifAbsent: [  ] ]
+]
+
+{ #category : 'recompiling' }
+LLVMInlineSelfPlugin class >> recompileInlineSelfMethods [
+	"Scan all installed local <llvmInlineSelf:> / <llvmInlineSelf:mode:> methods in Smalltalk globals and recompile each in dependency-safe order (helpers before callers) with LLVMCompiler parse plugins enabled. Answer the collection of recompiled CompiledMethods."
+
+	| methods |
+	methods := OrderedCollection new.
+	Smalltalk globals allClassesAndTraits do: [ :classOrTrait |
+		classOrTrait isTrait ifFalse: [
+			{ classOrTrait. classOrTrait classSide } do: [ :behavior |
+				methods addAll: (self inlineSelfMethodsInBehavior: behavior) ] ] ].
+	^ self recompileInlineSelfMethodsCollection: methods
+]
+
+{ #category : 'recompiling' }
+LLVMInlineSelfPlugin class >> recompileInlineSelfMethodsCollection: aMethodCollection [
+	"Recompile each method in aMethodCollection in dependency-safe order (helpers before callers) with LLVMCompiler parse plugins enabled, skipping invalid methods safely. Answer the OrderedCollection of newly installed CompiledMethods."
+
+	| ordered recompiled |
+	ordered := self sortMethodsInDependencyOrder: aMethodCollection.
+	recompiled := OrderedCollection new: ordered size.
+	ordered do: [ :method |
+		[
+			(self recompileMethodWithPlugins: method) ifNotNil: [ :newMethod |
+				recompiled add: newMethod ] ]
+			on: self compileErrorClass
+			do: [ :err | "Skip invalid methods so one broken pragma never aborts recompiling the rest" ] ].
+	^ recompiled
+]
+
+{ #category : 'recompiling' }
+LLVMInlineSelfPlugin class >> recompileInlineSelfMethodsInClass: aBehavior [
+	"Recompile all installed local <llvmInlineSelf:> / <llvmInlineSelf:mode:> methods on aBehavior (and its class side when passed an instance-side class) in dependency-safe order with LLVMCompiler parse plugins enabled. Answer the collection of recompiled CompiledMethods."
+
+	| methods behaviors |
+	(aBehavior isNil or: [ aBehavior isTrait ]) ifTrue: [ ^ OrderedCollection new ].
+	behaviors := aBehavior isClassSide
+		             ifTrue: [ { aBehavior } ]
+		             ifFalse: [ { aBehavior. aBehavior classSide } ].
+	methods := OrderedCollection new.
+	behaviors do: [ :behavior |
+		methods addAll: (self inlineSelfMethodsInBehavior: behavior) ].
+	^ self recompileInlineSelfMethodsCollection: methods
+]
+
+{ #category : 'recompiling' }
+LLVMInlineSelfPlugin class >> recompileInlineSelfMethodsInPackage: aPackageName [
+	"Recompile all installed local <llvmInlineSelf:> / <llvmInlineSelf:mode:> methods defined in the package named aPackageName (or Package/RPackage instance), including extension methods, in dependency-safe order with LLVMCompiler parse plugins enabled. Answer the collection of recompiled CompiledMethods."
+
+	| pkg methods |
+	pkg := self findPackageNamed: aPackageName.
+	methods := OrderedCollection new.
+	pkg methods do: [ :method |
+		(method isCompiledMethod and: [
+			 method hasSourceCode and: [
+				 method methodClass notNil and: [
+					 method methodClass isTrait not and: [
+						 method origin == method methodClass and: [
+							 (self inlineSelfSpecForMethod: method) notNil ] ] ] ] ])
+			ifTrue: [ methods add: method ] ].
+	^ self recompileInlineSelfMethodsCollection: methods
+]
+
+{ #category : 'dependency tracking' }
+LLVMInlineSelfPlugin class >> recompileMethodForDependentCaller: callerSelector in: callerClass [
+	"Recompile callerClass>>callerSelector strictly (permitFaulty: false) with LLVMInlineSelfPlugin enabled so compile errors (e.g. #unchecked subclass override conflict or missing helper) raise compileErrorClass and trigger graceful fallback, while preserving sourcePointer/#source without logging to the changes file."
+
+	| oldMethod compiler newMethod |
+	oldMethod := callerClass compiledMethodAt: callerSelector.
+	compiler := callerClass compiler.
+	(compiler compilationContext astParseTransformPlugins includes: self) ifFalse: [
+		compiler := LLVMCompiler configureCompiler: compiler ].
+	compiler source: oldMethod sourceCode.
+	(compiler respondsTo: #permitFaulty:) ifTrue: [ compiler permitFaulty: false ].
+	(compiler respondsTo: #logged:) ifTrue: [ compiler logged: false ].
+	newMethod := compiler compile.
+	callerSelector == newMethod selector ifFalse: [
+		self error:
+			'Selector changed while recompiling '
+			, (callerClass name ifNil: [ 'an anonymous class' ]) , '>>#' , callerSelector ].
+	oldMethod hasSourcePointer
+		ifTrue: [ newMethod sourcePointer: oldMethod sourcePointer ]
+		ifFalse: [
+			oldMethod
+				propertyAt: #source
+				ifPresent: [ :code | newMethod propertyAt: #source put: code ] ].
+	callerClass addSelectorSilently: callerSelector withMethod: newMethod.
+	^ newMethod
+]
+
+{ #category : 'private' }
+LLVMInlineSelfPlugin class >> recompileMethodWithPlugins: aCompiledMethod [
+	"Recompile aCompiledMethod strictly with all LLVMCompiler parse plugins enabled (even if LLVMCompiler is not globally installed), preserving sourcePointer/#source and method protocol without writing to the changes file. Answer the newly installed CompiledMethod or nil if obsolete/sourceless."
+
+	| behavior selector oldMethod compiler newMethod |
+	behavior := aCompiledMethod methodClass.
+	selector := aCompiledMethod selector.
+	(behavior isNil or: [ behavior isObsolete or: [ (behavior includesSelector: selector) not ] ])
+		ifTrue: [ ^ nil ].
+	oldMethod := behavior compiledMethodAt: selector.
+	oldMethod hasSourceCode ifFalse: [ ^ nil ].
+	compiler := LLVMCompiler configureCompiler: behavior compiler.
+	compiler source: oldMethod sourceCode.
+	(compiler respondsTo: #permitFaulty:) ifTrue: [ compiler permitFaulty: false ].
+	(compiler respondsTo: #logged:) ifTrue: [ compiler logged: false ].
+	newMethod := compiler compile.
+	selector == newMethod selector ifFalse: [ ^ nil ].
+	oldMethod hasSourcePointer
+		ifTrue: [ newMethod sourcePointer: oldMethod sourcePointer ]
+		ifFalse: [
+			oldMethod
+				propertyAt: #source
+				ifPresent: [ :code | newMethod propertyAt: #source put: code ] ].
+	behavior addSelectorSilently: selector withMethod: newMethod.
+	^ newMethod
+]
+
+{ #category : 'private' }
+LLVMInlineSelfPlugin class >> sortMethodsInDependencyOrder: aMethodCollection [
+	"Topologically sort aMethodCollection so helpers appear before callers, breaking ties deterministically by display name and guarding against cycles."
+
+	| sorted methodSet visited visiting ordered |
+	sorted := aMethodCollection asArray sorted: [ :a :b |
+		          (LLVMAOTProfileExporter methodDisplayNameFor: a)
+		          <= (LLVMAOTProfileExporter methodDisplayNameFor: b) ].
+	methodSet := IdentitySet withAll: sorted.
+	visited := IdentitySet new.
+	visiting := IdentitySet new.
+	ordered := OrderedCollection new: sorted size.
+	sorted do: [ :method |
+		self
+			visitMethod: method
+			inSet: methodSet
+			visited: visited
+			visiting: visiting
+			into: ordered ].
+	^ ordered
+]
+
+{ #category : 'private' }
+LLVMInlineSelfPlugin class >> visitMethod: aMethod inSet: methodSet visited: visited visiting: visiting into: ordered [
+
+	| spec cls |
+	(visited includes: aMethod) ifTrue: [ ^ self ].
+	(visiting includes: aMethod) ifTrue: [ ^ self ].
+	visiting add: aMethod.
+	cls := aMethod methodClass.
+	spec := self inlineSelfSpecForMethod: aMethod.
+	(cls notNil and: [ spec notNil ]) ifTrue: [
+		(spec at: #selectors) do: [ :helperSel |
+			(cls lookupSelector: helperSel) ifNotNil: [ :helperMethod |
+				(methodSet includes: helperMethod) ifTrue: [
+					self
+						visitMethod: helperMethod
+						inSet: methodSet
+						visited: visited
+						visiting: visiting
+						into: ordered ] ] ] ].
+	visiting remove: aMethod ifAbsent: [  ].
+	visited add: aMethod.
+	ordered add: aMethod
 ]
 
 { #category : 'dependency tracking' }
@@ -712,6 +946,7 @@ LLVMInlineSelfPlugin >> expandCallSite: aMessageNode selectorModes: selectorMode
 	"2. Lookup and validate helper method"
 	helperMethod := definingClass lookupSelector: sel.
 	helperMethod ifNil: [
+		missingHelperSelectors ifNotNil: [ missingHelperSelectors add: sel ].
 		self
 			signalError: 'Unknown <llvmInlineSelf:> selector #' , sel , ' in ' , (definingClass name ifNil: [ 'anonymous class' ])
 			on: aMessageNode.
@@ -1623,6 +1858,27 @@ LLVMInlineSelfPlugin >> stampSourceInterval: anInterval on: aNode preserving: pr
 		self stampSourceInterval: anInterval on: child preserving: preservedSet ]
 ]
 
+{ #category : 'dependency tracking' }
+LLVMInlineSelfPlugin >> registerPendingDependenciesFor: aSelectorCollection [
+	"When a caller references a helper selector that is not yet defined (e.g. during alphabetical Monticello/Tonel package loading under permitFaulty: true), register a pending dependency while the plugin is active so MethodAdded automatically recompiles the caller once the helper loads.
+	Do not overwrite an existing installed method's dependency registration when a strict compile (permitFaulty = false) fails validation."
+
+	| pending |
+	(missingHelperSelectors isNil or: [ missingHelperSelectors isEmpty ]) ifTrue: [ ^ self ].
+	(self isFaultyCompilationPermitted or: [ (definingClass includesSelector: ast selector) not ])
+		ifFalse: [ ^ self ].
+	(self class isInstalled or: [
+		 self class isSubscribed or: [
+			 (definingClass class lookupSelector: #compiler) ~~ (Behavior >> #compiler) ] ])
+		ifFalse: [ ^ self ].
+	pending := Set withAll: aSelectorCollection.
+	pending addAll: missingHelperSelectors.
+	self class
+		registerCaller: ast selector
+		in: definingClass
+		helpers: pending
+]
+
 { #category : 'transforming' }
 LLVMInlineSelfPlugin >> transform [
 
@@ -1636,6 +1892,7 @@ LLVMInlineSelfPlugin >> transform [
 
 	hasError := false.
 	activeErrorNode := nil.
+	missingHelperSelectors := OrderedCollection new.
 	spec := self parsePragmaSpecFrom: ast errorNode: nil.
 	hasError ifTrue: [ ^ self ].
 	spec ifNil: [
@@ -1665,7 +1922,9 @@ LLVMInlineSelfPlugin >> transform [
 			self signalError: 'Cyclic <llvmInlineSelf:> involving #' , sel on: pragma.
 			^ self ].
 		(self validateSelectorExistenceAndOverrides: sel mode: mode errorNode: pragma)
-			ifFalse: [ ^ self ].
+			ifFalse: [
+				self registerPendingDependenciesFor: selectors.
+				^ self ].
 		helperMethod := definingClass lookupSelector: sel.
 		(self
 			 parseAndValidateHelper: helperMethod
@@ -1697,7 +1956,9 @@ LLVMInlineSelfPlugin >> transform [
 		enclosingLocals: initialLocals
 		sequenceValueUsed: false
 		hoistTarget: methodExtraTemps.
-	hasError ifTrue: [ ^ self ].
+	hasError ifTrue: [
+		self registerPendingDependenciesFor: selectors.
+		^ self ].
 
 	self appendHoistedTemps: methodExtraTemps toSequence: ast body.
 
@@ -1964,6 +2225,7 @@ LLVMInlineSelfPlugin >> validateSelectorExistenceAndOverrides: sel mode: mode er
 	| helperMethod |
 	helperMethod := definingClass lookupSelector: sel.
 	helperMethod ifNil: [
+		missingHelperSelectors ifNotNil: [ missingHelperSelectors add: sel ].
 		self
 			signalError: 'Unknown <llvmInlineSelf:> selector #' , sel , ' in ' , (definingClass name ifNil: [ 'anonymous class' ])
 			on: errorNode.

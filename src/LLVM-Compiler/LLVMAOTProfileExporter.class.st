@@ -4,7 +4,7 @@ I discover `<llvmAot>` / `<llvmAot: #native|#wasm|#all>` methods, validate them 
 ```smalltalk
 exporter := LLVMCompiler exportAOTProfileForTarget: #all sourceTag: 'my-app'.
 exporter entries.        ""Eligible, deduplicated AOT method dictionaries""
-exporter skipped.        ""Skipped methods with reasons (e.g. >512 bytes, unsupported opcodes)""
+exporter skipped.        ""Skipped methods with reasons (e.g. >1024 bytes, unsupported opcodes)""
 exporter toJSONString.   ""Exact format_version 1 JSON schema""
 exporter writeToFileNamed: 'my_aot_profile.json'.
 ```

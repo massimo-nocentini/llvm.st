@@ -10,6 +10,9 @@ LLVMCompiler aotEligibilityFor: Integer >> #gcd:.
 LLVMCompiler aotAnnotatedMethods.
 LLVMCompiler jitAnnotatedMethods.
 LLVMCompiler inlineSelfAnnotatedMethods.
+LLVMCompiler recompileInlineSelfMethods.
+LLVMCompiler recompileInlineSelfMethodsInPackage: 'MyPackage'.
+LLVMCompiler recompileInlineSelfMethodsInClass: MyClass.
 LLVMCompiler exportAOTProfileTo: 'my_aot_profile.json'.
 LLVMCompiler auditAOTProfileFile: 'my_aot_profile.json'.
 ```
@@ -191,6 +194,27 @@ LLVMCompiler class >> plugins [
 	"Ordered list of all OpalCompiler AST plugins managed by llvm.st"
 
 	^ { LLVMInlineSelfPlugin. LLVMTailRecursionPlugin. LLVMAOTPragmaPlugin. LLVMJitPragmaPlugin }
+]
+
+{ #category : 'compiling' }
+LLVMCompiler class >> recompileInlineSelfMethods [
+	"Recompile all installed local <llvmInlineSelf:> / <llvmInlineSelf:mode:> methods in Smalltalk globals in dependency-safe order (helpers before callers) with LLVMCompiler parse plugins enabled, even if LLVMCompiler is not globally installed. Answer the collection of recompiled CompiledMethods."
+
+	^ LLVMInlineSelfPlugin recompileInlineSelfMethods
+]
+
+{ #category : 'compiling' }
+LLVMCompiler class >> recompileInlineSelfMethodsInClass: aBehavior [
+	"Recompile all installed local <llvmInlineSelf:> / <llvmInlineSelf:mode:> methods on aBehavior (and its class side when passed an instance-side class) in dependency-safe order with LLVMCompiler parse plugins enabled, even if LLVMCompiler is not globally installed. Answer the collection of recompiled CompiledMethods."
+
+	^ LLVMInlineSelfPlugin recompileInlineSelfMethodsInClass: aBehavior
+]
+
+{ #category : 'compiling' }
+LLVMCompiler class >> recompileInlineSelfMethodsInPackage: aPackageName [
+	"Recompile all installed local <llvmInlineSelf:> / <llvmInlineSelf:mode:> methods defined in the package named aPackageName (or Package/RPackage instance) in dependency-safe order with LLVMCompiler parse plugins enabled, even if LLVMCompiler is not globally installed. Answer the collection of recompiled CompiledMethods."
+
+	^ LLVMInlineSelfPlugin recompileInlineSelfMethodsInPackage: aPackageName
 ]
 
 { #category : 'installing' }

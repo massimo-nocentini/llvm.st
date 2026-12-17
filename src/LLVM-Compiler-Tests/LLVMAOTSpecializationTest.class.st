@@ -499,6 +499,7 @@ LLVMAOTSpecializationTest >> testRefusalCasesSignalCompileErrorsAndHonorFailBloc
 	"Verify failBlock: receives Opal error notice with clear message for local temporary"
 	failedResult := cls compiler
 		                addParsePlugin: LLVMAOTPragmaPlugin;
+		                requestor: OCMockRequestor new;
 		                failBlock: [ :notice | #failed -> notice ];
 		                source: 'localTempParam: x
 	<llvmAot>

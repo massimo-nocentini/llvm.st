@@ -200,6 +200,7 @@ LLVMAOTProfileExporterTest >> testInvalidAndPrimitiveAotPragmasSignalCompileErro
 
 	failedResult := cls compiler
 		                addParsePlugin: LLVMAOTPragmaPlugin;
+		                requestor: OCMockRequestor new;
 		                failBlock: [ :notice | #failed -> notice ];
 		                source: 'badTarget: x
 	<llvmAot: #gpu>

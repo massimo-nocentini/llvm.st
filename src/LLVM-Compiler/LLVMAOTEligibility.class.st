@@ -8,7 +8,7 @@ LLVMCompiler aotEligibilityFor: Integer >> #gcd:.
 
 My checks mirror `pharo-vm`'s Pass 3 AOT validator:
 - Spur64 SistaV1 pure-Smalltalk method header (`signFlag = true`, `primitive = 0`, 5-byte trailer, consistent bytecode start offset);
-- bytecode length in `1..512`;
+- bytecode length in `1..1024`;
 - SistaV1 opcode and `extA` / `extB` extension whitelist;
 - static CFG closure and stack-depth consistency (`0 <= depth <= 48`);
 - runtime bailout advisory warnings (e.g. `thisContext` opcode 82, full closure allocation opcode 249);
@@ -64,7 +64,7 @@ LLVMAOTEligibility class >> fnv1a64ForHeaderOop: headerOop bytecodes: aByteArray
 { #category : 'constants' }
 LLVMAOTEligibility class >> maxBytecodeLength [
 
-	^ 512
+	^ 1024
 ]
 
 { #category : 'constants' }

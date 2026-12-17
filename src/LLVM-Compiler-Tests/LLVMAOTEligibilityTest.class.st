@@ -89,19 +89,37 @@ LLVMAOTEligibilityTest >> testNonCompiledMethodIsIneligible [
 ]
 
 { #category : 'tests' }
+LLVMAOTEligibilityTest >> testMethodBetween513And1024BytesIsEligible [
+	"Pass 3 AOT per-method bytecode cap is 1,024 bytes; methods in 514..1024 bytes are eligible"
+
+	| cls source cm report |
+	cls := Object newAnonymousSubclass.
+	source := String streamContents: [ :s |
+		          s nextPutAll: 'mediumLarge: x'; cr; nextPutAll: '	| a |'; cr; nextPutAll: '	a := x.'; cr.
+		          180 timesRepeat: [ s nextPutAll: '	a := a + 1.'; cr ].
+		          s nextPutAll: '	^ a' ].
+	cm := cls compiler source: source; compile.
+	report := LLVMCompiler aotEligibilityFor: cm.
+	self assert: (report bytecodeSize between: 514 and: 1024).
+	self assert: report isEligible.
+	self assert: report reasons isEmpty
+]
+
+{ #category : 'tests' }
 LLVMAOTEligibilityTest >> testOversizedBytecodeMethodIsIneligible [
 
 	| cls source cm report |
 	cls := Object newAnonymousSubclass.
 	source := String streamContents: [ :s |
 		          s nextPutAll: 'huge: x'; cr; nextPutAll: '	| a |'; cr; nextPutAll: '	a := x.'; cr.
-		          180 timesRepeat: [ s nextPutAll: '	a := a + 1.'; cr ].
+		          270 timesRepeat: [ s nextPutAll: '	a := a + 1.'; cr ].
 		          s nextPutAll: '	^ a' ].
 	cm := cls compiler source: source; compile.
 	report := LLVMCompiler aotEligibilityFor: cm.
 	self deny: report isEligible.
 	self assert: report bytecodeSize > LLVMAOTEligibility maxBytecodeLength.
-	self assert: (report reasons anySatisfy: [ :r | r includesSubstring: 'outside Pass 3 AOT limit' ])
+	self assert: (report reasons anySatisfy: [ :r | r includesSubstring: 'outside Pass 3 AOT limit' ]).
+	self assert: (report reasons anySatisfy: [ :r | r includesSubstring: '1024' ])
 ]
 
 { #category : 'tests' }

@@ -35,11 +35,16 @@ LLVMPragmaPlugin class >> compile: aSourceString in: aBehavior [
 
 { #category : 'accessing' }
 LLVMPragmaPlugin class >> compileErrorClass [
-	"OCCodeError in Pharo 14+, CodeError in Pharo 12-13"
+	"Exception class (or ExceptionSet on Pharo 15+ where Behavior>>#compile: signals OCCompilationError while OpalCompiler>>#compile signals OCCodeError; OCCodeError on Pharo 14; CodeError on Pharo 12-13)"
 
-	^ Smalltalk globals
-		  at: #OCCodeError
-		  ifAbsent: [ Smalltalk globals at: #CodeError ]
+	| primary secondary |
+	primary := Smalltalk globals
+		           at: #OCCodeError
+		           ifAbsent: [ Smalltalk globals at: #CodeError ].
+	secondary := Smalltalk globals at: #OCCompilationError ifAbsent: [ nil ].
+	^ secondary
+		  ifNil: [ primary ]
+		  ifNotNil: [ primary , secondary ]
 ]
 
 { #category : 'installing' }
@@ -295,6 +300,27 @@ LLVMPragmaPlugin >> sequenceNodeTemporaries: aTempCollection statements: aStatem
 		  statements: aStatementCollection asOrderedCollection
 ]
 
+{ #category : 'testing' }
+LLVMPragmaPlugin >> isFaultyCompilationPermitted [
+	"Answer true if the active OpalCompiler or CompilationContext permits faulty compilation (e.g. permitFaulty: true during Monticello/Tonel loading or +optionParseErrors).
+	In Pharo 12-15, permitFaulty lives on OpalCompiler rather than on CompilationContext/OCCompilationContext, so locate the active compiler frame matching ast compilationContext when present."
+
+	| ctx frame |
+	ctx := ast compilationContext.
+	ctx ifNotNil: [
+		((ctx respondsTo: #permitFaulty) and: [ ctx permitFaulty == true ]) ifTrue: [ ^ true ].
+		((ctx respondsTo: #optionParseErrors) and: [ ctx optionParseErrors == true ]) ifTrue: [ ^ true ] ].
+	frame := thisContext sender.
+	[ frame notNil ] whileTrue: [
+		| recv |
+		recv := frame receiver.
+		((recv isKindOf: OpalCompiler) and: [
+			 ctx isNil or: [ recv compilationContext == ctx ] ]) ifTrue: [
+			^ (recv respondsTo: #permitFaulty) and: [ recv permitFaulty == true ] ].
+		frame := frame sender ].
+	^ false
+]
+
 { #category : 'error handling' }
 LLVMPragmaPlugin >> signalCompileError: aMessageString on: aProgramNode [
 	"Attach an Opal error notice to aProgramNode so OpalCompiler handles browser requestors, failBlock:, permitFaulty:, and OCCodeError/CodeError reporting natively.
@@ -309,7 +335,7 @@ LLVMPragmaPlugin >> signalCompileError: aMessageString on: aProgramNode [
 	ctx := ast compilationContext.
 	isPostParse := ctx notNil and: [
 		               (ctx astParseTransformPlugins includes: self class) not ].
-	(isPostParse and: [ (ctx permitFaulty ifNil: [ false ]) not ]) ifTrue: [
+	(isPostParse and: [ self isFaultyCompilationPermitted not ]) ifTrue: [
 		notice signalError ]
 ]
 

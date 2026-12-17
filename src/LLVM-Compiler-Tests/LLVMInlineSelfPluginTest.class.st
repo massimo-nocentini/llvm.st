@@ -27,6 +27,21 @@ Class {
 }
 
 { #category : 'helpers' }
+LLVMInlineSelfPluginTest >> captureTranscriptDuring: aBlock [
+	"Evaluate aBlock while redirecting Smalltalk globals>>#Transcript to a fresh ThreadSafeTranscript and answer the captured text"
+
+	| oldTranscript capture |
+	oldTranscript := Smalltalk globals at: #Transcript.
+	capture := ThreadSafeTranscript new.
+	[
+		Smalltalk globals at: #Transcript put: capture.
+		aBlock value.
+		capture stepGlobal.
+		^ capture contents ]
+		ensure: [ Smalltalk globals at: #Transcript put: oldTranscript ]
+]
+
+{ #category : 'helpers' }
 LLVMInlineSelfPluginTest >> compile: aSource in: aClass [
 
 	| cm |
@@ -815,6 +830,7 @@ LLVMInlineSelfPluginTest >> testRefusalPragmaValidationTraitsUncheckedAndNotices
 	"Opal failBlock: and permitFaulty: honored"
 	failedResult := base compiler
 		                addParsePlugin: LLVMInlineSelfPlugin;
+		                requestor: OCMockRequestor new;
 		                failBlock: [ :notice | #failed -> notice ];
 		                source: 'badMode
 	<llvmInlineSelf: #(ok) mode: #bogus>
@@ -1264,4 +1280,262 @@ LLVMInlineSelfPluginTest >> testRecursiveAndForkedBlocksDoNotShareHoistedTemps [
 	self assert: (obj fibChecked: 10) equals: 55.
 	self assert: (obj forkedUnchecked: 8) equals: #( 11 22 33 44 55 66 77 88 ).
 	self assert: (obj forkedChecked: 8) equals: #( 11 22 33 44 55 66 77 88 )
+]
+
+{ #category : 'tests' }
+LLVMInlineSelfPluginTest >> testRecompileInlineSelfMethodsMaterializesInliningAndRespectsDependencyOrder [
+	"LLVMCompiler recompileInlineSelfMethodsInClass:/InPackage:/all materialize inlining for methods compiled before LLVMCompiler install (or before their helpers existed in a vanilla load) in dependency-safe order, updating bytecodes and preserving exact runtime results"
+
+	| cls tr recompiled beforeCaller afterCaller beforeClass afterClass pkgRecompiled sysRecompiled |
+	self deny: LLVMCompiler isInstalled.
+	cls := self newNamedSubclassOf: Object named: #LLVMInlPostLoadFixture.
+	tr := self newNamedTrait: #LLVMInlPostLoadTrait.
+
+	"Simulate vanilla alphabetical Tonel load BEFORE LLVMCompiler install: callers compiled BEFORE their helpers!"
+	cls compile: 'calculateScore: x
+	<llvmInlineSelf: #(midTransform:) mode: #unchecked>
+	^ (self midTransform: x) + 100'.
+	cls compile: 'midTransform: x
+	<llvmInlineSelf: #(zLeafHelper:) mode: #unchecked>
+	^ (self zLeafHelper: x) * 3'.
+	cls compile: 'zLeafHelper: x
+	^ x + 2'.
+	cls class compile: 'classCaller: x
+	<llvmInlineSelf: #(zClassHelper:) mode: #unchecked>
+	^ (self zClassHelper: x) * 10'.
+	cls class compile: 'zClassHelper: x
+	^ x + 5'.
+
+	beforeCaller := cls >> #calculateScore:.
+	beforeClass := cls class >> #classCaller:.
+	"Before recompiling: plain dynamic sends (not yet inlined)"
+	self assert: (beforeCaller literals includes: #midTransform:).
+	self assert: (beforeClass literals includes: #zClassHelper:).
+	self assert: (cls new calculateScore: 4) equals: 118.
+	self assert: (cls classCaller: 4) equals: 90.
+
+	"1. Per-class post-load recompile works WITHOUT global LLVMCompiler install and orders helpers before callers"
+	recompiled := LLVMCompiler recompileInlineSelfMethodsInClass: cls.
+	self assert: recompiled size equals: 3.
+	self
+		assert: (recompiled indexOf: (cls >> #midTransform:))
+			< (recompiled indexOf: (cls >> #calculateScore:)).
+	afterCaller := cls >> #calculateScore:.
+	afterClass := cls class >> #classCaller:.
+	self deny: afterCaller == beforeCaller.
+	self deny: afterClass == beforeClass.
+	self deny: (afterCaller literals includes: #midTransform:).
+	self deny: (afterCaller literals includes: #zLeafHelper:).
+	self deny: (self hasAnyClosureBytecode: afterCaller).
+	self deny: (afterClass literals includes: #zClassHelper:).
+	self deny: (self hasAnyClosureBytecode: afterClass).
+	self assert: (cls new calculateScore: 4) equals: 118.
+	self assert: (cls classCaller: 4) equals: 90.
+	self assert: afterCaller hasSourceCode.
+
+	"2. Per-package post-load recompile (String and Symbol names) and error on unknown package"
+	cls compile: 'calculateScore: x
+	<llvmInlineSelf: #(midTransform:) mode: #unchecked>
+	^ (self midTransform: x) + 100'.
+	self assert: ((cls >> #calculateScore:) literals includes: #midTransform:).
+	pkgRecompiled := LLVMCompiler recompileInlineSelfMethodsInPackage: 'LLVM-Compiler-Tests-Temp'.
+	self assert: (pkgRecompiled includes: (cls >> #calculateScore:)).
+	self deny: ((cls >> #calculateScore:) literals includes: #midTransform:).
+	self deny: ((cls >> #calculateScore:) literals includes: #zLeafHelper:).
+	self assert: (cls new calculateScore: 4) equals: 118.
+
+	pkgRecompiled := LLVMCompiler recompileInlineSelfMethodsInPackage: #'LLVM-Compiler-Tests-Temp'.
+	self assert: (pkgRecompiled includes: (cls >> #calculateScore:)).
+	self
+		should: [ LLVMCompiler recompileInlineSelfMethodsInPackage: 'NoSuchLLVMPackage_999999' ]
+		raise: Error.
+
+	"3. System-wide recompileInlineSelfMethods works and nil/trait are safe no-ops"
+	cls compile: 'calculateScore: x
+	<llvmInlineSelf: #(midTransform:) mode: #unchecked>
+	^ (self midTransform: x) + 100'.
+	self assert: ((cls >> #calculateScore:) literals includes: #midTransform:).
+	sysRecompiled := LLVMCompiler recompileInlineSelfMethods.
+	self assert: (sysRecompiled includes: (cls >> #calculateScore:)).
+	self deny: ((cls >> #calculateScore:) literals includes: #midTransform:).
+	self assert: (cls new calculateScore: 4) equals: 118.
+	self assert: (LLVMCompiler recompileInlineSelfMethodsInClass: nil) isEmpty.
+	self assert: (LLVMCompiler recompileInlineSelfMethodsInClass: tr) isEmpty
+]
+
+{ #category : 'tests' }
+LLVMInlineSelfPluginTest >> testLiveCalleeEditRecompilesUncheckedCallersWithoutStaleCopies [
+	"Live callee edits (MethodModified) automatically recompile #unchecked callers — both after global LLVMCompiler install and after per-class LLVMCompiler recompileInlineSelfMethodsInClass: — eliminating stale inlined copies"
+
+	| cls |
+	self deny: LLVMCompiler isInstalled.
+	cls := self newNamedSubclassOf: Object named: #LLVMInlLiveEditUncheckedFixture.
+	cls compile: 'lowercaseCodePoint: cp
+	(cp >= 65 and: [ cp <= 90 ]) ifTrue: [ ^ cp + 32 ].
+	^ cp'.
+	cls compile: 'scoreCodePoint: cp
+	<llvmInlineSelf: #(lowercaseCodePoint:) mode: #unchecked>
+	^ (self lowercaseCodePoint: cp) + 1'.
+
+	"Materialize inlining via per-class helper (without global LLVMCompiler install)"
+	LLVMCompiler recompileInlineSelfMethodsInClass: cls.
+	self assert: LLVMInlineSelfPlugin isSubscribed.
+	self deny: ((cls >> #scoreCodePoint:) literals includes: #lowercaseCodePoint:).
+	self assert: (cls new scoreCodePoint: 65) equals: 98.
+
+	"Live edit of callee via MethodModified MUST automatically recompile #unchecked caller with zero stale copy"
+	cls compile: 'lowercaseCodePoint: cp
+	(cp >= 65 and: [ cp <= 90 ]) ifTrue: [ ^ cp + 100 ].
+	^ cp'.
+	self deny: ((cls >> #scoreCodePoint:) literals includes: #lowercaseCodePoint:).
+	self assert: (cls new scoreCodePoint: 65) equals: 166.
+
+	"Also verify under global LLVMCompiler install"
+	LLVMCompiler install.
+	cls compile: 'lowercaseCodePoint: cp
+	^ cp * 2'.
+	self deny: ((cls >> #scoreCodePoint:) literals includes: #lowercaseCodePoint:).
+	self assert: (cls new scoreCodePoint: 65) equals: 131
+]
+
+{ #category : 'tests' }
+LLVMInlineSelfPluginTest >> testAlphabeticalLoadWithPermitFaultyRegistersPendingDependencyAndAutoRecompiles [
+	"Simulates Monticello/Tonel alphabetical package loading (delayAnnouncementsAfter: + permitFaulty: true): when calculateScore: is compiled before lowercaseCodePoint: exists, a pending dependency is registered so MethodAdded automatically materializes inlining once lowercaseCodePoint: loads, while strict compilation still signals compileErrorClass"
+
+	| cls errClass |
+	errClass := LLVMPragmaPlugin compileErrorClass.
+	LLVMCompiler install.
+	cls := self newNamedSubclassOf: Object named: #LLVMInlAlphaLoadFixture.
+
+	"Strict compilation (permitFaulty: false) with missing helper MUST still signal compileErrorClass"
+	self
+		should: [
+			cls compile: 'strictMissing: cp
+	<llvmInlineSelf: #(doesNotExistYet:) mode: #unchecked>
+	^ self doesNotExistYet: cp' ]
+		raise: errClass.
+
+	"Simulate Monticello/Tonel alphabetical load: caller before helper inside delayAnnouncementsAfter: with permitFaulty: true"
+	SystemAnnouncer uniqueInstance delayAnnouncementsAfter: [
+		| callerCompiler callerMethod |
+		callerCompiler := cls compiler
+			                  permitFaulty: true;
+			                  source: 'calculateScore: cp
+	<llvmInlineSelf: #(lowercaseCodePoint:) mode: #unchecked>
+	^ (self lowercaseCodePoint: cp) + 1'.
+		(callerCompiler respondsTo: #install)
+			ifTrue: [ callerCompiler install ]
+			ifFalse: [
+				callerMethod := callerCompiler compile.
+				cls addSelectorSilently: #calculateScore: withMethod: callerMethod ].
+
+		"While lowercaseCodePoint: does not exist yet, calculateScore: is still uninlined"
+		self assert: ((cls >> #calculateScore:) literals includes: #lowercaseCodePoint:).
+
+		cls compile: 'lowercaseCodePoint: cp
+	(cp >= 65 and: [ cp <= 90 ]) ifTrue: [ ^ cp + 32 ].
+	^ cp' ].
+
+	"Once delayed MethodAdded announcements fire, calculateScore: was automatically recompiled with inlining!"
+	self deny: ((cls >> #calculateScore:) literals includes: #lowercaseCodePoint:).
+	self deny: (self hasAnyClosureBytecode: cls >> #calculateScore:).
+	self assert: (cls new calculateScore: 65) equals: 98.
+	self assert: (cls new calculateScore: 97) equals: 98
+]
+
+{ #category : 'tests' }
+LLVMInlineSelfPluginTest >> testFailedStrictCompileDoesNotClobberExistingDependencies [
+	"When a class already has a working installed caller depending on #helperA:, a failed strict compile (permitFaulty: false) referencing #missingHelper: must raise compileErrorClass WITHOUT clobbering the existing #helperA: dependency registration"
+
+	| cls errClass |
+	errClass := LLVMPragmaPlugin compileErrorClass.
+	LLVMCompiler install.
+	cls := self newNamedSubclassOf: Object named: #LLVMInlNoClobberFixture.
+
+	cls compile: 'helperA: x ^ x + 1'.
+	cls compile: 'caller: x
+	<llvmInlineSelf: #(helperA:) mode: #unchecked>
+	^ self helperA: x'.
+
+	self assert: (cls new caller: 5) equals: 6.
+	self deny: ((cls >> #caller:) literals includes: #helperA:).
+	self assert: ((LLVMInlineSelfPlugin dependentsOfSelector: #helperA:) includes: cls -> #caller:).
+
+	"Attempt failed strict compile via explicit permitFaulty: false"
+	self
+		should: [
+			cls compiler
+				permitFaulty: false;
+				source: 'caller: x
+	<llvmInlineSelf: #(missingHelper:) mode: #unchecked>
+	^ self missingHelper: x';
+				compile ]
+		raise: errClass.
+
+	"Attempt failed strict compile via Behavior>>#compile:"
+	self
+		should: [
+			cls compile: 'caller: x
+	<llvmInlineSelf: #(missingHelper:) mode: #unchecked>
+	^ self missingHelper: x' ]
+		raise: errClass.
+
+	"Existing dependency on #helperA: MUST remain intact and #missingHelper: must not have replaced it"
+	self assert: ((LLVMInlineSelfPlugin dependentsOfSelector: #helperA:) includes: cls -> #caller:).
+	self deny: ((LLVMInlineSelfPlugin dependentsOfSelector: #missingHelper:) includes: cls -> #caller:).
+
+	"Modifying #helperA: MUST still trigger automatic recompilation of #caller:"
+	cls compile: 'helperA: x ^ x + 100'.
+	self deny: ((cls >> #caller:) literals includes: #helperA:).
+	self assert: (cls new caller: 5) equals: 105
+]
+
+{ #category : 'tests' }
+LLVMInlineSelfPluginTest >> testMultiHelperAlphabeticalLoadSkipsSpuriousFallbackUntilLastHelperArrives [
+	"When a caller with <llvmInlineSelf: #(helperA: helperB:)> is loaded with permitFaulty: true before either helper exists, installing #helperA: alone must NOT trigger strict recompile, bypass, or a spurious Transcript fallback warning; once #helperB: arrives, #caller: automatically recompiles with BOTH helpers inlined and zero warnings. Removing a helper afterwards still invalidates and falls back cleanly."
+
+	| cls initialMethod log |
+	LLVMCompiler install.
+	cls := self newNamedSubclassOf: Object named: #LLVMInlMultiHelperAlphaFixture.
+
+	log := self captureTranscriptDuring: [
+		| callerCompiler callerMethod |
+		callerCompiler := cls compiler
+			                  permitFaulty: true;
+			                  source: 'caller: x
+	<llvmInlineSelf: #(helperA: helperB:) mode: #unchecked>
+	^ self helperB: (self helperA: x)'.
+		(callerCompiler respondsTo: #install)
+			ifTrue: [ callerCompiler install ]
+			ifFalse: [
+				callerMethod := callerCompiler compile.
+				cls addSelectorSilently: #caller: withMethod: callerMethod ].
+
+		initialMethod := cls >> #caller:.
+		self assert: (initialMethod literals includes: #helperA:).
+		self assert: (initialMethod literals includes: #helperB:).
+		self assert: ((LLVMInlineSelfPlugin dependentsOfSelector: #helperA:) includes: cls -> #caller:).
+		self assert: ((LLVMInlineSelfPlugin dependentsOfSelector: #helperB:) includes: cls -> #caller:).
+
+		"Install first helper (#helperA:): #helperB: is still missing, so no fallback warning and no premature bypass/recompile"
+		cls compile: 'helperA: x ^ x + 1'.
+		self assert: (cls >> #caller:) == initialMethod.
+		self deny: (LLVMInlineSelfPlugin isBypassedCaller: #caller: in: cls).
+		self assert: ((LLVMInlineSelfPlugin dependentsOfSelector: #helperA:) includes: cls -> #caller:).
+		self assert: ((LLVMInlineSelfPlugin dependentsOfSelector: #helperB:) includes: cls -> #caller:).
+
+		"Install last missing helper (#helperB:): now all helpers exist, so #caller: recompiles with BOTH helpers inlined!"
+		cls compile: 'helperB: x ^ x * 10' ].
+
+	self deny: (log includesSubstring: '[LLVMInlineSelfPlugin] Recompiling').
+	self deny: (cls >> #caller:) == initialMethod.
+	self deny: ((cls >> #caller:) literals includes: #helperA:).
+	self deny: ((cls >> #caller:) literals includes: #helperB:).
+	self deny: (self hasAnyClosureBytecode: cls >> #caller:).
+	self assert: (cls new caller: 5) equals: 60.
+
+	"Removing a helper afterwards (isRemoval = true) MUST still invalidate stale inlined code and fall back cleanly"
+	log := self captureTranscriptDuring: [ cls removeSelector: #helperA: ].
+	self assert: (log includesSubstring: '[LLVMInlineSelfPlugin] Recompiling').
+	self assert: ((cls >> #caller:) literals includes: #helperA:)
 ]

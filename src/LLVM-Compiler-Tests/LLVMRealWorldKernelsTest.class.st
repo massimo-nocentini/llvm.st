@@ -287,7 +287,7 @@ LLVMRealWorldKernelsTest >> testAllRealWorldKernelsAOTEligibleExportedAndAuditCl
 		| report |
 		report := LLVMCompiler aotEligibilityFor: cm.
 		self assert: report isEligible description: 'Expected eligible: ' , cm selector asString.
-		self assert: report bytecodeSize <= 512 ].
+		self assert: report bytecodeSize <= 1024 ].
 
 	exporter := LLVMAOTProfileExporter
 		            forMethods: aotMethods

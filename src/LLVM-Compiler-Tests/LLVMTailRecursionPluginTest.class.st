@@ -605,6 +605,7 @@ LLVMTailRecursionPluginTest >> testInvalidPragmaHonorsFailBlockPermitFaultyAndIn
 	cls := self newAnonymousSubclassOf: Object.
 	failedResult := cls compiler
 		                addParsePlugin: LLVMTailRecursionPlugin;
+		                requestor: OCMockRequestor new;
 		                failBlock: [ :notice | #failed -> notice ];
 		                source: 'badMode: n
 	<llvmTailRecursive: #uncheked>
