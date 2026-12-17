@@ -8,6 +8,88 @@ Class {
 	#package : 'LLVM-IR'
 }
 
+{ #category : 'escaping' }
+LLVMIRPrinter class >> escapeBytesOf: aString keepingByteBlock: aBlock [
+
+	| hexDigits bytes |
+	aString ifNil: [ ^ '' ].
+	hexDigits := '0123456789ABCDEF'.
+	bytes := aString asString utf8Encoded.
+	^ String streamContents: [ :s |
+		  bytes withIndexDo: [ :b :i |
+			  (aBlock value: b value: i)
+				  ifTrue: [ s nextPut: (Character value: b) ]
+				  ifFalse: [
+					  s
+						  nextPut: $\;
+						  nextPut: (hexDigits at: (b bitShift: -4) + 1);
+						  nextPut: (hexDigits at: (b bitAnd: 16r0F) + 1) ] ] ]
+]
+
+{ #category : 'escaping' }
+LLVMIRPrinter class >> escapeIRString: aString [
+	"Escape bytes inside textual LLVM IR double-quoted strings (`""...""` and `!""...""`) using two-digit `\XX` escapes."
+
+	^ self
+		  escapeBytesOf: aString
+		  keepingByteBlock: [ :b :i |
+			  b >= 32 and: [ b <= 126 and: [ b ~= 34 and: [ b ~= 92 ] ] ] ]
+]
+
+{ #category : 'escaping' }
+LLVMIRPrinter class >> formatCommentText: aString [
+	"Keep comment header text single-line and free of unescaped quotes/backslashes/control characters."
+
+	^ self
+		  escapeBytesOf: aString
+		  keepingByteBlock: [ :b :i |
+			  b >= 32 and: [ b <= 126 and: [ b ~= 39 and: [ b ~= 92 ] ] ] ]
+]
+
+{ #category : 'escaping' }
+LLVMIRPrinter class >> formatIdentifier: aNameString [
+
+	(self isSimpleIdentifier: aNameString) ifTrue: [ ^ aNameString ].
+	^ '"' , (self escapeIRString: aNameString) , '"'
+]
+
+{ #category : 'escaping' }
+LLVMIRPrinter class >> formatNamedMetadataKey: aNameString [
+
+	(self isSimpleIdentifier: aNameString) ifTrue: [ ^ aNameString ].
+	(aNameString isNil or: [ aNameString isEmpty ]) ifTrue: [ ^ '_' ].
+	^ self
+		  escapeBytesOf: aNameString
+		  keepingByteBlock: [ :b :i |
+			  (self isValidIdentifierHeadByte: b) or: [
+				  i > 1 and: [ self isValidIdentifierBodyByte: b ] ] ]
+]
+
+{ #category : 'escaping' }
+LLVMIRPrinter class >> isSimpleIdentifier: aString [
+
+	| bytes |
+	(aString isNil or: [ aString isEmpty ]) ifTrue: [ ^ false ].
+	bytes := aString asString utf8Encoded.
+	(self isValidIdentifierHeadByte: bytes first) ifFalse: [ ^ false ].
+	^ bytes allSatisfy: [ :b | self isValidIdentifierBodyByte: b ]
+]
+
+{ #category : 'escaping' }
+LLVMIRPrinter class >> isValidIdentifierBodyByte: b [
+
+	^ (self isValidIdentifierHeadByte: b)
+		  or: [ (b between: 48 and: 57) or: [ b == 45 ] ]
+]
+
+{ #category : 'escaping' }
+LLVMIRPrinter class >> isValidIdentifierHeadByte: b [
+
+	^ (b between: 97 and: 122)
+		  or: [ (b between: 65 and: 90)
+		  or: [ b == 36 or: [ b == 46 or: [ b == 95 ] ] ] ]
+]
+
 { #category : 'printing' }
 LLVMIRPrinter class >> printModule: anLLVMModule [
 
@@ -25,7 +107,7 @@ LLVMIRPrinter >> printFunction: anLLVMFunction on: aStream [
 	aStream
 		nextPutAll: anLLVMFunction returnType irString;
 		nextPutAll: ' @';
-		nextPutAll: anLLVMFunction name;
+		nextPutAll: (self class formatIdentifier: anLLVMFunction name);
 		nextPut: $(.
 	anLLVMFunction arguments withIndexDo: [ :arg :i |
 		i > 1 ifTrue: [ aStream nextPutAll: ', ' ].
@@ -40,7 +122,7 @@ LLVMIRPrinter >> printFunction: anLLVMFunction on: aStream [
 		lf.
 	anLLVMFunction blocks do: [ :bb |
 		aStream
-			nextPutAll: bb name;
+			nextPutAll: (self class formatIdentifier: bb name);
 			nextPut: $:;
 			lf.
 		bb instructions do: [ :ins |
@@ -59,19 +141,19 @@ LLVMIRPrinter >> printModule: anLLVMModule [
 	^ String streamContents: [ :s |
 		  s
 			  nextPutAll: '; ModuleID = ''';
-			  nextPutAll: anLLVMModule name;
+			  nextPutAll: (self class formatCommentText: anLLVMModule name);
 			  nextPut: $';
 			  lf.
 		  anLLVMModule targetDataLayout ifNotNil: [ :dl |
 			  s
 				  nextPutAll: 'target datalayout = "';
-				  nextPutAll: dl;
+				  nextPutAll: (self class escapeIRString: dl);
 				  nextPut: $";
 				  lf ].
 		  anLLVMModule targetTriple ifNotNil: [ :tr |
 			  s
 				  nextPutAll: 'target triple = "';
-				  nextPutAll: tr;
+				  nextPutAll: (self class escapeIRString: tr);
 				  nextPut: $";
 				  lf ].
 		  (anLLVMModule targetDataLayout notNil or: [ anLLVMModule targetTriple notNil ]) ifTrue: [
@@ -96,7 +178,7 @@ LLVMIRPrinter >> printModule: anLLVMModule [
 			  anLLVMModule namedMetadata do: [ :assoc |
 				  s
 					  nextPut: $!;
-					  nextPutAll: assoc key;
+					  nextPutAll: (self class formatNamedMetadataKey: assoc key);
 					  nextPutAll: ' = !{'.
 				  assoc value withIndexDo: [ :nodeId :i |
 					  i > 1 ifTrue: [ s nextPutAll: ', ' ].

@@ -112,6 +112,17 @@ LLVMOrcInstalledMethod >> methodClass [
 ]
 
 { #category : 'printing' }
+LLVMOrcInstalledMethod >> methodDisplayName [
+	"Answer a readable 'ClassName>>#selector' label for diagnostics and status reports."
+
+	| clsName |
+	clsName := methodClass
+		           ifNil: [ '<anonymous>' ]
+		           ifNotNil: [ :cls | (cls name ifNil: [ cls printString ]) asString ].
+	^ clsName , '>>#' , (selector ifNil: [ '?' ]) asString
+]
+
+{ #category : 'printing' }
 LLVMOrcInstalledMethod >> printOn: aStream [
 
 	super printOn: aStream.

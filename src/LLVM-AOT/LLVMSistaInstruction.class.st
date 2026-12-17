@@ -214,12 +214,127 @@ LLVMSistaInstruction >> rawBytes: aByteArray [
 ]
 
 { #category : 'decoding' }
+LLVMSistaInstruction >> closureCopyCount [
+
+	opcode = 249 ifFalse: [
+		self error: 'Opcode ' , opcode asString , ' is not pushFullClosure (249)' ].
+	^ rawBytes last bitAnd: 63
+]
+
+{ #category : 'decoding' }
+LLVMSistaInstruction >> closureIgnoreContext [
+
+	opcode = 249 ifFalse: [
+		self error: 'Opcode ' , opcode asString , ' is not pushFullClosure (249)' ].
+	^ (rawBytes last bitAnd: 64) ~= 0
+]
+
+{ #category : 'decoding' }
+LLVMSistaInstruction >> closureNumArgs [
+	"Number of stack arguments popped by pushFullClosure (249): copied values + optional receiver. Note: CompiledBlock arity is stored on the CompiledBlock header (see #closureNumArgsIn:)."
+
+	^ self closurePopCount
+]
+
+{ #category : 'decoding' }
+LLVMSistaInstruction >> closureNumArgsIn: aCompiledMethod [
+	"Arity of the CompiledBlock literal referenced by pushFullClosure (249)."
+
+	opcode = 249 ifFalse: [
+		self error: 'Opcode ' , opcode asString , ' is not pushFullClosure (249)' ].
+	^ (aCompiledMethod literalAt: self literalIndex + 1) numArgs
+]
+
+{ #category : 'decoding' }
+LLVMSistaInstruction >> closurePopCount [
+
+	^ self closureCopyCount + (self closurePopReceiver
+		   ifTrue: [ 1 ]
+		   ifFalse: [ 0 ])
+]
+
+{ #category : 'decoding' }
+LLVMSistaInstruction >> closurePopReceiver [
+
+	opcode = 249 ifFalse: [
+		self error: 'Opcode ' , opcode asString , ' is not pushFullClosure (249)' ].
+	^ (rawBytes last bitAnd: 128) ~= 0
+]
+
+{ #category : 'decoding' }
+LLVMSistaInstruction >> ivarIndex [
+
+	(opcode between: 0 and: 15) ifTrue: [ ^ opcode ].
+	(opcode between: 200 and: 207) ifTrue: [ ^ opcode - 200 ].
+	(opcode = 226 or: [ opcode = 240 or: [ opcode = 243 ] ]) ifTrue: [
+		^ operand + (self hasExtA
+			   ifTrue: [ extA bitShift: 8 ]
+			   ifFalse: [ 0 ]) ].
+	self error: 'Opcode ' , opcode asString , ' is not an instance variable instruction'
+]
+
+{ #category : 'decoding' }
+LLVMSistaInstruction >> literalIndex [
+
+	(opcode between: 16 and: 31) ifTrue: [ ^ opcode - 16 ].
+	(opcode between: 32 and: 63) ifTrue: [ ^ opcode - 32 ].
+	(opcode between: 128 and: 143) ifTrue: [ ^ opcode - 128 ].
+	(opcode between: 144 and: 159) ifTrue: [ ^ opcode - 144 ].
+	(opcode between: 160 and: 175) ifTrue: [ ^ opcode - 160 ].
+	(opcode = 227 or: [
+		 opcode = 228 or: [
+			 opcode = 241 or: [ opcode = 244 or: [ opcode = 249 ] ] ] ]) ifTrue: [
+		^ operand + (self hasExtA
+			   ifTrue: [ extA bitShift: 8 ]
+			   ifFalse: [ 0 ]) ].
+	(opcode = 234 or: [ opcode = 235 ]) ifTrue: [
+		| base |
+		base := operand bitShift: -3.
+		^ self hasExtA
+			  ifTrue: [ base + (extA bitShift: 5) ]
+			  ifFalse: [ base ] ].
+	self error: 'Opcode ' , opcode asString , ' is not a literal instruction'
+]
+
+{ #category : 'decoding' }
+LLVMSistaInstruction >> pushNewArrayCount [
+
+	opcode = 231 ifFalse: [
+		self error: 'Opcode ' , opcode asString , ' is not pushNewArray (231)' ].
+	^ operand bitAnd: 127
+]
+
+{ #category : 'decoding' }
+LLVMSistaInstruction >> pushNewArrayPopValues [
+
+	opcode = 231 ifFalse: [
+		self error: 'Opcode ' , opcode asString , ' is not pushNewArray (231)' ].
+	^ (operand bitAnd: 128) ~= 0
+]
+
+{ #category : 'decoding' }
+LLVMSistaInstruction >> remoteTempSlotIndex [
+
+	(opcode between: 251 and: 253) ifFalse: [
+		self error: 'Opcode ' , opcode asString , ' is not a remote temp instruction' ].
+	^ operand
+]
+
+{ #category : 'decoding' }
+LLVMSistaInstruction >> remoteTempVectorIndex [
+
+	(opcode between: 251 and: 253) ifFalse: [
+		self error: 'Opcode ' , opcode asString , ' is not a remote temp instruction' ].
+	^ rawBytes last
+]
+
+{ #category : 'decoding' }
 LLVMSistaInstruction >> sendLiteralIndex [
 
 	(opcode between: 128 and: 143) ifTrue: [ ^ opcode - 128 ].
 	(opcode between: 144 and: 159) ifTrue: [ ^ opcode - 144 ].
 	(opcode between: 160 and: 175) ifTrue: [ ^ opcode - 160 ].
-	opcode = 234 ifTrue: [
+	(opcode = 234 or: [ opcode = 235 ]) ifTrue: [
 		| base |
 		base := operand bitShift: -3.
 		^ self hasExtA
@@ -234,13 +349,23 @@ LLVMSistaInstruction >> sendNumArgs [
 	(opcode between: 128 and: 143) ifTrue: [ ^ 0 ].
 	(opcode between: 144 and: 159) ifTrue: [ ^ 1 ].
 	(opcode between: 160 and: 175) ifTrue: [ ^ 2 ].
-	opcode = 234 ifTrue: [
+	(opcode = 234 or: [ opcode = 235 ]) ifTrue: [
 		| base |
 		base := operand bitAnd: 7.
 		^ self hasExtB
 			  ifTrue: [ base + (extB bitShift: 3) ]
 			  ifFalse: [ base ] ].
 	self error: 'Opcode ' , opcode asString , ' is not a literal send'
+]
+
+{ #category : 'decoding' }
+LLVMSistaInstruction >> tempIndex [
+
+	(opcode between: 64 and: 75) ifTrue: [ ^ opcode - 64 ].
+	(opcode between: 208 and: 215) ifTrue: [ ^ opcode - 208 ].
+	(opcode = 229 or: [ opcode = 242 or: [ opcode = 245 ] ]) ifTrue: [ ^ operand ].
+	(opcode between: 251 and: 253) ifTrue: [ ^ rawBytes last ].
+	self error: 'Opcode ' , opcode asString , ' is not a temp instruction'
 ]
 
 { #category : 'accessing' }

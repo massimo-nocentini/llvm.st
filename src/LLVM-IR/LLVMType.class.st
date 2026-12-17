@@ -42,6 +42,12 @@ LLVMType class >> array: aCount of: anElementType [
 		  yourself
 ]
 
+{ #category : 'instance creation' }
+LLVMType class >> array: anElementType length: aCount [
+
+	^ self array: aCount of: anElementType
+]
+
 { #category : 'primitives' }
 LLVMType class >> double [
 
@@ -202,6 +208,12 @@ LLVMType class >> vector: aCount of: anElementType [
 		  yourself
 ]
 
+{ #category : 'instance creation' }
+LLVMType class >> vector: anElementType length: aCount [
+
+	^ self vector: aCount of: anElementType
+]
+
 { #category : 'primitives' }
 LLVMType class >> void [
 
@@ -312,10 +324,23 @@ LLVMType >> initializeStruct: aFieldTypesArray [
 { #category : 'initialization' }
 LLVMType >> initializeVector: aCount of: anElementType [
 
+	(aCount isInteger and: [ aCount >= 1 ]) ifFalse: [
+		self error: 'LLVM fixed vector length must be a positive integer, got ' , aCount printString ].
 	kind := #vector.
 	elementCount := aCount.
 	elementType := anElementType.
 	irStringCache := '<' , aCount asString , ' x ' , anElementType irString , '>'
+]
+
+{ #category : 'printing' }
+LLVMType >> intrinsicSuffix [
+
+	kind == #integer ifTrue: [ ^ irStringCache ].
+	kind == #float ifTrue: [ ^ 'f32' ].
+	kind == #double ifTrue: [ ^ 'f64' ].
+	kind == #vector ifTrue: [
+		^ 'v' , elementCount asString , elementType intrinsicSuffix ].
+	self error: 'No LLVM intrinsic type suffix for ' , self irString
 ]
 
 { #category : 'printing' }
@@ -328,6 +353,30 @@ LLVMType >> irString [
 LLVMType >> isAggregate [
 
 	^ kind == #struct or: [ kind == #array ]
+]
+
+{ #category : 'testing' }
+LLVMType >> isArray [
+
+	^ kind == #array
+]
+
+{ #category : 'testing' }
+LLVMType >> isDouble [
+
+	^ kind == #double
+]
+
+{ #category : 'testing' }
+LLVMType >> isFloat [
+
+	^ kind == #float
+]
+
+{ #category : 'testing' }
+LLVMType >> isFloatingPoint [
+
+	^ kind == #float or: [ kind == #double ]
 ]
 
 { #category : 'testing' }
@@ -398,4 +447,12 @@ LLVMType >> printOn: aStream [
 LLVMType >> returnType [
 
 	^ returnType
+]
+
+{ #category : 'accessing' }
+LLVMType >> vectorLength [
+
+	^ kind == #vector
+		  ifTrue: [ elementCount ]
+		  ifFalse: [ nil ]
 ]

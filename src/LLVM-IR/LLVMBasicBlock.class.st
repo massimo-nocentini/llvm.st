@@ -75,7 +75,7 @@ LLVMBasicBlock >> isTerminated [
 { #category : 'accessing' }
 LLVMBasicBlock >> labelOperand [
 
-	^ '%' , name
+	^ '%' , (LLVMIRPrinter formatIdentifier: name)
 ]
 
 { #category : 'accessing' }

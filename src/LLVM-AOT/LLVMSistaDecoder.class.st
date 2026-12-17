@@ -12,7 +12,11 @@ Class {
 		'maxStackDepth',
 		'backEdgeTargets',
 		'readTemps',
-		'writtenTemps'
+		'writtenTemps',
+		'usesRemoteTemps',
+		'usesThisContext',
+		'usesSuperSend',
+		'usesClosures'
 	],
 	#category : 'LLVM-AOT',
 	#package : 'LLVM-AOT'
@@ -85,6 +89,10 @@ LLVMSistaDecoder >> computeStackDepthsAndCFG [
 	targetsSet := Set new.
 	readTemps := Set new.
 	writtenTemps := Set new.
+	usesRemoteTemps := false.
+	usesThisContext := false.
+	usesSuperSend := false.
+	usesClosures := false.
 	specialNArgs := self class specialSelectorArgCounts.
 
 	[ work isNotEmpty ] whileTrue: [
@@ -96,6 +104,7 @@ LLVMSistaDecoder >> computeStackDepthsAndCFG [
 		d := depthAt at: cur.
 
 		self recordTempUsageFor: ins.
+		self recordFeatureUsageFor: ins.
 		dOut := nil.
 		succs := #(  ).
 
@@ -154,10 +163,9 @@ LLVMSistaDecoder >> computeStackDepthsAndCFG [
 			dOut := d + 1.
 			succs := { ins nextPc } ].
 		op = 231 ifTrue: [
-			| nArr k |
-			nArr := ins operand.
-			k := nArr bitAnd: 127.
-			nArr > 127
+			| k |
+			k := ins pushNewArrayCount.
+			ins pushNewArrayPopValues
 				ifTrue: [
 					d < k ifTrue: [
 						LLVMOrcUnsupportedMethod signal: 'Stack underflow on pushNewArray at pc ' , cur asString ].
@@ -170,7 +178,9 @@ LLVMSistaDecoder >> computeStackDepthsAndCFG [
 				LLVMOrcUnsupportedMethod signal: 'Negative extB on extended send at pc ' , cur asString ].
 			(op = 234 and: [ ins hasExtB and: [ ins extB > 31 ] ]) ifTrue: [
 				LLVMOrcUnsupportedMethod signal: 'Unsupported extB on opcode 234 at pc ' , cur asString ].
-			na := (ins operand bitAnd: 7) + (ins hasExtB ifTrue: [ ins extB bitShift: 3 ] ifFalse: [ 0 ]).
+			(op = 235 and: [ ins hasExtB and: [ ins extB >= 64 ] ]) ifTrue: [
+				LLVMOrcUnsupportedMethod signal: 'Unsupported directedSuperclassSend (extB >= 64) on opcode 235 at pc ' , cur asString ].
+			na := ins sendNumArgs.
 			d < (na + 1) ifTrue: [
 				LLVMOrcUnsupportedMethod signal: 'Stack underflow on extended send at pc ' , cur asString ].
 			dOut := d - na.
@@ -186,10 +196,8 @@ LLVMSistaDecoder >> computeStackDepthsAndCFG [
 			dOut := d.
 			succs := { ins nextPc } ].
 		op = 249 ifTrue: [
-			| b2 nc popN |
-			b2 := ins rawBytes last.
-			nc := b2 bitAnd: 63.
-			popN := nc + ((b2 bitAnd: 128) ~= 0 ifTrue: [ 1 ] ifFalse: [ 0 ]).
+			| popN |
+			popN := ins closurePopCount.
 			d < popN ifTrue: [
 				LLVMOrcUnsupportedMethod signal: 'Stack underflow on pushFullClosure at pc ' , cur asString ].
 			dOut := d - popN + 1.
@@ -378,15 +386,51 @@ LLVMSistaDecoder >> readTemps [
 ]
 
 { #category : 'private' }
+LLVMSistaDecoder >> recordFeatureUsageFor: anInstruction [
+
+	| op |
+	op := anInstruction opcode.
+	(op between: 251 and: 253) ifTrue: [ usesRemoteTemps := true ].
+	op = 82 ifTrue: [ usesThisContext := true ].
+	op = 235 ifTrue: [ usesSuperSend := true ].
+	(op = 249 or: [ op = 121 or: [ op = 122 ] ]) ifTrue: [ usesClosures := true ]
+]
+
+{ #category : 'private' }
 LLVMSistaDecoder >> recordTempUsageFor: anInstruction [
 
 	| op |
 	op := anInstruction opcode.
-	(op between: 64 and: 75) ifTrue: [ readTemps add: op - 64 ].
-	op = 229 ifTrue: [ readTemps add: anInstruction operand ].
-	(op between: 208 and: 215) ifTrue: [ writtenTemps add: op - 208 ].
-	(op = 242 or: [ op = 245 ]) ifTrue: [ writtenTemps add: anInstruction operand ].
-	(#( 251 252 253 ) includes: op) ifTrue: [ readTemps add: anInstruction rawBytes last ]
+	((op between: 64 and: 75) or: [ op = 229 ]) ifTrue: [
+		readTemps add: anInstruction tempIndex ].
+	((op between: 208 and: 215) or: [ op = 242 or: [ op = 245 ] ]) ifTrue: [
+		writtenTemps add: anInstruction tempIndex ].
+	(op between: 251 and: 253) ifTrue: [
+		readTemps add: anInstruction remoteTempVectorIndex ]
+]
+
+{ #category : 'testing' }
+LLVMSistaDecoder >> usesClosures [
+
+	^ usesClosures == true
+]
+
+{ #category : 'testing' }
+LLVMSistaDecoder >> usesRemoteTemps [
+
+	^ usesRemoteTemps == true
+]
+
+{ #category : 'testing' }
+LLVMSistaDecoder >> usesSuperSend [
+
+	^ usesSuperSend == true
+]
+
+{ #category : 'testing' }
+LLVMSistaDecoder >> usesThisContext [
+
+	^ usesThisContext == true
 ]
 
 { #category : 'accessing' }

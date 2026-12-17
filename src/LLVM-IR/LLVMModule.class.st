@@ -38,11 +38,11 @@ LLVMModule >> addAotEntryNamed: fnNameString headerOopHex: headerHexString fnv1a
 	nodeContent := String streamContents: [ :s |
 		               s
 			               nextPutAll: '!{!"';
-			               nextPutAll: fnNameString;
+			               nextPutAll: (LLVMIRPrinter escapeIRString: fnNameString);
 			               nextPutAll: '", !"';
-			               nextPutAll: headerHexString;
+			               nextPutAll: (LLVMIRPrinter escapeIRString: headerHexString);
 			               nextPutAll: '", !"';
-			               nextPutAll: hashHexString;
+			               nextPutAll: (LLVMIRPrinter escapeIRString: hashHexString);
 			               nextPutAll: '", i32 ';
 			               print: bcLenInteger;
 			               nextPut: $} ].
@@ -56,6 +56,44 @@ LLVMModule >> addAotEntryNamed: fnNameString headerOopHex: headerHexString fnv1a
 				'llvmir.aot.entries' -> (OrderedCollection with: nodeId) ]
 		ifNotNil: [ existing value add: nodeId ].
 	^ nodeId
+]
+
+{ #category : 'metadata' }
+LLVMModule >> addBranchWeightsLikely: trueWeight unlikely: falseWeight [
+	"Register a `!{!""branch_weights"", i32 trueWeight, i32 falseWeight}` metadata node and return its 0-based id."
+
+	^ self addMetadataNode: (String streamContents: [ :s |
+		   s
+			   nextPutAll: '!{!"branch_weights", i32 ';
+			   print: trueWeight;
+			   nextPutAll: ', i32 ';
+			   print: falseWeight;
+			   nextPut: $} ])
+]
+
+{ #category : 'metadata' }
+LLVMModule >> addLoopMetadataUnroll: unrollCountOrNil vectorize: vectorizeBool [
+	"Register an LLVM 23 distinct self-referencing loop metadata node `!N = distinct !{!N, ...}` and return N."
+
+	| childIds |
+	childIds := OrderedCollection new.
+	unrollCountOrNil ifNotNil: [ :k |
+		k > 0 ifTrue: [
+			childIds add: (self addMetadataNode:
+				 '!{!"llvm.loop.unroll.count", i32 ' , k asString , '}') ] ].
+	vectorizeBool == true ifTrue: [
+		childIds add: (self addMetadataNode:
+			 '!{!"llvm.loop.vectorize.enable", i1 true}') ].
+	^ context addMetadataNodeWithIdBlock: [ :loopId |
+		  String streamContents: [ :s |
+			  s
+				  nextPutAll: 'distinct !{!';
+				  print: loopId.
+			  childIds do: [ :cid |
+				  s
+					  nextPutAll: ', !';
+					  print: cid ].
+			  s nextPut: $} ] ]
 ]
 
 { #category : 'metadata' }
@@ -94,7 +132,7 @@ LLVMModule >> declareExternalGlobal: aNameString type: anLLVMType align: alignIn
 	declLine := String streamContents: [ :s |
 		            s
 			            nextPut: $@;
-			            nextPutAll: aNameString;
+			            nextPutAll: (LLVMIRPrinter formatIdentifier: aNameString);
 			            nextPutAll: ' = external global ';
 			            nextPutAll: anLLVMType irString.
 		            alignInteger ifNotNil: [
@@ -119,7 +157,8 @@ LLVMModule >> declareFunction: aNameString returnType: aReturnType paramTypes: a
 LLVMModule >> declareFunction: aNameString returnType: aReturnType paramTypes: aParamTypesArray attributes: attrStringOrNil [
 
 	| declLine |
-	(declaredNames includes: aNameString) ifTrue: [
+	((declaredNames includes: aNameString) or: [
+		 functions anySatisfy: [ :f | f name = aNameString ] ]) ifTrue: [
 		^ LLVMValue global: aNameString type: LLVMType ptr ].
 	declaredNames add: aNameString.
 	declLine := String streamContents: [ :s |
@@ -127,7 +166,7 @@ LLVMModule >> declareFunction: aNameString returnType: aReturnType paramTypes: a
 			            nextPutAll: 'declare ';
 			            nextPutAll: aReturnType irString;
 			            nextPutAll: ' @';
-			            nextPutAll: aNameString;
+			            nextPutAll: (LLVMIRPrinter formatIdentifier: aNameString);
 			            nextPut: $(.
 		            aParamTypesArray withIndexDo: [ :pt :i |
 			            i > 1 ifTrue: [ s nextPutAll: ', ' ].

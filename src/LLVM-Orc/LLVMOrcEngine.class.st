@@ -1,7 +1,7 @@
 "
 I am the Smalltalk runtime facade for `pharo-vm`'s embedded LLVM 23 ORC JIT plugin (`LLVMOrcPlugin`).
 
-I expose all 14 named primitives of `LLVMOrcPlugin`, provide a high-level `#compileAndInstall:` pipeline via `LLVMAOTSliceLowering`, gracefully report `isAvailable = false` on stock or WebAssembly VMs without the plugin, automatically retire stale compiled methods on `MethodModified`, `MethodRemoved`, `ClassRemoved`, `ClassModifiedClassDefinition`, and `PackageRemoved` via `SystemAnnouncer`, and invalidate stale native handles across image snapshot/restart via `SessionManager`.
+I expose all 14 named primitives of `LLVMOrcPlugin`, provide a high-level `#compileAndInstall:` pipeline via `LLVMAOTSliceLowering`, offer batch/package/`<llvmAot>` pragma compilation helpers (`#compileAndInstallMethods:`, `#compileAndInstallPackageNamed:`, `#compileAndInstallAllPragmaMethods`), opt-in automatic Tier-3 recompilation (`#autoCompilePragmas`), diagnostic reporting (`#statusReport`, `#topInstalledMethods:`), gracefully report `isAvailable = false` on stock or WebAssembly VMs without the plugin, automatically retire stale compiled methods on `MethodModified`, `MethodRemoved`, `ClassRemoved`, `ClassModifiedClassDefinition`, and `PackageRemoved` via `SystemAnnouncer`, and invalidate stale native handles across image snapshot/restart via `SessionManager`.
 "
 Class {
 	#name : 'LLVMOrcEngine',
@@ -14,7 +14,9 @@ Class {
 		'activeUnits',
 		'installedBySlot',
 		'hooksInstalled',
-		'lock'
+		'lock',
+		'autoCompilePragmas',
+		'installsInFlight'
 	],
 	#classVars : [
 		'Default'
@@ -57,6 +59,16 @@ LLVMOrcEngine class >> startUp: resuming [
 		Default ifNotNil: [ :eng | eng startUp: resuming ] ]
 ]
 
+{ #category : 'class initialization' }
+LLVMOrcEngine class >> unload [
+	"Unregister from SessionManager and retire/reset the default engine instance."
+
+	self resetDefault.
+	[ SessionManager default unregisterClassNamed: self name ]
+		on: Error
+		do: [ :ignore | ]
+]
+
 { #category : 'accessing' }
 LLVMOrcEngine >> activeUnits [
 
@@ -72,6 +84,36 @@ LLVMOrcEngine >> addBehaviorAndClassSide: aBehaviorOrNil to: anIdentitySet [
 		aBehaviorOrNil instanceSide ifNotNil: [ :inst | anIdentitySet add: inst ] ].
 	(aBehaviorOrNil respondsTo: #classSide) ifTrue: [
 		aBehaviorOrNil classSide ifNotNil: [ :cls | anIdentitySet add: cls ] ]
+]
+
+{ #category : 'private' }
+LLVMOrcEngine >> aotTargetForMethod: aCompiledMethod [
+	"Answer #all, #native, or #wasm if aCompiledMethod carries a single valid <llvmAot> or <llvmAot:> pragma, or nil otherwise."
+
+	| matching pragma target |
+	(aCompiledMethod notNil and: [ aCompiledMethod isCompiledMethod ]) ifFalse: [ ^ nil ].
+	matching := aCompiledMethod pragmas select: [ :p |
+		            p selector == #llvmAot or: [ p selector == #llvmAot: ] ].
+	matching size = 1 ifFalse: [ ^ nil ].
+	pragma := matching first.
+	pragma selector == #llvmAot ifTrue: [ ^ #all ].
+	pragma arguments isEmpty ifTrue: [ ^ nil ].
+	target := pragma arguments first.
+	(target isString and: [ #( #all #native #wasm ) includes: target asSymbol ])
+		ifTrue: [ ^ target asSymbol ].
+	^ nil
+]
+
+{ #category : 'accessing' }
+LLVMOrcEngine >> autoCompilePragmas [
+
+	^ autoCompilePragmas == true
+]
+
+{ #category : 'accessing' }
+LLVMOrcEngine >> autoCompilePragmas: aBoolean [
+
+	autoCompilePragmas := aBoolean == true
 ]
 
 { #category : 'compiling' }
@@ -116,29 +158,101 @@ LLVMOrcEngine >> compileAndInstall: aCompiledMethod optLevel: optLevel forceBail
 
 	^ self lock critical: [
 		  | lowering artifact unit installed |
-		  lowering := LLVMAOTSliceLowering new
-			              targetLayout: self vmLayout;
-			              forceBailSupport: aBoolean;
-			              forceBailAtPC: aPcOrNil;
-			              yourself.
-		  artifact := lowering lowerMethod: aCompiledMethod.
-		  unit := self
-			          compileIR: artifact irString
-			          name: artifact functionName
-			          optLevel: optLevel.
+		  installsInFlight := (installsInFlight ifNil: [ 0 ]) + 1.
 		  [
-			  self retireMethod: aCompiledMethod.
-			  installed := self
-				               registerUnit: unit
-				               entry: 0
-				               method: aCompiledMethod
-				               flags: artifact flags
-				               artifact: artifact ]
-			  on: Error
-			  do: [ :ex |
-				  [ self retireCodeUnit: unit ] on: Error do: [ :ignore | ].
-				  ex pass ].
-		  installed ]
+			  lowering := LLVMAOTSliceLowering new
+				              targetLayout: self vmLayout;
+				              forceBailSupport: aBoolean;
+				              forceBailAtPC: aPcOrNil;
+				              yourself.
+			  artifact := lowering lowerMethod: aCompiledMethod.
+			  unit := self
+				          compileIR: artifact irString
+				          name: artifact functionName
+				          optLevel: optLevel.
+			  [
+				  self retireMethod: aCompiledMethod.
+				  installed := self
+					               registerUnit: unit
+					               entry: 0
+					               method: aCompiledMethod
+					               flags: artifact flags
+					               artifact: artifact ]
+				  on: Error
+				  do: [ :ex |
+					  [ self retireCodeUnit: unit ] on: Error do: [ :ignore | ].
+					  ex pass ].
+			  installed ]
+			  ensure: [ installsInFlight := installsInFlight - 1 ] ]
+]
+
+{ #category : 'compiling' }
+LLVMOrcEngine >> compileAndInstallAllPragmaMethods [
+	"Discover all <llvmAot> and <llvmAot: #all|#native> methods in the image and compile/install them at default optLevel 2."
+
+	^ self compileAndInstallAllPragmaMethodsOptLevel: 2
+]
+
+{ #category : 'compiling' }
+LLVMOrcEngine >> compileAndInstallAllPragmaMethodsOptLevel: optLevel [
+	"Discover all <llvmAot> and <llvmAot: #all|#native> methods in the image (skipping <llvmAot: #wasm>-only methods) and compile/install them at optLevel."
+
+	| methods |
+	methods := OrderedCollection new.
+	Smalltalk globals allClassesAndTraits do: [ :classOrTrait |
+		{ classOrTrait. classOrTrait classSide } do: [ :behavior |
+			behavior localMethods do: [ :method |
+				(self isNativeAotPragmaMethod: method) ifTrue: [
+					methods add: method ] ] ] ].
+	methods := methods sorted: [ :a :b |
+		           (self methodSortKeyFor: a) <= (self methodSortKeyFor: b) ].
+	^ self compileAndInstallMethods: methods optLevel: optLevel
+]
+
+{ #category : 'compiling' }
+LLVMOrcEngine >> compileAndInstallMethods: aMethodCollection [
+	"Compile and install every eligible method in aMethodCollection at default optLevel 2."
+
+	^ self compileAndInstallMethods: aMethodCollection optLevel: 2
+]
+
+{ #category : 'compiling' }
+LLVMOrcEngine >> compileAndInstallMethods: aMethodCollection optLevel: optLevel [
+	"Compile and install every eligible method in aMethodCollection, returning a Dictionary with #installed -> OrderedCollection and #skipped -> OrderedCollection of (method -> reason)."
+
+	| installed skipped |
+	installed := OrderedCollection new.
+	skipped := OrderedCollection new.
+	aMethodCollection do: [ :method |
+		[ installed add: (self compileAndInstall: method optLevel: optLevel) ]
+			on: LLVMOrcUnsupportedMethod , LLVMOrcError
+			do: [ :ex |
+				| reason |
+				reason := (ex messageText ifNil: [ '' ]) ifEmpty: [ ex class name asString ].
+				skipped add: method -> reason ] ].
+	^ Dictionary new
+		  at: #installed put: installed;
+		  at: #skipped put: skipped;
+		  yourself
+]
+
+{ #category : 'compiling' }
+LLVMOrcEngine >> compileAndInstallPackageNamed: aPackageNameString [
+	"Compile and install all eligible methods in the named package at default optLevel 2."
+
+	^ self compileAndInstallPackageNamed: aPackageNameString optLevel: 2
+]
+
+{ #category : 'compiling' }
+LLVMOrcEngine >> compileAndInstallPackageNamed: aPackageNameString optLevel: optLevel [
+	"Compile and install all eligible methods in the named package (Pharo 12 RPackageOrganizer and Pharo 14+ PackageOrganizer compatible) at optLevel."
+
+	| pkg methods |
+	pkg := self packageNamed: aPackageNameString.
+	methods := (pkg methods select: [ :each |
+		            each notNil and: [ each isCompiledMethod ] ]) sorted: [ :a :b |
+		           (self methodSortKeyFor: a) <= (self methodSortKeyFor: b) ].
+	^ self compileAndInstallMethods: methods optLevel: optLevel
 ]
 
 { #category : 'compiling' }
@@ -184,6 +298,12 @@ LLVMOrcEngine >> disable [
 ]
 
 { #category : 'controlling' }
+LLVMOrcEngine >> disableAutoCompilePragmas [
+
+	self autoCompilePragmas: false
+]
+
+{ #category : 'controlling' }
 LLVMOrcEngine >> enable [
 
 	^ self enable: true
@@ -195,16 +315,10 @@ LLVMOrcEngine >> enable: aBoolean [
 	^ self primitiveEnable: aBoolean
 ]
 
-{ #category : 'system hooks' }
-LLVMOrcEngine >> handleMethodModified: anAnnouncement [
+{ #category : 'controlling' }
+LLVMOrcEngine >> enableAutoCompilePragmas [
 
-	^ self onMethodChanged: anAnnouncement
-]
-
-{ #category : 'system hooks' }
-LLVMOrcEngine >> handleMethodRemoved: anAnnouncement [
-
-	^ self onMethodChanged: anAnnouncement
+	self autoCompilePragmas: true
 ]
 
 { #category : 'system startup' }
@@ -216,6 +330,7 @@ LLVMOrcEngine >> handleSessionStartUp [
 		installedBySlot values do: [ :m | m markRetired ].
 		activeUnits := Dictionary new.
 		installedBySlot := Dictionary new.
+		installsInFlight := 0.
 		cachedLayout := nil.
 		cachedLayoutSession := nil.
 		cachedAvailable := nil.
@@ -251,6 +366,8 @@ LLVMOrcEngine >> initialize [
 	activeUnits := Dictionary new.
 	installedBySlot := Dictionary new.
 	hooksInstalled := false.
+	autoCompilePragmas := false.
+	installsInFlight := 0.
 	self installSystemHooks
 ]
 
@@ -263,6 +380,9 @@ LLVMOrcEngine >> installSystemHooks [
 	target := (announcer respondsTo: #weak)
 		          ifTrue: [ announcer weak ]
 		          ifFalse: [ announcer ].
+	Smalltalk globals
+		at: #MethodAdded
+		ifPresent: [ :cls | target when: cls send: #onMethodChanged: to: self ].
 	Smalltalk globals
 		at: #MethodModified
 		ifPresent: [ :cls | target when: cls send: #onMethodChanged: to: self ].
@@ -285,6 +405,21 @@ LLVMOrcEngine >> installSystemHooks [
 LLVMOrcEngine >> installedMethods [
 
 	^ self lock critical: [ installedBySlot values select: [ :m | m isValid ] ]
+]
+
+{ #category : 'private' }
+LLVMOrcEngine >> installedMethodRegistryKeyFor: anInstalledMethod [
+	"Return { headerOop. fnv1a64. bcLen } from anInstalledMethod's artifact when present, or compute from its method directly."
+
+	anInstalledMethod artifact ifNotNil: [ :art |
+		^ { art headerOop. art fnv1a64. art bytecodeSize } ].
+	^ self methodRegistryKeyFor: anInstalledMethod method
+]
+
+{ #category : 'accessing' }
+LLVMOrcEngine >> installsInFlight [
+
+	^ installsInFlight ifNil: [ 0 ]
 ]
 
 { #category : 'private' }
@@ -316,6 +451,15 @@ LLVMOrcEngine >> isEnabled [
 	^ self info at: #enabled
 ]
 
+{ #category : 'private' }
+LLVMOrcEngine >> isNativeAotPragmaMethod: aCompiledMethod [
+	"Answer whether aCompiledMethod carries <llvmAot>, <llvmAot: #all>, or <llvmAot: #native> (skipping <llvmAot: #wasm>-only methods)."
+
+	| target |
+	target := self aotTargetForMethod: aCompiledMethod.
+	^ target == #all or: [ target == #native ]
+]
+
 { #category : 'querying' }
 LLVMOrcEngine >> lastError [
 
@@ -328,10 +472,36 @@ LLVMOrcEngine >> lock [
 	^ lock ifNil: [ lock := Monitor new ]
 ]
 
+{ #category : 'private' }
+LLVMOrcEngine >> methodRegistryKeyFor: aCompiledMethod [
+	"Compute the VM AOT registry key { headerOop. fnv1a64. bcLen } directly from aCompiledMethod, or nil if invalid."
+
+	| headerOop start end bcLen bytecodes fnv1a64 |
+	(aCompiledMethod notNil and: [ aCompiledMethod isCompiledMethod ]) ifFalse: [ ^ nil ].
+	headerOop := LLVMAOTFrameModel headerOopForMethod: aCompiledMethod.
+	start := aCompiledMethod initialPC.
+	end := aCompiledMethod endPC.
+	bcLen := (end - start + 1) max: 0.
+	bytecodes := ByteArray new: bcLen.
+	start to: end do: [ :i | bytecodes at: i - start + 1 put: (aCompiledMethod at: i) ].
+	fnv1a64 := LLVMAOTRuntimeABI fnv1a64ForHeaderOop: headerOop bytecodes: bytecodes.
+	^ { headerOop. fnv1a64. bcLen }
+]
+
+{ #category : 'private' }
+LLVMOrcEngine >> methodSortKeyFor: aCompiledMethod [
+
+	| clsName |
+	clsName := aCompiledMethod methodClass
+		           ifNil: [ '' ]
+		           ifNotNil: [ :cls | (cls name ifNil: [ '' ]) asString ].
+	^ clsName , '>>#' , (aCompiledMethod selector ifNil: [ '' ]) asString
+]
+
 { #category : 'system hooks' }
 LLVMOrcEngine >> onClassRemoved: anAnnouncement [
 
-	installedBySlot isEmpty ifTrue: [ ^ self ].
+	(self installsInFlight = 0 and: [ installedBySlot isEmpty ]) ifTrue: [ ^ self ].
 	self lock critical: [
 		| affectedBehaviors pkg matches |
 		installedBySlot isEmpty ifTrue: [ ^ self ].
@@ -373,21 +543,64 @@ LLVMOrcEngine >> onClassRemoved: anAnnouncement [
 { #category : 'system hooks' }
 LLVMOrcEngine >> onMethodChanged: anAnnouncement [
 
-	installedBySlot isEmpty ifTrue: [ ^ self ].
+	(self installsInFlight = 0 and: [
+		 installedBySlot isEmpty and: [ autoCompilePragmas ~= true ] ]) ifTrue: [ ^ self ].
 	self lock critical: [
-		| targetMethod |
-		installedBySlot isEmpty ifTrue: [ ^ self ].
+		| oldMethod newMethod |
+		(installedBySlot isEmpty and: [ autoCompilePragmas ~= true ]) ifTrue: [ ^ self ].
 		anAnnouncement ifNil: [ ^ self ].
-		targetMethod := (anAnnouncement respondsTo: #oldMethod)
-			                ifTrue: [ anAnnouncement oldMethod ]
-			                ifFalse: [
-				                (anAnnouncement respondsTo: #methodRemoved)
-					                ifTrue: [ anAnnouncement methodRemoved ]
-					                ifFalse: [
-						                (anAnnouncement respondsTo: #method)
-							                ifTrue: [ anAnnouncement method ]
-							                ifFalse: [ nil ] ] ].
-		targetMethod ifNotNil: [ self retireMethodIfInstalled: targetMethod ] ]
+		oldMethod := nil.
+		newMethod := nil.
+		(anAnnouncement respondsTo: #oldMethod)
+			ifTrue: [
+				oldMethod := anAnnouncement oldMethod.
+				newMethod := (anAnnouncement respondsTo: #newMethod)
+					             ifTrue: [ anAnnouncement newMethod ]
+					             ifFalse: [
+						             (anAnnouncement respondsTo: #method)
+							             ifTrue: [ anAnnouncement method ]
+							             ifFalse: [ nil ] ] ]
+			ifFalse: [
+				(anAnnouncement respondsTo: #methodRemoved)
+					ifTrue: [ oldMethod := anAnnouncement methodRemoved ]
+					ifFalse: [
+						(anAnnouncement respondsTo: #methodAdded)
+							ifTrue: [ newMethod := anAnnouncement methodAdded ]
+							ifFalse: [
+								(anAnnouncement respondsTo: #method)
+									ifTrue: [ oldMethod := anAnnouncement method ] ] ] ].
+		(oldMethod notNil and: [ installedBySlot isEmpty not ]) ifTrue: [
+			self retireMethodIfInstalled: oldMethod ].
+		(autoCompilePragmas == true and: [
+			 self isNativeAotPragmaMethod: newMethod ]) ifTrue: [
+			(self isAvailable and: [ self isEnabled ]) ifTrue: [
+				[ self compileAndInstall: newMethod ]
+					on: Error
+					do: [ :ignore | ] ] ] ]
+]
+
+{ #category : 'private' }
+LLVMOrcEngine >> packageNamed: aPackageNameString [
+	"Look up a package by String or Symbol across Pharo 12-13 (RPackageOrganizer) and Pharo 14+ (PackageOrganizer)."
+
+	| org nameStr |
+	aPackageNameString isString ifFalse: [
+		(aPackageNameString notNil and: [ aPackageNameString respondsTo: #methods ])
+			ifTrue: [ ^ aPackageNameString ].
+		LLVMOrcError signal: 'Invalid package name: ' , aPackageNameString printString ].
+	org := (Smalltalk globals
+		        at: #PackageOrganizer
+		        ifAbsent: [ Smalltalk globals at: #RPackageOrganizer ifAbsent: [ nil ] ])
+		       ifNotNil: [ :cls | cls default ].
+	org ifNil: [
+		LLVMOrcError signal: 'No PackageOrganizer or RPackageOrganizer available in this image' ].
+	nameStr := aPackageNameString asString.
+	^ org
+		  packageNamed: nameStr
+		  ifAbsent: [
+			  org
+				  packageNamed: nameStr asSymbol
+				  ifAbsent: [ LLVMOrcError signal: 'Package not found: ' , nameStr ] ]
 ]
 
 { #category : 'primitives' }
@@ -494,6 +707,15 @@ LLVMOrcEngine >> reclaim [
 	^ self primitiveReclaim
 ]
 
+{ #category : 'private' }
+LLVMOrcEngine >> recordOrcError: anLLVMOrcError defaultPrimitive: aPrimitiveName into: errArray [
+
+	(errArray at: 1) ifNotNil: [ ^ self ].
+	errArray at: 1 put: (anLLVMOrcError primitiveName ifNil: [ aPrimitiveName ]).
+	errArray at: 2 put: anLLVMOrcError errorCode.
+	errArray at: 3 put: (anLLVMOrcError pluginMessage ifNil: [ anLLVMOrcError messageText ])
+]
+
 { #category : 'registration' }
 LLVMOrcEngine >> registerUnit: aCodeUnit entry: zeroBasedIdx method: aCompiledMethod flags: flagsInt [
 
@@ -510,24 +732,26 @@ LLVMOrcEngine >> registerUnit: aCodeUnit entry: zeroBasedIdx method: aCompiledMe
 
 	^ self lock critical: [
 		  | slotHandle installed |
-		  anArtifactOrNil ifNotNil: [
-			  self retireDisplacedMethodsMatchingArtifact: anArtifactOrNil ].
-		  slotHandle := self
-			                primitiveRegister: aCodeUnit handle
-			                entry: zeroBasedIdx
-			                method: aCompiledMethod
-			                flags: flagsInt.
-		  installed := LLVMOrcInstalledMethod
-			               engine: self
-			               unit: aCodeUnit
-			               slotHandle: slotHandle
-			               method: aCompiledMethod
-			               entryIndex: zeroBasedIdx
-			               flags: flagsInt
-			               artifact: anArtifactOrNil.
-		  aCodeUnit addInstalledMethod: installed.
-		  installedBySlot at: slotHandle put: installed.
-		  installed ]
+		  installsInFlight := (installsInFlight ifNil: [ 0 ]) + 1.
+		  [
+			  self retireDisplacedMethodsMatchingMethod: aCompiledMethod.
+			  slotHandle := self
+				                primitiveRegister: aCodeUnit handle
+				                entry: zeroBasedIdx
+				                method: aCompiledMethod
+				                flags: flagsInt.
+			  installed := LLVMOrcInstalledMethod
+				               engine: self
+				               unit: aCodeUnit
+				               slotHandle: slotHandle
+				               method: aCompiledMethod
+				               entryIndex: zeroBasedIdx
+				               flags: flagsInt
+				               artifact: anArtifactOrNil.
+			  aCodeUnit addInstalledMethod: installed.
+			  installedBySlot at: slotHandle put: installed.
+			  installed ]
+			  ensure: [ installsInFlight := installsInFlight - 1 ] ]
 ]
 
 { #category : 'querying' }
@@ -551,24 +775,37 @@ LLVMOrcEngine >> registryStats [
 
 { #category : 'lifecycle' }
 LLVMOrcEngine >> retireAll [
+	"Retire all tracked ORC units and slots, continuing across failures and signaling the first non-already-retired error at the end."
 
 	^ self lock critical: [
-		  | retiredCount units slots |
+		  | retiredCount firstErr units slots |
 		  retiredCount := 0.
+		  firstErr := { nil. nil. nil }.
 		  units := activeUnits values asArray.
 		  units do: [ :u |
 			  u isValid ifTrue: [
 				  [ retiredCount := retiredCount + (self retireCodeUnit: u) ]
 					  on: LLVMOrcError
 					  do: [ :ex |
-						  (self isAlreadyRetiredError: ex) ifFalse: [ ex pass ] ] ] ].
+						  (self isAlreadyRetiredError: ex) ifFalse: [
+							  self
+								  recordOrcError: ex
+								  defaultPrimitive: 'primitiveRetireUnit'
+								  into: firstErr ] ] ] ].
 		  slots := installedBySlot values asArray.
 		  slots do: [ :im |
 			  im isValid ifTrue: [
-				  [ self retireInstalledMethod: im ]
+				  [
+					  (self retireInstalledMethod: im) == true ifTrue: [
+						  retiredCount := retiredCount + 1 ] ]
 					  on: LLVMOrcError
 					  do: [ :ex |
-						  (self isAlreadyRetiredError: ex) ifFalse: [ ex pass ] ] ] ].
+						  (self isAlreadyRetiredError: ex) ifFalse: [
+							  self
+								  recordOrcError: ex
+								  defaultPrimitive: 'primitiveRetireSlot'
+								  into: firstErr ] ] ] ].
+		  self signalDeferredOrcError: firstErr.
 		  retiredCount ]
 ]
 
@@ -589,15 +826,14 @@ LLVMOrcEngine >> retireCodeUnit: aCodeUnit [
 ]
 
 { #category : 'private' }
-LLVMOrcEngine >> retireDisplacedMethodsMatchingArtifact: anArtifact [
+LLVMOrcEngine >> retireDisplacedMethodsMatchingMethod: aCompiledMethod [
+	"Retire any tracked live slots whose (headerOop, fnv1a64, bcLen) key matches aCompiledMethod, even when artifact is nil."
 
-	| matches |
+	| targetKey matches |
+	targetKey := self methodRegistryKeyFor: aCompiledMethod.
+	targetKey ifNil: [ ^ self ].
 	matches := (installedBySlot values select: [ :im |
-		            im isValid and: [
-			            im artifact notNil and: [
-				            im artifact headerOop = anArtifact headerOop and: [
-					            im artifact fnv1a64 = anArtifact fnv1a64 and: [
-						            im artifact bytecodeSize = anArtifact bytecodeSize ] ] ] ] ])
+		            im isValid and: [ (self installedMethodRegistryKeyFor: im) = targetKey ] ])
 		           asArray.
 	matches do: [ :im |
 		im isValid ifTrue: [
@@ -633,9 +869,9 @@ LLVMOrcEngine >> retireMethod: aCompiledMethod [
 	"Retire any tracked ORC slot(s) currently installed for aCompiledMethod. Returns true if any slot was retired."
 
 	^ self lock critical: [
-		  | retiredAny matches firstErrPrim firstErrCode firstErrMsg |
+		  | retiredAny matches firstErr |
 		  retiredAny := false.
-		  firstErrPrim := nil.
+		  firstErr := { nil. nil. nil }.
 		  matches := (installedBySlot values select: [ :im |
 			              im isValid and: [ im method == aCompiledMethod ] ]) asArray.
 		  matches do: [ :im |
@@ -648,15 +884,11 @@ LLVMOrcEngine >> retireMethod: aCompiledMethod [
 						  (self isAlreadyRetiredError: ex)
 							  ifTrue: [ retiredAny := true ]
 							  ifFalse: [
-								  firstErrPrim ifNil: [
-									  firstErrPrim := ex primitiveName ifNil: [ 'primitiveRetireSlot' ].
-									  firstErrCode := ex errorCode.
-									  firstErrMsg := ex pluginMessage ifNil: [ ex messageText ] ] ] ] ] ].
-		  firstErrPrim ifNotNil: [
-			  LLVMOrcError
-				  signalPrimitive: firstErrPrim
-				  errorCode: firstErrCode
-				  pluginMessage: firstErrMsg ].
+								  self
+									  recordOrcError: ex
+									  defaultPrimitive: 'primitiveRetireSlot'
+									  into: firstErr ] ] ] ].
+		  self signalDeferredOrcError: firstErr.
 		  retiredAny ]
 ]
 
@@ -714,6 +946,16 @@ LLVMOrcEngine >> setOption: keyString value: intOrBool [
 ]
 
 { #category : 'private' }
+LLVMOrcEngine >> signalDeferredOrcError: errArray [
+
+	(errArray at: 1) ifNil: [ ^ self ].
+	LLVMOrcError
+		signalPrimitive: (errArray at: 1)
+		errorCode: (errArray at: 2)
+		pluginMessage: (errArray at: 3)
+]
+
+{ #category : 'private' }
 LLVMOrcEngine >> signalPrimitiveFailure: aPrimitiveName errorCode: ec [
 
 	LLVMOrcError
@@ -750,6 +992,91 @@ LLVMOrcEngine >> startUp: resuming [
 	resuming ifTrue: [ self handleSessionStartUp ]
 ]
 
+{ #category : 'diagnostics' }
+LLVMOrcEngine >> statusReport [
+	"Answer a concise multi-line String summarizing availability, enabled state, host CPU/triple, active units, slot counts, total matches, and top installed methods by hits."
+
+	| info stats top |
+	self isAvailable ifFalse: [
+		^ String streamContents: [ :s |
+			  s
+				  nextPutAll: 'LLVMOrcEngine: unavailable (LLVMOrcPlugin not loaded)'; lf;
+				  nextPutAll: '  enabled: false'; lf;
+				  nextPutAll: '  autoCompilePragmas: '; print: self autoCompilePragmas; lf;
+				  nextPutAll: '  activeUnits: '; print: self activeUnits size;
+				  nextPutAll: ', trackedSlots: '; print: self installedMethods size ] ].
+	info := [ self info ] on: LLVMOrcError do: [ :ignore | nil ].
+	stats := [ self registryStats ] on: LLVMOrcError do: [ :ignore | nil ].
+	top := self topInstalledMethods: 5.
+	^ String streamContents: [ :s |
+		  s
+			  nextPutAll: 'LLVMOrcEngine: available (';
+			  nextPutAll: (info ifNotNil: [ (info at: #llvmVersion ifAbsent: [ '?' ]) asString ] ifNil: [ '?' ]);
+			  nextPutAll: ', abi=';
+			  print: (info ifNotNil: [ info at: #abiVersion ifAbsent: [ '?' ] ] ifNil: [ '?' ]);
+			  nextPut: $); lf;
+			  nextPutAll: '  enabled: '; print: (info ifNotNil: [ info at: #enabled ifAbsent: [ false ] ] ifNil: [ false ]);
+			  nextPutAll: ', autoCompilePragmas: '; print: self autoCompilePragmas; lf.
+		  info ifNotNil: [
+			  s
+				  nextPutAll: '  host: ';
+				  nextPutAll: (info at: #hostCpu ifAbsent: [ '?' ]) asString;
+				  nextPutAll: ' (';
+				  nextPutAll: (info at: #hostTriple ifAbsent: [ '?' ]) asString;
+				  nextPut: $); lf ].
+		  stats ifNotNil: [
+			  s
+				  nextPutAll: '  units: active='; print: (stats at: #activeUnits ifAbsent: [ 0 ]);
+				  nextPutAll: ', tracked='; print: self activeUnits size;
+				  nextPutAll: ', pendingReclaim='; print: (stats at: #retiredPendingUnits ifAbsent: [ 0 ]);
+				  nextPutAll: ', epoch='; print: (stats at: #aotEpoch ifAbsent: [ 0 ]); lf;
+				  nextPutAll: '  slots: live='; print: (stats at: #liveCount ifAbsent: [ 0 ]);
+				  nextPutAll: ', static='; print: (stats at: #staticCount ifAbsent: [ 0 ]);
+				  nextPutAll: ', retired='; print: (stats at: #retiredCount ifAbsent: [ 0 ]);
+				  nextPutAll: ', total='; print: (stats at: #totalSlots ifAbsent: [ 0 ]);
+				  nextPutAll: ', matches='; print: (stats at: #totalMatches ifAbsent: [ 0 ]); lf ].
+		  top isEmpty
+			  ifTrue: [ s nextPutAll: '  topInstalledMethods: none' ]
+			  ifFalse: [
+				  s nextPutAll: '  topInstalledMethods:'; lf.
+				  top withIndexDo: [ :im :idx |
+					  | hits |
+					  hits := [ im hits ] on: LLVMOrcError do: [ :ignore | 0 ].
+					  idx > 1 ifTrue: [ s lf ].
+					  s
+						  nextPutAll: '    ';
+						  print: idx;
+						  nextPutAll: '. ';
+						  nextPutAll: im methodDisplayName;
+						  nextPutAll: ' (hits=';
+						  print: hits;
+						  nextPutAll: ', slot=';
+						  print: im slotHandle;
+						  nextPut: $) ] ] ]
+]
+
+{ #category : 'diagnostics' }
+LLVMOrcEngine >> topInstalledMethods: limitInteger [
+	"Answer up to limitInteger live installed methods sorted by descending execution hit count."
+
+	| valid pairs sorted count |
+	(limitInteger isNil or: [ limitInteger <= 0 ]) ifTrue: [ ^ #(  ) ].
+	valid := self installedMethods.
+	valid isEmpty ifTrue: [ ^ #(  ) ].
+	pairs := valid collect: [ :im |
+		         | hits |
+		         hits := self isAvailable
+			                 ifTrue: [ [ im hits ] on: LLVMOrcError do: [ :ignore | 0 ] ]
+			                 ifFalse: [ 0 ].
+		         im -> hits ].
+	sorted := pairs asArray sorted: [ :a :b |
+		          a value = b value
+			          ifTrue: [ a key slotHandle <= b key slotHandle ]
+			          ifFalse: [ a value > b value ] ].
+	count := limitInteger min: sorted size.
+	^ (sorted copyFrom: 1 to: count) collect: #key
+]
+
 { #category : 'system hooks' }
 LLVMOrcEngine >> uninstallSystemHooks [
 
@@ -765,7 +1092,7 @@ LLVMOrcEngine >> vmLayout [
 		  (cachedLayout notNil and: [ cachedLayoutSession == Smalltalk session ]) ifTrue: [
 			  ^ cachedLayout ].
 		  layout := LLVMTargetLayout fromPrimitiveResult: self primitiveVMLayout.
-		  layout validateLiveLayout.
+		  layout validateStrictLiveLayout.
 		  cachedLayout := layout.
 		  cachedLayoutSession := Smalltalk session.
 		  cachedLayout ]

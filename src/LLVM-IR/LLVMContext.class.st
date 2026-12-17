@@ -1,5 +1,5 @@
 "
-I provide deterministic SSA register naming, basic-block label naming, and numbered metadata node allocation (`!0`, `!1`, ...) for an `LLVMModule`.
+I provide deterministic SSA register naming, basic-block label naming, and numbered metadata node allocation (`!0`, `!1`, ...) for an `LLVMModule` and its `LLVMFunction`s.
 "
 Class {
 	#name : 'LLVMContext',
@@ -7,7 +7,7 @@ Class {
 	#instVars : [
 		'registerCounter',
 		'labelCounter',
-		'usedLabels',
+		'usedNames',
 		'metadataNodes'
 	],
 	#category : 'LLVM-IR',
@@ -24,13 +24,23 @@ LLVMContext >> addMetadataNode: aContentString [
 	^ id
 ]
 
+{ #category : 'metadata' }
+LLVMContext >> addMetadataNodeWithIdBlock: aBlock [
+	"Register a numbered metadata node whose content depends on its allocated 0-based integer id (e.g., distinct self-referencing loop nodes)."
+
+	| id |
+	id := metadataNodes size.
+	metadataNodes add: (aBlock value: id).
+	^ id
+]
+
 { #category : 'initialization' }
 LLVMContext >> initialize [
 
 	super initialize.
 	registerCounter := 0.
 	labelCounter := 0.
-	usedLabels := Set new.
+	usedNames := Set new.
 	metadataNodes := OrderedCollection new
 ]
 
@@ -43,23 +53,33 @@ LLVMContext >> metadataNodes [
 { #category : 'naming' }
 LLVMContext >> nextLabel: aPrefixString [
 
-	| candidate |
-	candidate := aPrefixString , '_' , labelCounter asString.
+	| base candidate |
+	base := (aPrefixString isNil or: [ aPrefixString isEmpty ])
+		        ifTrue: [ 'bb' ]
+		        ifFalse: [ aPrefixString ].
+	candidate := base , '.' , labelCounter asString.
 	labelCounter := labelCounter + 1.
-	[ usedLabels includes: candidate ] whileTrue: [
-		candidate := aPrefixString , '_' , labelCounter asString.
+	[ usedNames includes: candidate ] whileTrue: [
+		candidate := base , '.' , labelCounter asString.
 		labelCounter := labelCounter + 1 ].
-	usedLabels add: candidate.
+	usedNames add: candidate.
 	^ candidate
 ]
 
 { #category : 'naming' }
 LLVMContext >> nextName: aPrefixString [
 
-	| name |
-	name := aPrefixString , registerCounter asString.
+	| base candidate |
+	base := (aPrefixString isNil or: [ aPrefixString isEmpty ])
+		        ifTrue: [ 'r' ]
+		        ifFalse: [ aPrefixString ].
+	candidate := base , '.' , registerCounter asString.
 	registerCounter := registerCounter + 1.
-	^ name
+	[ usedNames includes: candidate ] whileTrue: [
+		candidate := base , '.' , registerCounter asString.
+		registerCounter := registerCounter + 1 ].
+	usedNames add: candidate.
+	^ candidate
 ]
 
 { #category : 'naming' }
@@ -67,21 +87,31 @@ LLVMContext >> resetFunctionNaming [
 
 	registerCounter := 0.
 	labelCounter := 0.
-	usedLabels := Set new
+	usedNames := Set new
 ]
 
 { #category : 'naming' }
 LLVMContext >> uniqueLabel: aPreferredLabelString [
 
-	| candidate |
-	(usedLabels includes: aPreferredLabelString) ifFalse: [
-		usedLabels add: aPreferredLabelString.
-		^ aPreferredLabelString ].
-	candidate := aPreferredLabelString , '_' , labelCounter asString.
-	labelCounter := labelCounter + 1.
-	[ usedLabels includes: candidate ] whileTrue: [
-		candidate := aPreferredLabelString , '_' , labelCounter asString.
-		labelCounter := labelCounter + 1 ].
-	usedLabels add: candidate.
-	^ candidate
+	| base |
+	base := (aPreferredLabelString isNil or: [ aPreferredLabelString isEmpty ])
+		        ifTrue: [ 'bb' ]
+		        ifFalse: [ aPreferredLabelString ].
+	(usedNames includes: base) ifFalse: [
+		usedNames add: base.
+		^ base ].
+	^ self nextLabel: base
+]
+
+{ #category : 'naming' }
+LLVMContext >> uniqueName: aPreferredNameString [
+
+	| base |
+	base := (aPreferredNameString isNil or: [ aPreferredNameString isEmpty ])
+		        ifTrue: [ 'r' ]
+		        ifFalse: [ aPreferredNameString ].
+	(usedNames includes: base) ifFalse: [
+		usedNames add: base.
+		^ base ].
+	^ self nextName: base
 ]

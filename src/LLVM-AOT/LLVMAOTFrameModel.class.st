@@ -47,7 +47,7 @@ LLVMAOTFrameModel class >> foxIFrameFlags [
 
 { #category : 'constants' }
 LLVMAOTFrameModel class >> foxIFrameHasContextByteOffset [
-	"Little-endian byte offset of IFrameHasContextBit (0x20000 -> bit 17 -> byte 2 of FoxIFrameFlags at fp - 24)."
+	"Little-endian byte offset of IFrameHasContextBit (0x10000 -> bit 16 -> byte 2 of FoxIFrameFlags at fp - 24)."
 
 	^ -22
 ]
@@ -154,4 +154,145 @@ LLVMAOTFrameModel class >> tempFpOffset: zeroBasedTempIndex numArgs: numArgs [
 	zeroBasedTempIndex < numArgs ifTrue: [
 		^ 8 + ((numArgs - zeroBasedTempIndex) * 8) ].
 	^ -40 - ((zeroBasedTempIndex - numArgs) * 8)
+]
+
+{ #category : 'constants' }
+LLVMAOTFrameModel class >> f64ExactIntBias [
+	"2^52 bias for unsigned exact-integer double conversion range check [-2^52, 2^52 - 1]."
+
+	^ 4503599627370496
+]
+
+{ #category : 'constants' }
+LLVMAOTFrameModel class >> f64ExactIntLimit [
+	"2^53 unsigned range limit after adding f64ExactIntBias for [-2^52, 2^52 - 1]."
+
+	^ 9007199254740992
+]
+
+{ #category : 'constants' }
+LLVMAOTFrameModel class >> foxMethodHeaderMask [
+	"Mask on Spur64 CompiledMethod header oop yielding (bcStart - 16) = numLiterals * 8."
+
+	^ 16r3FFF8
+]
+
+{ #category : 'constants' }
+LLVMAOTFrameModel class >> foxPrimitiveBit [
+	"Bit in Spur64 CompiledMethod header oop indicating the method has a primitive."
+
+	^ 16r80000
+]
+
+{ #category : 'constants' }
+LLVMAOTFrameModel class >> spurArrayPureHeader32Mask [
+	"32-bit header mask covering format bits [24..28] and classIndex bits [0..21] ((0x1F << 24) | 0x3FFFFF)."
+
+	^ 16r1F3FFFFF
+]
+
+{ #category : 'constants' }
+LLVMAOTFrameModel class >> spurArrayPureHeader32Value [
+	"Exact masked 32-bit header value for a pure indexable pointer Array ((2 << 24) | 51)."
+
+	^ 33554483
+]
+
+{ #category : 'constants' }
+LLVMAOTFrameModel class >> spurClassArrayIndex [
+
+	^ 51
+]
+
+{ #category : 'constants' }
+LLVMAOTFrameModel class >> spurClassByteArrayIndex [
+
+	^ 50
+]
+
+{ #category : 'constants' }
+LLVMAOTFrameModel class >> spurClassByteStringIndex [
+
+	^ 52
+]
+
+{ #category : 'constants' }
+LLVMAOTFrameModel class >> spurClassFloatIndex [
+
+	^ 34
+]
+
+{ #category : 'constants' }
+LLVMAOTFrameModel class >> spurClassFullBlockClosureIndex [
+
+	^ 38
+]
+
+{ #category : 'constants' }
+LLVMAOTFrameModel class >> spurFormatMask [
+
+	^ 16r1F
+]
+
+{ #category : 'constants' }
+LLVMAOTFrameModel class >> spurFormatShift [
+
+	^ 24
+]
+
+{ #category : 'constants' }
+LLVMAOTFrameModel class >> spurImmutableBit [
+
+	^ 16r800000
+]
+
+{ #category : 'constants' }
+LLVMAOTFrameModel class >> spurMethodArgShift [
+
+	^ 27
+]
+
+{ #category : 'constants' }
+LLVMAOTFrameModel class >> spurOverflowNumSlotsMask [
+	"56-bit mask on the Spur64 overflow slot-count word stored at [obj - 8]."
+
+	^ 16r00FFFFFFFFFFFFFF
+]
+
+{ #category : 'constants' }
+LLVMAOTFrameModel class >> spurRememberedBit [
+
+	^ 16r20000000
+]
+
+{ #category : 'constants' }
+LLVMAOTFrameModel class >> spurSmallFloatBiasShift53 [
+	"Spur64 SmallFloat64 exponent bias shifted left 53 bits (896 << 53 = 0x7000000000000000)."
+
+	^ 8070450532247928832
+]
+
+{ #category : 'constants' }
+LLVMAOTFrameModel class >> spurSmallFloatEncRangeLimit [
+	"Upper bound ((1 << 61) - 2) for fast normalized Spur64 SmallFloat64 encoding range check."
+
+	^ 2305843009213693950
+]
+
+{ #category : 'constants' }
+LLVMAOTFrameModel class >> spurSmallFloatExpBias [
+
+	^ 896
+]
+
+{ #category : 'constants' }
+LLVMAOTFrameModel class >> spurSmallFloatTag [
+
+	^ 4
+]
+
+{ #category : 'constants' }
+LLVMAOTFrameModel class >> spurTagMask [
+
+	^ 7
 ]

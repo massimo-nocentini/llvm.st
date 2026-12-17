@@ -60,6 +60,175 @@ LLVMIRBuilderTest >> buildSampleModule [
 ]
 
 { #category : 'helpers' }
+LLVMIRBuilderTest >> buildWave1CoverageModule [
+	"Construct a complete, SSA-valid LLVM 23 module exercising all Wave 1 IR builder extensions for verification with LLVM opt."
+
+	| mod |
+	mod := LLVMModule named: 'wave1_coverage'.
+	mod targetTriple: 'x86_64-unknown-linux-gnu'.
+	self emitWave1IntOpsOn: mod.
+	self emitWave1FpOpsOn: mod.
+	self emitWave1VecOpsOn: mod.
+	^ mod
+]
+
+{ #category : 'helpers' }
+LLVMIRBuilderTest >> emitWave1FpOpsOn: mod [
+
+	| fn b d f iv entry faddV fsubV fmulV fdivV fnegV sq fab fm extF s2f u2f trF f2s f2u fpCmpList allFpCmp selF |
+	fn := mod
+		      defineFunction: 'wave1_fp_ops'
+		      returnType: LLVMType double
+		      paramTypes: {
+				      LLVMType double.
+				      LLVMType float.
+				      LLVMType i64 }
+		      paramNames: #( 'd' 'f' 'iv' ).
+	d := fn argumentAt: 1.
+	f := fn argumentAt: 2.
+	iv := fn argumentAt: 3.
+	entry := fn appendBlock: 'entry'.
+
+	b := LLVMIRBuilder new.
+	b positionAtEnd: entry.
+	faddV := b fadd: d and: (LLVMValue f64: 3.141592653589793).
+	fsubV := b fsub: faddV and: (LLVMValue f64: -0.0).
+	fmulV := b fmul: fsubV and: (LLVMValue f64: 0.5).
+	fdivV := b fdiv: fmulV and: (LLVMValue f64: 1.0).
+	fnegV := b fneg: fdivV.
+	sq := b sqrtF64: fnegV.
+	fab := b fabsF64: fdivV.
+	fm := b fmaF64: sq mul: fab add: (LLVMValue f64Bits: 16r3FF0000000000000).
+	extF := b fpext: (b fadd: f and: (LLVMValue f32: 3.141592653589793)) to: LLVMType double.
+	s2f := b sitofp: iv to: LLVMType double.
+	u2f := b uitofp: iv to: LLVMType float.
+	trF := b fptrunc: s2f to: LLVMType float.
+	f2s := b fptosi: extF to: LLVMType i64.
+	f2u := b fptoui: (b fadd: u2f and: trF) to: LLVMType i32.
+	fpCmpList := #( oeq one olt ole ogt oge ord uno ueq une ult ule ugt uge ) collect: [ :pred |
+		             b fcmp: pred lhs: fm rhs: extF ].
+	allFpCmp := fpCmpList first.
+	2 to: fpCmpList size do: [ :idx |
+		allFpCmp := b and: allFpCmp and: (fpCmpList at: idx) ].
+	selF := b
+		        select: allFpCmp
+		        then: (b add: (b zext: f2u to: LLVMType i64) and: f2s)
+		        else: iv.
+	b ret: (b fadd: fm and: (b sitofp: selF to: LLVMType double))
+]
+
+{ #category : 'helpers' }
+LLVMIRBuilderTest >> emitWave1IntOpsOn: mod [
+
+	| fn b x y pFn entry loopBlk loopLatch exitBlk bwMd loopMd divU remU remS uadd usub negX nswAdd nswSub nuwAdd sminV smaxV uminV umaxV fshlV fshrV indRes cmpExp condLoop |
+	fn := mod
+		      defineFunction: 'wave1_int_loop'
+		      returnType: LLVMType i64
+		      paramTypes: {
+				      LLVMType i64.
+				      LLVMType i64.
+				      LLVMType ptr }
+		      paramNames: #( 'n' 'm' 'cb' ).
+	x := fn argumentAt: 1.
+	y := fn argumentAt: 2.
+	pFn := fn argumentAt: 3.
+	entry := fn appendBlock: 'entry'.
+	loopBlk := fn appendBlock: 'loop'.
+	loopLatch := fn appendBlock: 'latch'.
+	exitBlk := fn appendBlock: 'exit'.
+
+	bwMd := mod addBranchWeightsLikely: 2000 unlikely: 1.
+	loopMd := mod addLoopMetadataUnroll: 4 vectorize: true.
+
+	b := LLVMIRBuilder new.
+	b positionAtEnd: entry.
+	divU := b udiv: x and: (LLVMValue i64: 3).
+	remU := b urem: divU and: (LLVMValue i64: 5).
+	remS := b srem: remU and: (LLVMValue i64: 7).
+	uadd := b uaddWithOverflow: remS and: y.
+	usub := b usubWithOverflow: (b extractValue: uadd index: 0) and: (LLVMValue i64: 1).
+	negX := b neg: (b extractValue: usub index: 0).
+	nswAdd := b addNsw: negX and: x.
+	nswSub := b subNsw: nswAdd and: y.
+	nuwAdd := b addNuw: nswSub and: (LLVMValue i64: 2).
+	sminV := b smin: nuwAdd and: x.
+	smaxV := b smax: sminV and: y.
+	uminV := b umin: smaxV and: (LLVMValue i64: 100).
+	umaxV := b umax: uminV and: (LLVMValue i64: 1).
+	fshlV := b fshl: umaxV low: x shift: (LLVMValue i64: 4).
+	fshrV := b fshr: fshlV low: y shift: (LLVMValue i64: 4).
+	indRes := b
+		          callIndirect: pFn
+		          returnType: LLVMType i64
+		          paramTypes: {
+				          LLVMType i64.
+				          LLVMType i64 }
+		          args: {
+				          fshrV.
+				          y }.
+	b
+		callIndirect: pFn
+		returnType: LLVMType void
+		paramTypes: { LLVMType i64 }
+		args: { indRes }.
+	cmpExp := b expectI1: (b icmp: #sgt lhs: x rhs: (LLVMValue i64: 0)) expected: true.
+	b condBr: cmpExp then: loopBlk else: exitBlk branchWeights: bwMd.
+
+	b positionAtEnd: loopBlk.
+	condLoop := b icmp: #slt lhs: indRes rhs: x.
+	b condBr: condLoop then: loopLatch else: exitBlk loopMetadata: loopMd.
+
+	b positionAtEnd: loopLatch.
+	b br: loopBlk loopMetadata: loopMd.
+
+	b positionAtEnd: exitBlk.
+	b ret: (b add: indRes and: (LLVMValue i64: 0))
+]
+
+{ #category : 'helpers' }
+LLVMIRBuilderTest >> emitWave1VecOpsOn: mod [
+
+	| fn b pArr v4f v4i v2d entry gepF gepD insV extV shufV shufZero vrF vrF2 vrI |
+	fn := mod
+		      defineFunction: 'wave1_vec_ops'
+		      returnType: LLVMType double
+		      paramTypes: {
+				      LLVMType ptr.
+				      (LLVMType vector: LLVMType float length: 4).
+				      (LLVMType vector: LLVMType i32 length: 4).
+				      (LLVMType vector: LLVMType double length: 2) }
+		      paramNames: #( 'p' 'vf' 'vi' 'vd' ).
+	pArr := fn argumentAt: 1.
+	v4f := fn argumentAt: 2.
+	v4i := fn argumentAt: 3.
+	v2d := fn argumentAt: 4.
+	entry := fn appendBlock: 'entry'.
+
+	b := LLVMIRBuilder new.
+	b positionAtEnd: entry.
+	gepF := b gepTyped: LLVMType float ptr: pArr index: 2.
+	gepD := b gepTyped: LLVMType double ptr: pArr index: (LLVMValue i64: 1).
+	insV := b insertElement: v4f value: (b load: LLVMType float from: gepF align: 4) index: 0.
+	extV := b extractElement: insV index: 1.
+	shufV := b
+		         shuffleVector: insV
+		         with: (LLVMValue poison: (LLVMType vector: LLVMType float length: 4))
+		         mask: #( 0 1 2 3 ).
+	shufZero := b
+		            shuffleVector: shufV
+		            with: (LLVMValue undef: (LLVMType vector: LLVMType float length: 4))
+		            mask: (LLVMValue zeroInitializer: (LLVMType vector: LLVMType i32 length: 4)).
+	vrF := b vectorReduceFAdd: shufZero start: extV.
+	vrF2 := b vectorReduceFAdd: v2d start: (b load: LLVMType double from: gepD align: 8).
+	vrI := b vectorReduceAdd: v4i.
+	b ret: (b
+			 fadd: vrF2
+			 and: (b
+					  fadd: (b fpext: vrF to: LLVMType double)
+					  and: (b sitofp: vrI to: LLVMType double)))
+]
+
+{ #category : 'helpers' }
 LLVMIRBuilderTest >> compileMethod: sourceString on: aClass [
 
 	^ aClass compiler
@@ -372,12 +541,49 @@ LLVMIRBuilderTest >> testSliceLoweringForceBailOptions [
 { #category : 'tests' }
 LLVMIRBuilderTest >> testSliceLoweringRejectsUnsupportedMethods [
 
-	| cls closureCm tcCm |
+	| cls supported cvarName cvarCls cvarPopCm cvarStoreCm closureCm compiledBlock hugeSource hugeCm superCm dirBytes dirCm tcCm tcArt closureArt |
 	cls := Object newAnonymousSubclass.
+
+	"Opcodes 93, 94, 241, 244 remain outside the lowering slice"
+	supported := LLVMAOTSliceLowering supportedSliceOpcodes.
+	#( 93 94 241 244 ) do: [ :op |
+		self deny: (supported includes: op) ].
+	#( #[ 93 ] #[ 80 94 ] #[ 80 241 0 88 ] #[ 80 244 0 92 ] ) do: [ :bc |
+		self
+			should: [ LLVMSistaDecoder decodeBytecodes: bc ]
+			raise: LLVMOrcUnsupportedMethod ].
+
+	cvarName := #LLVMIRBuilderTmpClassVarFixture.
+	(Smalltalk globals at: cvarName ifAbsent: [ nil ]) ifNotNil: [ :old | old removeFromSystem ].
+	cvarCls := (Object << cvarName
+		            sharedVariables: #( #Counter );
+		            package: 'LLVM-Orc-Tests-Temp') install.
+	[
+		cvarPopCm := self compileMethod: 'bump Counter := 1. ^ Counter' on: cvarCls.
+		self
+			should: [ LLVMAOTSliceLowering lowerMethod: cvarPopCm ]
+			raise: LLVMOrcUnsupportedMethod.
+		cvarStoreCm := self compileMethod: 'storeCounter: v ^ Counter := v' on: cvarCls.
+		self
+			should: [ LLVMAOTSliceLowering lowerMethod: cvarStoreCm ]
+			raise: LLVMOrcUnsupportedMethod ]
+		ensure: [
+			(Smalltalk globals at: cvarName ifAbsent: [ nil ]) == cvarCls ifTrue: [
+				cvarCls removeFromSystem ] ].
 
 	"Primitive method"
 	self
 		should: [ LLVMAOTSliceLowering lowerMethod: (SmallInteger >> #+) ]
+		raise: LLVMOrcUnsupportedMethod.
+
+	"Standalone CompiledBlock"
+	closureCm := self
+		             compileMethod: 'withClosure: x | y | y := x + 1. ^ [ :z | z + y ] value: 2'
+		             on: cls.
+	compiledBlock := closureCm literals detect: [ :lit |
+		                 (lit respondsTo: #isCompiledBlock) and: [ lit isCompiledBlock ] ].
+	self
+		should: [ LLVMAOTSliceLowering lowerMethod: compiledBlock ]
 		raise: LLVMOrcUnsupportedMethod.
 
 	"Non-CompiledMethod"
@@ -385,17 +591,47 @@ LLVMIRBuilderTest >> testSliceLoweringRejectsUnsupportedMethods [
 		should: [ LLVMAOTSliceLowering lowerMethod: 42 ]
 		raise: LLVMOrcUnsupportedMethod.
 
-	"Closure allocation"
-	closureCm := self compileMethod: 'withBlock: x ^ [ :y | y + 1 ] value: x' on: cls.
+	"Oversized bytecode (> 1024 B)"
+	hugeSource := String streamContents: [ :s |
+		              s
+			              nextPutAll: 'huge: x'; cr;
+			              nextPutAll: '	| a |'; cr;
+			              nextPutAll: '	a := x.'; cr.
+		              270 timesRepeat: [ s nextPutAll: '	a := a + 1.'; cr ].
+		              s nextPutAll: '	^ a' ].
+	hugeCm := self compileMethod: hugeSource on: cls.
+	self assert: hugeCm endPC - hugeCm initialPC + 1 > 1024.
 	self
-		should: [ LLVMAOTSliceLowering lowerMethod: closureCm ]
+		should: [ LLVMAOTSliceLowering lowerMethod: hugeCm ]
 		raise: LLVMOrcUnsupportedMethod.
 
-	"thisContext"
-	tcCm := self compileMethod: 'myCtx ^ thisContext' on: cls.
+	"Opcode 235 with extB = 64 (directedSuperclassSend)"
 	self
-		should: [ LLVMAOTSliceLowering lowerMethod: tcCm ]
-		raise: LLVMOrcUnsupportedMethod
+		should: [ LLVMSistaDecoder decodeBytecodes: #[ 76 225 64 235 0 92 ] ]
+		raise: LLVMOrcUnsupportedMethod.
+	superCm := self compileMethod: 'callSuper ^ super yourself' on: cls.
+	dirBytes := #[ 76 225 64 235 0 92 ].
+	dirCm := CompiledMethod basicNew: dirBytes size + 5 header: superCm header.
+	1 to: superCm numLiterals do: [ :i | dirCm literalAt: i put: (superCm literalAt: i) ].
+	dirBytes withIndexDo: [ :b :i | dirCm at: dirCm initialPC + i - 1 put: b ].
+	1 to: 5 do: [ :i | dirCm at: dirCm initialPC + dirBytes size + i - 1 put: 0 ].
+	self
+		should: [ LLVMAOTSliceLowering lowerMethod: dirCm ]
+		raise: LLVMOrcUnsupportedMethod.
+
+	"thisContext (82) and pushFullClosure: (249) now lower cleanly"
+	tcCm := self compileMethod: 'myCtx ^ thisContext' on: cls.
+	self assert: ((LLVMSistaDecoder decodeMethod: tcCm) instructions anySatisfy: [ :ins |
+			 ins opcode = 82 ]).
+	tcArt := LLVMAOTSliceLowering lowerMethod: tcCm.
+	self assert: (tcArt irString includesSubstring: 'tc_push').
+	self assert: (tcArt irString includesSubstring: '!llvmir.aot.entries = !{').
+
+	self assert: ((LLVMSistaDecoder decodeMethod: closureCm) instructions anySatisfy: [ :ins |
+			 ins opcode = 249 ]).
+	closureArt := LLVMAOTSliceLowering lowerMethod: closureCm.
+	self assert: (closureArt irString includesSubstring: 'fc_alloc').
+	self assert: (closureArt irString includesSubstring: '!llvmir.aot.entries = !{')
 ]
 
 { #category : 'tests' }
@@ -408,10 +644,22 @@ LLVMIRBuilderTest >> testSliceLoweringSendsAndReturns [
 	ir := art irString.
 
 	self assert: art flags equals: 4.
-	self assert: (ir includesSubstring: 'declare i32 @llvmir_rt_aot_send_miss(ptr, ptr, ptr, ptr, i64, i64, i32, i32, i32)').
+	self assert:
+		(ir includesSubstring:
+			 'declare i32 @llvmir_rt_aot_send_miss(ptr, ptr, ptr, ptr, i64, i64, i32, i32, i32) cold noinline nounwind').
+	self assert: (ir includesSubstring: 'define internal i64 @orc_send_probe(').
+	self assert: (ir includesSubstring: 'call i64 @orc_send_probe(').
 	self assert: (ir includesSubstring: 'call i32 @llvmir_rt_aot_send_miss(').
+	self assert: (ir includesSubstring: 'getelementptr inbounds i8, ptr %fp, i64 -22').
+	self assert: (ir includesSubstring: 'load ptr, ptr %fp, align 8').
+	self assert: (ir includesSubstring: 'icmp ne ptr %').
+	self assert: (ir includesSubstring: 'br i1 %').
+	self assert: (ir includesSubstring: 'label %ret_fast, label %ret_slow').
 	self assert: (ir includesSubstring: 'call void @llvmir_rt_return(').
-	self assert: (ir includesSubstring: '!llvmir.aot.entries = !{!0}')
+	self assert: (ir includesSubstring: '!llvmir.aot.entries = !{').
+	self assert: (ir includesSubstring: art functionName).
+	self assert: (ir includesSubstring: art headerOopHex).
+	self assert: (ir includesSubstring: art fnv1a64Hex)
 ]
 
 { #category : 'tests' }
@@ -446,8 +694,8 @@ LLVMIRBuilderTest >> testSliceLoweringSumToIR [
 	self assert: (ir includesSubstring: 'call i32 @llvmir_rt_aot_events(').
 	self assert: (ir includesSubstring: 'call void @llvmir_rt_return(').
 	self assert: (ir includesSubstring: 'switch i32 ').
-	self assert: (ir includesSubstring: '!llvmir.aot.entries = !{!0}').
-	expectedMeta := '!0 = !{!"' , art functionName , '", !"' , art headerOopHex , '", !"'
+	self assert: (ir includesSubstring: '!llvmir.aot.entries = !{!').
+	expectedMeta := ' = !{!"' , art functionName , '", !"' , art headerOopHex , '", !"'
 	                , art fnv1a64Hex , '", i32 ' , art bytecodeSize asString , '}'.
 	self assert: (ir includesSubstring: expectedMeta)
 ]
@@ -514,4 +762,276 @@ LLVMIRBuilderTest >> testTypesIRStringAndEquality [
 				        LLVMType ptr.
 				        LLVMType i32 }.
 	self assert: fnTy irString equals: 'i64 (ptr, i32)'
+]
+
+{ #category : 'tests' }
+LLVMIRBuilderTest >> testBuilderExtendedIntegerAndFloatingPointOps [
+
+	| ir |
+	ir := self buildWave1CoverageModule printIR.
+	self assert: (ir includesSubstring: '= udiv i64 ').
+	self assert: (ir includesSubstring: '= urem i64 ').
+	self assert: (ir includesSubstring: '= srem i64 ').
+	self assert: (ir includesSubstring: 'declare { i64, i1 } @llvm.uadd.with.overflow.i64(i64, i64)').
+	self assert: (ir includesSubstring: 'declare { i64, i1 } @llvm.usub.with.overflow.i64(i64, i64)').
+	self assert: (ir includesSubstring: '= sub i64 0, ').
+	self assert: (ir includesSubstring: '= add nsw i64 ').
+	self assert: (ir includesSubstring: '= sub nsw i64 ').
+	self assert: (ir includesSubstring: '= add nuw i64 ').
+	self assert: (ir includesSubstring: '= fadd double ').
+	self assert: (ir includesSubstring: '= fsub double ').
+	self assert: (ir includesSubstring: '= fmul double ').
+	self assert: (ir includesSubstring: '= fdiv double ').
+	self assert: (ir includesSubstring: '= fneg double ').
+	#( oeq one olt ole ogt oge ord uno ueq une ult ule ugt uge ) do: [ :pred |
+		self assert: (ir includesSubstring: '= fcmp ' , pred asString , ' double ') ].
+	self assert: (ir includesSubstring: '= sitofp i64 ').
+	self assert: (ir includesSubstring: '= uitofp i64 ').
+	self assert: (ir includesSubstring: '= fptosi double ').
+	self assert: (ir includesSubstring: '= fptoui float ').
+	self assert: (ir includesSubstring: '= fpext float ').
+	self assert: (ir includesSubstring: '= fptrunc double ')
+]
+
+{ #category : 'tests' }
+LLVMIRBuilderTest >> testBuilderVectorTypedMemoryIntrinsicsMetadataAndIndirectCalls [
+
+	| ir |
+	ir := self buildWave1CoverageModule printIR.
+	self assert: (ir includesSubstring: 'getelementptr inbounds float, ptr %p, i64 2').
+	self assert: (ir includesSubstring: 'getelementptr inbounds double, ptr %p, i64 1').
+	self assert: (ir includesSubstring: '= insertelement <4 x float> ').
+	self assert: (ir includesSubstring: '= extractelement <4 x float> ').
+	self assert: (ir includesSubstring: '= shufflevector <4 x float> ').
+	self assert: (ir includesSubstring: '<4 x float> poison, <4 x i32> <i32 0, i32 1, i32 2, i32 3>').
+	self assert: (ir includesSubstring: '<4 x float> undef, <4 x i32> zeroinitializer').
+	self assert: (ir includesSubstring: 'declare i32 @llvm.vector.reduce.add.v4i32(<4 x i32>)').
+	self assert: (ir includesSubstring: 'declare float @llvm.vector.reduce.fadd.v4f32(float, <4 x float>)').
+	self assert: (ir includesSubstring: 'declare double @llvm.vector.reduce.fadd.v2f64(double, <2 x double>)').
+	self assert: (ir includesSubstring: 'declare double @llvm.sqrt.f64(double)').
+	self assert: (ir includesSubstring: 'declare double @llvm.fabs.f64(double)').
+	self assert: (ir includesSubstring: 'declare double @llvm.fma.f64(double, double, double)').
+	self assert: (ir includesSubstring: 'declare i64 @llvm.smin.i64(i64, i64)').
+	self assert: (ir includesSubstring: 'declare i64 @llvm.smax.i64(i64, i64)').
+	self assert: (ir includesSubstring: 'declare i64 @llvm.umin.i64(i64, i64)').
+	self assert: (ir includesSubstring: 'declare i64 @llvm.umax.i64(i64, i64)').
+	self assert: (ir includesSubstring: 'declare i64 @llvm.fshl.i64(i64, i64, i64)').
+	self assert: (ir includesSubstring: 'declare i64 @llvm.fshr.i64(i64, i64, i64)').
+	self assert: (ir includesSubstring: 'declare i1 @llvm.expect.i1(i1, i1)').
+	self assert: (ir includesSubstring: 'call i64 (i64, i64) %cb(').
+	self assert: (ir includesSubstring: 'call void (i64) %cb(').
+	self assert: (ir includesSubstring: ', !prof !0').
+	self assert: (ir includesSubstring: ', !llvm.loop !3').
+	self assert: (ir includesSubstring: '!0 = !{!"branch_weights", i32 2000, i32 1}').
+	self assert: (ir includesSubstring: '!1 = !{!"llvm.loop.unroll.count", i32 4}').
+	self assert: (ir includesSubstring: '!2 = !{!"llvm.loop.vectorize.enable", i1 true}').
+	self assert: (ir includesSubstring: '!3 = distinct !{!3, !1, !2}')
+]
+
+{ #category : 'tests' }
+LLVMIRBuilderTest >> testContextCollisionAvoidanceAndIREscaping [
+
+	| mod fn b entry dupSlot1 dupSlot2 a0 a1 b0 names ir modEsc fnEsc bEsc blkEsc |
+	mod := LLVMModule named: 'ctx_test'.
+	fn := mod
+		      defineFunction: 'collide_fn'
+		      returnType: LLVMType i64
+		      paramTypes: { LLVMType i64 }
+		      paramNames: #( 'entry' ).
+	entry := fn appendBlock: 'entry'.
+	b := LLVMIRBuilder new.
+	b positionAtEnd: entry.
+	dupSlot1 := b alloca: LLVMType i64 name: 'tmp' align: 8.
+	dupSlot2 := b alloca: LLVMType i64 name: 'tmp' align: 8.
+	a0 := b add: (fn argumentAt: 1) and: (LLVMValue i64: 1) name: 'v1'.
+	1 to: 11 do: [ :i |
+		b0 := b add: a0 and: (LLVMValue i64: i) name: 'v' ].
+	a1 := b alloca: LLVMType i64 name: 'entry' align: 8.
+	b ret: b0.
+
+	names := {
+		         (fn argumentAt: 1) name.
+		         entry name.
+		         dupSlot1 name.
+		         dupSlot2 name.
+		         a0 name.
+		         b0 name.
+		         a1 name }.
+	self assert: names asSet size equals: names size.
+	self assert: dupSlot1 name equals: 'tmp'.
+	self assert: dupSlot2 name equals: 'tmp.0'.
+	self assert: a0 name equals: 'v1.1'.
+	self deny: entry name equals: (fn argumentAt: 1) name.
+	self deny: a1 name equals: (fn argumentAt: 1) name.
+	self deny: a1 name equals: entry name.
+
+	"Verify module/function/label/metadata escaping prevents newline/quote injection."
+	modEsc := LLVMModule named: 'bad''mod' , (String with: Character lf) , 'injected'.
+	modEsc targetTriple: 'x86_64"weird\triple'.
+	fnEsc := modEsc
+		         defineFunction: 'odd:fn "1"' , (String with: Character lf)
+		         returnType: LLVMType i64
+		         paramTypes: { LLVMType i64 }
+		         paramNames: #( 'arg 0' ).
+	blkEsc := fnEsc appendBlock: 'lbl:0 "x"'.
+	b positionAtEnd: blkEsc.
+	b ret: (fnEsc argumentAt: 1).
+	modEsc
+		addAotEntryNamed: 'odd:fn "1"' , (String with: Character lf)
+		headerOopHex: '0x8000000000200011'
+		fnv1a64Hex: '0x123456789abcdef0'
+		bcLen: 12.
+	ir := modEsc printIR.
+	self assert: (ir includesSubstring: '; ModuleID = ''bad\27mod\0Ainjected''').
+	self assert: (ir includesSubstring: 'target triple = "x86_64\22weird\5Ctriple"').
+	self assert: (ir includesSubstring: 'define i64 @"odd:fn \221\22\0A"(i64 %"arg 0")').
+	self assert: (ir includesSubstring: '"lbl:0 \22x\22":').
+	self assert: (ir includesSubstring: '!"odd:fn \221\22\0A"')
+]
+
+{ #category : 'tests' }
+LLVMIRBuilderTest >> testFloatAndConstantValueFormatting [
+
+	self assert: (LLVMValue f64: 1.0) irOperand equals: '0x3FF0000000000000'.
+	self assert: (LLVMValue f64: -0.0) irOperand equals: '0x8000000000000000'.
+	self assert: (LLVMValue f64: 0.5) irOperand equals: '0x3FE0000000000000'.
+	self assert: (LLVMValue f64: 3.141592653589793) irOperand equals: '0x400921FB54442D18'.
+	self assert: (LLVMValue f64: Float infinity) irOperand equals: '0x7FF0000000000000'.
+	self assert: (LLVMValue f64: Float negativeInfinity) irOperand equals: '0xFFF0000000000000'.
+	self
+		assert: (LLVMValue f64Bits: 16r400921FB54442D18)
+		equals: (LLVMValue f64: 3.141592653589793).
+
+	self assert: (LLVMValue f32: 1.0) typedOperand equals: 'float 0x3FF0000000000000'.
+	self assert: (LLVMValue f32: -0.0) typedOperand equals: 'float 0x8000000000000000'.
+	self assert: (LLVMValue f32: 0.5) typedOperand equals: 'float 0x3FE0000000000000'.
+	self
+		assert: (LLVMValue f32: 3.141592653589793) typedOperand
+		equals: 'float 0x400921FB60000000'.
+	self
+		assert: (LLVMValue f32: Float infinity) typedOperand
+		equals: 'float 0x7FF0000000000000'.
+	self
+		assert: (LLVMValue f32: 1.0e-45) typedOperand
+		equals: 'float 0x36A0000000000000'.
+
+	self
+		assert: (LLVMValue zeroInitializer: (LLVMType vector: LLVMType float length: 4)) typedOperand
+		equals: '<4 x float> zeroinitializer'.
+	self
+		assert: (LLVMValue undef: (LLVMType vector: LLVMType i32 length: 4)) typedOperand
+		equals: '<4 x i32> undef'.
+	self
+		assert: (LLVMValue poison: (LLVMType vector: LLVMType double length: 2)) typedOperand
+		equals: '<2 x double> poison'.
+	self assert: (LLVMValue i16: -5) typedOperand equals: 'i16 -5'.
+	self assert: (LLVMValue i8: 255) typedOperand equals: 'i8 255'
+]
+
+{ #category : 'tests' }
+LLVMIRBuilderTest >> testTargetLayoutHotStateOffsetsAndValidation [
+
+	| jitLayout noJitLayout badPtrInts badAotInts |
+	jitLayout := LLVMTargetLayout defaultNativeX86_64WithJIT.
+	noJitLayout := LLVMTargetLayout defaultNativeX86_64NoJIT.
+
+	"Fixed 0..292 offsets matching spur64_types.h"
+	self assert: jitLayout offSpecialSelectorsOop equals: 56.
+	self assert: jitLayout offFreeStartPtr equals: 64.
+	self assert: jitLayout offScavengeThreshPtr equals: 72.
+	self assert: jitLayout offArgumentCountPtr equals: 80.
+	self assert: jitLayout offSpaceMaskToUse equals: 88.
+	self assert: jitLayout offOldSpaceMask equals: 96.
+	self assert: jitLayout offNewSpaceMask equals: 104.
+	self assert: jitLayout offNewSpaceStart equals: 112.
+	self assert: jitLayout offPermSpaceStart equals: 120.
+	self assert: jitLayout offPrimFullClosureValue equals: 128.
+	self assert: jitLayout offPrimClass equals: 136.
+	self assert: jitLayout offPrimIdentical equals: 144.
+	self assert: jitLayout offPrimNew equals: 152.
+	self assert: jitLayout offPrimAt equals: 160.
+	self assert: jitLayout offPrimStringAt equals: 168.
+	self assert: jitLayout offPrimAtPut equals: 176.
+	self assert: jitLayout offPrimStringAtPut equals: 184.
+	self assert: jitLayout offPointHeader equals: 232.
+	self assert: jitLayout offPrimMakePoint equals: 240.
+	self assert: jitLayout offPrimSize equals: 248.
+	self assert: jitLayout offPrimNewWithArg equals: 256.
+	self assert: jitLayout offPrimIdHash equals: 264.
+	self assert: jitLayout offPrimFullClosureValueNoCS equals: 272.
+	self assert: jitLayout offAssocClassIdx equals: 284.
+	self assert: jitLayout offCleanClosureClassIdx equals: 288.
+
+	"Tail offsets derived from offAotSelFlagsPtr (468 with JIT, 348 without JIT)"
+	self assert: jitLayout offPrimBitXor equals: 472.
+	self assert: jitLayout offPrimAsFloat equals: 480.
+	self assert: jitLayout offPrimSmallFloatSqrt equals: 488.
+	self assert: jitLayout offPrimIntegerAt equals: 496.
+	self assert: jitLayout offPrimIntegerAtPut equals: 504.
+
+	self assert: noJitLayout offPrimBitXor equals: 352.
+	self assert: noJitLayout offPrimAsFloat equals: 360.
+	self assert: noJitLayout offPrimSmallFloatSqrt equals: 368.
+	self assert: noJitLayout offPrimIntegerAt equals: 376.
+	self assert: noJitLayout offPrimIntegerAtPut equals: 384.
+
+	"FNV-1a struct hash matches llvmir_orc_abi.h LLVMIRVMLayoutInfo"
+	self assert: jitLayout hotStateSize equals: 520.
+	self assert: noJitLayout hotStateSize equals: 400.
+	self assert: jitLayout computedLayoutHash equals: 5303477605429629362.
+	self assert: noJitLayout computedLayoutHash equals: 13451777481058789818.
+
+	"validateLiveLayout rejects non-64-bit ptrSize and hasAot = false"
+	badPtrInts := #( 1 4 1 1 16r1234 520 48 64
+	                 40 0 16 8 24 48
+	                 192 200 208 216 224
+	                 416 424 432
+	                 440 444 448 456 460 464
+	                 280 468 16rFFFFFFFF
+	                 7 64 ).
+	self
+		should: [ (LLVMTargetLayout fromPrimitiveResult: { badPtrInts. #(  ) }) validateLiveLayout ]
+		raise: LLVMOrcError.
+
+	badAotInts := badPtrInts copy.
+	badAotInts at: 2 put: 8.
+	badAotInts at: 4 put: 0.
+	self
+		should: [ (LLVMTargetLayout fromPrimitiveResult: { badAotInts. #(  ) }) validateLiveLayout ]
+		raise: LLVMOrcError
+]
+
+{ #category : 'tests' }
+LLVMIRBuilderTest >> testTypesExtendedPredicatesAndOrder [
+
+	| vecF4 vecD2 vecI8 vecI32 arrI16 |
+	self assert: LLVMType float isFloat.
+	self deny: LLVMType float isDouble.
+	self assert: LLVMType float isFloatingPoint.
+	self assert: LLVMType double isDouble.
+	self deny: LLVMType double isFloat.
+	self assert: LLVMType double isFloatingPoint.
+	self deny: LLVMType i16 isFloat.
+	self deny: LLVMType i16 isDouble.
+
+	vecF4 := LLVMType vector: LLVMType float length: 4.
+	vecD2 := LLVMType vector: LLVMType double length: 2.
+	vecI8 := LLVMType vector: LLVMType i8 length: 16.
+	vecI32 := LLVMType vector: LLVMType i32 length: 4.
+	arrI16 := LLVMType array: LLVMType i16 length: 8.
+
+	self assert: vecF4 isVector.
+	self assert: vecF4 irString equals: '<4 x float>'.
+	self assert: vecF4 elementType equals: LLVMType float.
+	self assert: vecF4 vectorLength equals: 4.
+	self assert: vecD2 irString equals: '<2 x double>'.
+	self assert: vecD2 elementType equals: LLVMType double.
+	self assert: vecD2 vectorLength equals: 2.
+	self assert: vecI8 irString equals: '<16 x i8>'.
+	self assert: vecI32 irString equals: '<4 x i32>'.
+
+	self assert: arrI16 isArray.
+	self assert: arrI16 irString equals: '[8 x i16]'.
+	self assert: arrI16 elementType equals: LLVMType i16.
+	self assert: arrI16 vectorLength isNil
 ]

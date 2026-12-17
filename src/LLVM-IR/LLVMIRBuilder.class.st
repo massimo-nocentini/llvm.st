@@ -23,6 +23,18 @@ LLVMIRBuilder >> add: lhsValue and: rhsValue name: prefixString [
 	^ self binaryOp: 'add' lhs: lhsValue rhs: rhsValue name: prefixString
 ]
 
+{ #category : 'arithmetic' }
+LLVMIRBuilder >> addNsw: lhsValue and: rhsValue [
+
+	^ self binaryOp: 'add nsw' lhs: lhsValue rhs: rhsValue name: 'add'
+]
+
+{ #category : 'arithmetic' }
+LLVMIRBuilder >> addNuw: lhsValue and: rhsValue [
+
+	^ self binaryOp: 'add nuw' lhs: lhsValue rhs: rhsValue name: 'add'
+]
+
 { #category : 'memory' }
 LLVMIRBuilder >> alloca: anLLVMType align: alignInteger [
 
@@ -82,10 +94,31 @@ LLVMIRBuilder >> bitcast: aValue to: targetType [
 	^ self castOp: 'bitcast' value: aValue to: targetType name: 'bc'
 ]
 
+{ #category : 'private' }
+LLVMIRBuilder >> blockLabelOf: aBlockOrLabelString [
+
+	| rawName |
+	aBlockOrLabelString isString ifFalse: [ ^ aBlockOrLabelString labelOperand ].
+	rawName := (aBlockOrLabelString beginsWith: '%')
+		           ifTrue: [ aBlockOrLabelString allButFirst ]
+		           ifFalse: [ aBlockOrLabelString ].
+	^ '%' , (LLVMIRPrinter formatIdentifier: rawName)
+]
+
 { #category : 'terminators' }
 LLVMIRBuilder >> br: aTargetBlock [
 
 	currentBlock addTerminator: 'br label ' , (self blockLabelOf: aTargetBlock)
+]
+
+{ #category : 'terminators' }
+LLVMIRBuilder >> br: aTargetBlock loopMetadata: metadataIdOrNil [
+
+	| line |
+	metadataIdOrNil ifNil: [ ^ self br: aTargetBlock ].
+	line := 'br label ' , (self blockLabelOf: aTargetBlock) , ', !llvm.loop !'
+	        , metadataIdOrNil asString.
+	currentBlock addTerminator: line
 ]
 
 { #category : 'calls' }
@@ -101,23 +134,58 @@ LLVMIRBuilder >> call: fnNameOrValue returnType: aReturnType args: argsArray [
 { #category : 'calls' }
 LLVMIRBuilder >> call: fnNameOrValue returnType: aReturnType args: argsArray name: prefixString [
 
-	| calleeStr argStr line reg |
+	| calleeStr |
 	calleeStr := fnNameOrValue isString
-		             ifTrue: [ '@' , fnNameOrValue ]
+		             ifTrue: [ '@' , (LLVMIRPrinter formatIdentifier: fnNameOrValue) ]
 		             ifFalse: [ fnNameOrValue irOperand ].
-	argStr := String streamContents: [ :s |
-		          argsArray withIndexDo: [ :arg :i |
-			          i > 1 ifTrue: [ s nextPutAll: ', ' ].
-			          s nextPutAll: arg typedOperand ] ].
-	aReturnType isVoid ifTrue: [
-		line := 'call void ' , calleeStr , '(' , argStr , ')'.
-		currentBlock addInstruction: line.
-		^ nil ].
-	reg := self newRegisterPrefixed: prefixString type: aReturnType.
-	line := reg irOperand , ' = call ' , aReturnType irString , ' ' , calleeStr
-	        , '(' , argStr , ')'.
-	currentBlock addInstruction: line.
-	^ reg
+	^ self
+		  emitCallTarget: calleeStr
+		  signatureType: nil
+		  returnType: aReturnType
+		  args: argsArray
+		  name: prefixString
+]
+
+{ #category : 'calls' }
+LLVMIRBuilder >> callIndirect: fnPtrValue returnType: aReturnType paramTypes: aParamTypesArray args: argsArray [
+
+	^ self
+		  callIndirect: fnPtrValue
+		  returnType: aReturnType
+		  paramTypes: aParamTypesArray
+		  args: argsArray
+		  name: 'call'
+]
+
+{ #category : 'calls' }
+LLVMIRBuilder >> callIndirect: fnPtrValue returnType: aReturnType paramTypes: aParamTypesArray args: argsArray name: prefixString [
+
+	| fnType |
+	aParamTypesArray size = argsArray size ifFalse: [
+		self error:
+			'callIndirect: paramTypes count (' , aParamTypesArray size asString
+			, ') does not match args count (' , argsArray size asString , ')' ].
+	fnType := LLVMType functionReturning: aReturnType params: aParamTypesArray.
+	^ self
+		  emitCallTarget: fnPtrValue irOperand
+		  signatureType: fnType
+		  returnType: aReturnType
+		  args: argsArray
+		  name: prefixString
+]
+
+{ #category : 'private' }
+LLVMIRBuilder >> callIntrinsic: intrNameString returnType: aReturnType paramTypes: aParamTypesArray args: argsArray name: prefixString [
+
+	self currentModule
+		declareFunction: intrNameString
+		returnType: aReturnType
+		paramTypes: aParamTypesArray.
+	^ self
+		  call: intrNameString
+		  returnType: aReturnType
+		  args: argsArray
+		  name: prefixString
 ]
 
 { #category : 'private' }
@@ -134,9 +202,47 @@ LLVMIRBuilder >> castOp: opString value: aValue to: targetType name: prefixStrin
 { #category : 'terminators' }
 LLVMIRBuilder >> condBr: condValue then: thenBlock else: elseBlock [
 
+	self
+		condBr: condValue
+		then: thenBlock
+		else: elseBlock
+		suffix: ''
+]
+
+{ #category : 'terminators' }
+LLVMIRBuilder >> condBr: condValue then: thenBlock else: elseBlock branchWeights: metadataIdOrNil [
+
+	| suffix |
+	suffix := metadataIdOrNil
+		          ifNil: [ '' ]
+		          ifNotNil: [ :id | ', !prof !' , id asString ].
+	self
+		condBr: condValue
+		then: thenBlock
+		else: elseBlock
+		suffix: suffix
+]
+
+{ #category : 'terminators' }
+LLVMIRBuilder >> condBr: condValue then: thenBlock else: elseBlock loopMetadata: metadataIdOrNil [
+
+	| suffix |
+	suffix := metadataIdOrNil
+		          ifNil: [ '' ]
+		          ifNotNil: [ :id | ', !llvm.loop !' , id asString ].
+	self
+		condBr: condValue
+		then: thenBlock
+		else: elseBlock
+		suffix: suffix
+]
+
+{ #category : 'private' }
+LLVMIRBuilder >> condBr: condValue then: thenBlock else: elseBlock suffix: suffixString [
+
 	currentBlock addTerminator:
 		'br i1 ' , condValue irOperand , ', label ' , (self blockLabelOf: thenBlock)
-		, ', label ' , (self blockLabelOf: elseBlock)
+		, ', label ' , (self blockLabelOf: elseBlock) , suffixString
 ]
 
 { #category : 'accessing' }
@@ -157,6 +263,64 @@ LLVMIRBuilder >> currentModule [
 	^ currentBlock function module
 ]
 
+{ #category : 'private' }
+LLVMIRBuilder >> emitCallTarget: calleeStr signatureType: fnTypeOrNil returnType: aReturnType args: argsArray name: prefixString [
+
+	| argStr typeStr line reg |
+	argStr := String streamContents: [ :s |
+		          argsArray withIndexDo: [ :arg :i |
+			          i > 1 ifTrue: [ s nextPutAll: ', ' ].
+			          s nextPutAll: arg typedOperand ] ].
+	typeStr := fnTypeOrNil
+		           ifNil: [ aReturnType irString ]
+		           ifNotNil: [ fnTypeOrNil irString ].
+	aReturnType isVoid ifTrue: [
+		line := 'call ' , typeStr , ' ' , calleeStr , '(' , argStr , ')'.
+		currentBlock addInstruction: line.
+		^ nil ].
+	reg := self newRegisterPrefixed: prefixString type: aReturnType.
+	line := reg irOperand , ' = call ' , typeStr , ' ' , calleeStr , '('
+	        , argStr , ')'.
+	currentBlock addInstruction: line.
+	^ reg
+]
+
+{ #category : 'intrinsics' }
+LLVMIRBuilder >> expectI1: condValue expected: expectedBoolOrIntOrValue [
+
+	| expectedVal |
+	expectedVal := (expectedBoolOrIntOrValue == true or: [
+		                expectedBoolOrIntOrValue == false or: [
+			                expectedBoolOrIntOrValue isInteger ] ])
+		               ifTrue: [ LLVMValue i1: expectedBoolOrIntOrValue ]
+		               ifFalse: [ expectedBoolOrIntOrValue ].
+	^ self
+		  callIntrinsic: 'llvm.expect.i1'
+		  returnType: LLVMType i1
+		  paramTypes: {
+				  LLVMType i1.
+				  LLVMType i1 }
+		  args: {
+				  condValue.
+				  expectedVal }
+		  name: 'exp'
+]
+
+{ #category : 'vector' }
+LLVMIRBuilder >> extractElement: vecValue index: indexValueOrInteger [
+
+	| idxStr reg |
+	vecValue type isVector ifFalse: [
+		self error: 'extractElement: expects vector operand, got ' , vecValue type irString ].
+	idxStr := indexValueOrInteger isInteger
+		          ifTrue: [ 'i32 ' , indexValueOrInteger asString ]
+		          ifFalse: [ indexValueOrInteger typedOperand ].
+	reg := self newRegisterPrefixed: 'ext' type: vecValue type elementType.
+	currentBlock addInstruction:
+		reg irOperand , ' = extractelement ' , vecValue typedOperand , ', ' , idxStr.
+	^ reg
+]
+
 { #category : 'aggregates' }
 LLVMIRBuilder >> extractValue: aggregateValue index: zeroBasedIndex [
 
@@ -169,18 +333,157 @@ LLVMIRBuilder >> extractValue: aggregateValue index: zeroBasedIndex [
 	^ reg
 ]
 
+{ #category : 'intrinsics' }
+LLVMIRBuilder >> fabsF64: aDoubleValue [
+
+	^ self
+		  callIntrinsic: 'llvm.fabs.f64'
+		  returnType: LLVMType double
+		  paramTypes: { LLVMType double }
+		  args: { aDoubleValue }
+		  name: 'fabs'
+]
+
+{ #category : 'floating-point' }
+LLVMIRBuilder >> fadd: lhsValue and: rhsValue [
+
+	^ self binaryOp: 'fadd' lhs: lhsValue rhs: rhsValue name: 'fadd'
+]
+
+{ #category : 'comparisons' }
+LLVMIRBuilder >> fcmp: predicateSymbol lhs: lhsValue rhs: rhsValue [
+
+	| pred resType reg |
+	pred := predicateSymbol asSymbol.
+	(#( oeq one olt ole ogt oge ord uno ueq une ult ule ugt uge false true ) includes: pred)
+		ifFalse: [ self error: 'Invalid fcmp predicate: ' , predicateSymbol printString ].
+	resType := lhsValue type isVector
+		           ifTrue: [ LLVMType vector: LLVMType i1 length: lhsValue type vectorLength ]
+		           ifFalse: [ LLVMType i1 ].
+	reg := self newRegisterPrefixed: 'fcmp' type: resType.
+	currentBlock addInstruction:
+		reg irOperand , ' = fcmp ' , pred asString , ' ' , lhsValue type irString
+		, ' ' , lhsValue irOperand , ', ' , rhsValue irOperand.
+	^ reg
+]
+
+{ #category : 'floating-point' }
+LLVMIRBuilder >> fdiv: lhsValue and: rhsValue [
+
+	^ self binaryOp: 'fdiv' lhs: lhsValue rhs: rhsValue name: 'fdiv'
+]
+
+{ #category : 'intrinsics' }
+LLVMIRBuilder >> fmaF64: aValue mul: bValue add: cValue [
+
+	^ self
+		  callIntrinsic: 'llvm.fma.f64'
+		  returnType: LLVMType double
+		  paramTypes: {
+				  LLVMType double.
+				  LLVMType double.
+				  LLVMType double }
+		  args: {
+				  aValue.
+				  bValue.
+				  cValue }
+		  name: 'fma'
+]
+
+{ #category : 'floating-point' }
+LLVMIRBuilder >> fmul: lhsValue and: rhsValue [
+
+	^ self binaryOp: 'fmul' lhs: lhsValue rhs: rhsValue name: 'fmul'
+]
+
+{ #category : 'floating-point' }
+LLVMIRBuilder >> fneg: aValue [
+
+	| reg |
+	reg := self newRegisterPrefixed: 'fneg' type: aValue type.
+	currentBlock addInstruction: reg irOperand , ' = fneg ' , aValue typedOperand.
+	^ reg
+]
+
+{ #category : 'casts' }
+LLVMIRBuilder >> fpext: aValue to: targetType [
+
+	^ self castOp: 'fpext' value: aValue to: targetType name: 'fpext'
+]
+
+{ #category : 'casts' }
+LLVMIRBuilder >> fptosi: aValue to: targetType [
+
+	^ self castOp: 'fptosi' value: aValue to: targetType name: 'fptosi'
+]
+
+{ #category : 'casts' }
+LLVMIRBuilder >> fptoui: aValue to: targetType [
+
+	^ self castOp: 'fptoui' value: aValue to: targetType name: 'fptoui'
+]
+
+{ #category : 'casts' }
+LLVMIRBuilder >> fptrunc: aValue to: targetType [
+
+	^ self castOp: 'fptrunc' value: aValue to: targetType name: 'fptrunc'
+]
+
+{ #category : 'private' }
+LLVMIRBuilder >> funnelShift: opName hi: hiValue low: loValue shift: shiftValueOrInt [
+
+	| ty shiftVal |
+	ty := hiValue type.
+	shiftVal := shiftValueOrInt isInteger
+		            ifTrue: [ LLVMValue constantInt: shiftValueOrInt type: ty ]
+		            ifFalse: [ shiftValueOrInt ].
+	^ self
+		  callIntrinsic: 'llvm.' , opName , '.' , ty intrinsicSuffix
+		  returnType: ty
+		  paramTypes: {
+				  ty.
+				  ty.
+				  ty }
+		  args: {
+				  hiValue.
+				  loValue.
+				  shiftVal }
+		  name: opName
+]
+
+{ #category : 'intrinsics' }
+LLVMIRBuilder >> fshl: hiValue low: loValue shift: shiftValue [
+
+	^ self
+		  funnelShift: 'fshl'
+		  hi: hiValue
+		  low: loValue
+		  shift: shiftValue
+]
+
+{ #category : 'intrinsics' }
+LLVMIRBuilder >> fshr: hiValue low: loValue shift: shiftValue [
+
+	^ self
+		  funnelShift: 'fshr'
+		  hi: hiValue
+		  low: loValue
+		  shift: shiftValue
+]
+
+{ #category : 'floating-point' }
+LLVMIRBuilder >> fsub: lhsValue and: rhsValue [
+
+	^ self binaryOp: 'fsub' lhs: lhsValue rhs: rhsValue name: 'fsub'
+]
+
 { #category : 'memory' }
 LLVMIRBuilder >> gepI8: basePtrValue offset: offsetValueOrInteger [
 
-	| offStr reg |
-	offStr := offsetValueOrInteger isInteger
-		          ifTrue: [ 'i64 ' , offsetValueOrInteger asString ]
-		          ifFalse: [ offsetValueOrInteger typedOperand ].
-	reg := self newRegisterPrefixed: 'gep' type: LLVMType ptr.
-	currentBlock addInstruction:
-		reg irOperand , ' = getelementptr inbounds i8, ptr '
-		, basePtrValue irOperand , ', ' , offStr.
-	^ reg
+	^ self
+		  gepTyped: LLVMType i8
+		  ptr: basePtrValue
+		  index: offsetValueOrInteger
 ]
 
 { #category : 'memory' }
@@ -203,11 +506,28 @@ LLVMIRBuilder >> gepStruct: structType ptr: basePtrValue indices: indicesArray [
 	^ reg
 ]
 
+{ #category : 'memory' }
+LLVMIRBuilder >> gepTyped: elementType ptr: basePtrValue index: indexValueOrInteger [
+
+	| idxStr reg |
+	idxStr := indexValueOrInteger isInteger
+		          ifTrue: [ 'i64 ' , indexValueOrInteger asString ]
+		          ifFalse: [ indexValueOrInteger typedOperand ].
+	reg := self newRegisterPrefixed: 'gep' type: LLVMType ptr.
+	currentBlock addInstruction:
+		reg irOperand , ' = getelementptr inbounds ' , elementType irString
+		, ', ptr ' , basePtrValue irOperand , ', ' , idxStr.
+	^ reg
+]
+
 { #category : 'comparisons' }
 LLVMIRBuilder >> icmp: predicateSymbol lhs: lhsValue rhs: rhsValue [
 
-	| reg |
-	reg := self newRegisterPrefixed: 'cmp' type: LLVMType i1.
+	| resType reg |
+	resType := lhsValue type isVector
+		           ifTrue: [ LLVMType vector: LLVMType i1 length: lhsValue type vectorLength ]
+		           ifFalse: [ LLVMType i1 ].
+	reg := self newRegisterPrefixed: 'cmp' type: resType.
 	currentBlock addInstruction:
 		reg irOperand , ' = icmp ' , predicateSymbol asString , ' '
 		, lhsValue type irString , ' ' , lhsValue irOperand , ', '
@@ -215,10 +535,43 @@ LLVMIRBuilder >> icmp: predicateSymbol lhs: lhsValue rhs: rhsValue [
 	^ reg
 ]
 
+{ #category : 'vector' }
+LLVMIRBuilder >> insertElement: vecValue value: scalarValue index: indexValueOrInteger [
+
+	| idxStr reg |
+	vecValue type isVector ifFalse: [
+		self error: 'insertElement: expects vector operand, got ' , vecValue type irString ].
+	idxStr := indexValueOrInteger isInteger
+		          ifTrue: [ 'i32 ' , indexValueOrInteger asString ]
+		          ifFalse: [ indexValueOrInteger typedOperand ].
+	reg := self newRegisterPrefixed: 'ins' type: vecValue type.
+	currentBlock addInstruction:
+		reg irOperand , ' = insertelement ' , vecValue typedOperand , ', '
+		, scalarValue typedOperand , ', ' , idxStr.
+	^ reg
+]
+
 { #category : 'casts' }
 LLVMIRBuilder >> intToPtr: intValue type: ptrType [
 
 	^ self castOp: 'inttoptr' value: intValue to: ptrType name: 'i2p'
+]
+
+{ #category : 'private' }
+LLVMIRBuilder >> intMinMaxIntrinsic: opName lhs: lhsValue rhs: rhsValue [
+
+	| ty |
+	ty := lhsValue type.
+	^ self
+		  callIntrinsic: 'llvm.' , opName , '.' , ty intrinsicSuffix
+		  returnType: ty
+		  paramTypes: {
+				  ty.
+				  ty }
+		  args: {
+				  lhsValue.
+				  rhsValue }
+		  name: opName
 ]
 
 { #category : 'memory' }
@@ -277,10 +630,24 @@ LLVMIRBuilder >> mul: lhsValue and: rhsValue [
 	^ self binaryOp: 'mul' lhs: lhsValue rhs: rhsValue name: 'mul'
 ]
 
+{ #category : 'arithmetic' }
+LLVMIRBuilder >> neg: aValue [
+
+	| zeroVal |
+	zeroVal := aValue type isVector
+		           ifTrue: [ LLVMValue zeroInitializer: aValue type ]
+		           ifFalse: [ LLVMValue constantInt: 0 type: aValue type ].
+	^ self binaryOp: 'sub' lhs: zeroVal rhs: aValue name: 'neg'
+]
+
 { #category : 'private' }
 LLVMIRBuilder >> newRegisterNamed: aNameString type: anLLVMType [
 
-	^ LLVMValue register: aNameString type: anLLVMType
+	| regName |
+	regName := currentBlock
+		           ifNil: [ aNameString ]
+		           ifNotNil: [ currentBlock function context uniqueName: aNameString ].
+	^ LLVMValue register: regName type: anLLVMType
 ]
 
 { #category : 'private' }
@@ -306,15 +673,12 @@ LLVMIRBuilder >> overflowIntrinsic: opName lhs: lhsValue rhs: rhsValue [
 			           intType.
 			           LLVMType i1 }.
 	intrName := 'llvm.' , opName , '.with.overflow.' , intType irString.
-	self currentModule
-		declareFunction: intrName
-		returnType: retType
-		paramTypes: {
-				intType.
-				intType }.
 	^ self
-		  call: intrName
+		  callIntrinsic: intrName
 		  returnType: retType
+		  paramTypes: {
+				  intType.
+				  intType }
 		  args: {
 				  lhsValue.
 				  rhsValue }
@@ -387,7 +751,7 @@ LLVMIRBuilder >> select: condValue then: trueValue else: falseValue [
 	| reg |
 	reg := self newRegisterPrefixed: 'sel' type: trueValue type.
 	currentBlock addInstruction:
-		reg irOperand , ' = select i1 ' , condValue irOperand , ', '
+		reg irOperand , ' = select ' , condValue typedOperand , ', '
 		, trueValue typedOperand , ', ' , falseValue typedOperand.
 	^ reg
 ]
@@ -404,10 +768,84 @@ LLVMIRBuilder >> shl: lhsValue by: rhsValue [
 	^ self binaryOp: 'shl' lhs: lhsValue rhs: rhsValue name: 'shl'
 ]
 
+{ #category : 'vector' }
+LLVMIRBuilder >> shuffleVector: vec1Value with: vec2Value mask: maskArrayOrValue [
+
+	| v2 elemTy maskTypedStr outLen outType reg |
+	vec1Value type isVector ifFalse: [
+		self error: 'shuffleVector: expects vector operand, got ' , vec1Value type irString ].
+	elemTy := vec1Value type elementType.
+	v2 := vec2Value ifNil: [ LLVMValue poison: vec1Value type ].
+	maskArrayOrValue isCollection
+		ifTrue: [
+			outLen := maskArrayOrValue size.
+			maskTypedStr := String streamContents: [ :s |
+				                s
+					                nextPut: $<;
+					                print: outLen;
+					                nextPutAll: ' x i32> <'.
+				                maskArrayOrValue withIndexDo: [ :m :i |
+					                i > 1 ifTrue: [ s nextPutAll: ', ' ].
+					                s nextPutAll: 'i32 '.
+					                (m isNil or: [ m == #poison ])
+						                ifTrue: [ s nextPutAll: 'poison' ]
+						                ifFalse: [
+							                m == #undef
+								                ifTrue: [ s nextPutAll: 'undef' ]
+								                ifFalse: [ s print: m ] ] ].
+				                s nextPut: $> ] ]
+		ifFalse: [
+			maskArrayOrValue type isVector ifFalse: [
+				self error: 'shuffleVector: mask LLVMValue must be an integer vector' ].
+			outLen := maskArrayOrValue type vectorLength.
+			maskTypedStr := maskArrayOrValue typedOperand ].
+	outType := LLVMType vector: elemTy length: outLen.
+	reg := self newRegisterPrefixed: 'shuf' type: outType.
+	currentBlock addInstruction:
+		reg irOperand , ' = shufflevector ' , vec1Value typedOperand , ', '
+		, v2 typedOperand , ', ' , maskTypedStr.
+	^ reg
+]
+
+{ #category : 'casts' }
+LLVMIRBuilder >> sitofp: aValue to: targetType [
+
+	^ self castOp: 'sitofp' value: aValue to: targetType name: 'sitofp'
+]
+
+{ #category : 'intrinsics' }
+LLVMIRBuilder >> smax: lhsValue and: rhsValue [
+
+	^ self intMinMaxIntrinsic: 'smax' lhs: lhsValue rhs: rhsValue
+]
+
+{ #category : 'intrinsics' }
+LLVMIRBuilder >> smin: lhsValue and: rhsValue [
+
+	^ self intMinMaxIntrinsic: 'smin' lhs: lhsValue rhs: rhsValue
+]
+
 { #category : 'arithmetic' }
 LLVMIRBuilder >> smulWithOverflow: lhsValue and: rhsValue [
 
 	^ self overflowIntrinsic: 'smul' lhs: lhsValue rhs: rhsValue
+]
+
+{ #category : 'intrinsics' }
+LLVMIRBuilder >> sqrtF64: aDoubleValue [
+
+	^ self
+		  callIntrinsic: 'llvm.sqrt.f64'
+		  returnType: LLVMType double
+		  paramTypes: { LLVMType double }
+		  args: { aDoubleValue }
+		  name: 'sqrt'
+]
+
+{ #category : 'arithmetic' }
+LLVMIRBuilder >> srem: lhsValue and: rhsValue [
+
+	^ self binaryOp: 'srem' lhs: lhsValue rhs: rhsValue name: 'srem'
 ]
 
 { #category : 'arithmetic' }
@@ -437,6 +875,12 @@ LLVMIRBuilder >> store: aValue to: ptrValue align: alignInteger [
 LLVMIRBuilder >> sub: lhsValue and: rhsValue [
 
 	^ self binaryOp: 'sub' lhs: lhsValue rhs: rhsValue name: 'sub'
+]
+
+{ #category : 'arithmetic' }
+LLVMIRBuilder >> subNsw: lhsValue and: rhsValue [
+
+	^ self binaryOp: 'sub nsw' lhs: lhsValue rhs: rhsValue name: 'sub'
 ]
 
 { #category : 'terminators' }
@@ -473,6 +917,88 @@ LLVMIRBuilder >> trunc: aValue to: targetType [
 	^ self castOp: 'trunc' value: aValue to: targetType name: 'trunc'
 ]
 
+{ #category : 'arithmetic' }
+LLVMIRBuilder >> uaddWithOverflow: lhsValue and: rhsValue [
+
+	^ self overflowIntrinsic: 'uadd' lhs: lhsValue rhs: rhsValue
+]
+
+{ #category : 'arithmetic' }
+LLVMIRBuilder >> udiv: lhsValue and: rhsValue [
+
+	^ self binaryOp: 'udiv' lhs: lhsValue rhs: rhsValue name: 'udiv'
+]
+
+{ #category : 'casts' }
+LLVMIRBuilder >> uitofp: aValue to: targetType [
+
+	^ self castOp: 'uitofp' value: aValue to: targetType name: 'uitofp'
+]
+
+{ #category : 'intrinsics' }
+LLVMIRBuilder >> umax: lhsValue and: rhsValue [
+
+	^ self intMinMaxIntrinsic: 'umax' lhs: lhsValue rhs: rhsValue
+]
+
+{ #category : 'intrinsics' }
+LLVMIRBuilder >> umin: lhsValue and: rhsValue [
+
+	^ self intMinMaxIntrinsic: 'umin' lhs: lhsValue rhs: rhsValue
+]
+
+{ #category : 'arithmetic' }
+LLVMIRBuilder >> urem: lhsValue and: rhsValue [
+
+	^ self binaryOp: 'urem' lhs: lhsValue rhs: rhsValue name: 'urem'
+]
+
+{ #category : 'arithmetic' }
+LLVMIRBuilder >> usubWithOverflow: lhsValue and: rhsValue [
+
+	^ self overflowIntrinsic: 'usub' lhs: lhsValue rhs: rhsValue
+]
+
+{ #category : 'vector' }
+LLVMIRBuilder >> vectorReduceAdd: vecValue [
+
+	| elemType intrName |
+	vecValue type isVector ifFalse: [
+		self error: 'vectorReduceAdd: expects vector operand, got ' , vecValue type irString ].
+	elemType := vecValue type elementType.
+	intrName := 'llvm.vector.reduce.add.' , vecValue type intrinsicSuffix.
+	^ self
+		  callIntrinsic: intrName
+		  returnType: elemType
+		  paramTypes: { vecValue type }
+		  args: { vecValue }
+		  name: 'vradd'
+]
+
+{ #category : 'vector' }
+LLVMIRBuilder >> vectorReduceFAdd: vecValue start: startScalarValue [
+
+	| elemType startVal intrName |
+	vecValue type isVector ifFalse: [
+		self error: 'vectorReduceFAdd: expects vector operand, got ' , vecValue type irString ].
+	elemType := vecValue type elementType.
+	startVal := startScalarValue ifNil: [
+		            elemType isFloat
+			            ifTrue: [ LLVMValue f32: -0.0 ]
+			            ifFalse: [ LLVMValue f64Bits: 16r8000000000000000 ] ].
+	intrName := 'llvm.vector.reduce.fadd.' , vecValue type intrinsicSuffix.
+	^ self
+		  callIntrinsic: intrName
+		  returnType: elemType
+		  paramTypes: {
+				  elemType.
+				  vecValue type }
+		  args: {
+				  startVal.
+				  vecValue }
+		  name: 'vrfadd'
+]
+
 { #category : 'bitwise' }
 LLVMIRBuilder >> xor: lhsValue and: rhsValue [
 
@@ -483,15 +1009,4 @@ LLVMIRBuilder >> xor: lhsValue and: rhsValue [
 LLVMIRBuilder >> zext: aValue to: targetType [
 
 	^ self castOp: 'zext' value: aValue to: targetType name: 'zext'
-]
-
-{ #category : 'private' }
-LLVMIRBuilder >> blockLabelOf: aBlockOrLabelString [
-
-	^ aBlockOrLabelString isString
-		  ifTrue: [
-			  (aBlockOrLabelString beginsWith: '%')
-				  ifTrue: [ aBlockOrLabelString ]
-				  ifFalse: [ '%' , aBlockOrLabelString ] ]
-		  ifFalse: [ aBlockOrLabelString labelOperand ]
 ]

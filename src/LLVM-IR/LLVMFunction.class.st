@@ -97,8 +97,10 @@ LLVMFunction >> initializeNamed: aName returnType: aRetType paramTypes: aParamTy
 	attributes := 'nounwind'.
 	blocks := OrderedCollection new.
 	arguments := (1 to: paramTypes size) collect: [ :i |
+		             | uniqueParamName |
+		             uniqueParamName := context uniqueName: (paramNames at: i).
 		             LLVMValue
-			             argument: (paramNames at: i)
+			             argument: uniqueParamName
 			             type: (paramTypes at: i) ]
 ]
 

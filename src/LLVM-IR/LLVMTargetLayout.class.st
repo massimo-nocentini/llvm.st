@@ -54,7 +54,7 @@ LLVMTargetLayout class >> defaultNativeX86_64NoJIT [
 	"Exact Spur64 LLVMIRHotState offsets matching pharo-vm/src/llvmir/src/runtime_bridge.inc without LLVM_IR_JIT."
 
 	^ self fromPrimitiveResult: {
-			  #( 1 8 0 1 0 392 48 64
+			  #( 1 8 0 1 0 400 48 64
 			     40 0 16 8 24 48
 			     192 200 208 216 224
 			     296 304 312
@@ -70,7 +70,7 @@ LLVMTargetLayout class >> defaultNativeX86_64WithJIT [
 	"Exact Spur64 LLVMIRHotState offsets matching pharo-vm/src/llvmir/src/runtime_bridge.inc with LLVM_IR_JIT + LLVM_IR_AOT."
 
 	^ self fromPrimitiveResult: {
-			  #( 1 8 1 1 0 512 48 64
+			  #( 1 8 1 1 0 520 48 64
 			     40 0 16 8 24 48
 			     192 200 208 216 224
 			     416 424 432
@@ -147,10 +147,69 @@ LLVMTargetLayout >> aotSlotSize [
 	^ aotSlotSize
 ]
 
+{ #category : 'validation' }
+LLVMTargetLayout >> computedLayoutHash [
+	"Recompute the exact 64-bit FNV-1a hash of the 136-byte little-endian LLVMIRVMLayoutInfo struct (llvmir_orc_abi.h) with layout_hash = 0."
+
+	| fields h prime mask |
+	fields := {
+		          abiVersion.
+		          ptrSize.
+		          (hasJit ifTrue: [ 1 ] ifFalse: [ 0 ]).
+		          (hasAot ifTrue: [ 1 ] ifFalse: [ 0 ]).
+		          0.
+		          0.
+		          hotStateSize.
+		          aotEntrySize.
+		          aotSlotSize.
+		          offStackLimitPtr.
+		          offNilObj.
+		          offFalseObj.
+		          offTrueObj.
+		          offMethodCache.
+		          offClassTableFirstPage.
+		          offOutIp.
+		          offOutSp.
+		          offOutFp.
+		          offOutMethod.
+		          offOutTos.
+		          offAotOutEntry.
+		          offAotEpochPtr.
+		          offAotOutPc.
+		          offAotArrayClassIdx.
+		          offAotByteArrayClassIdx.
+		          offAotByteStringClassIdx.
+		          offAotFloat32ArrayClassIdx.
+		          offAotFloat64ArrayClassIdx.
+		          offAotWordArrayClassIdx.
+		          offAotFastFlagsPtr.
+		          offAotSelFlagsPtr.
+		          offAotInt32ArrayClassIdx.
+		          aotBailoutSentinel.
+		          aotMaxDepth }.
+	h := 16rCBF29CE484222325.
+	prime := 16r100000001B3.
+	mask := 16rFFFFFFFFFFFFFFFF.
+	fields do: [ :word32 |
+		| u32 |
+		u32 := word32 bitAnd: 16rFFFFFFFF.
+		0 to: 3 do: [ :byteIdx |
+			| b |
+			b := (u32 bitShift: byteIdx * -8) bitAnd: 16rFF.
+			h := ((h bitXor: b) * prime) bitAnd: mask ] ].
+	^ h
+]
+
 { #category : 'accessing' }
 LLVMTargetLayout >> hasAot [
 
 	^ hasAot
+]
+
+{ #category : 'validation' }
+LLVMTargetLayout >> hasExactLayoutHash [
+
+	^ layoutHash = self computedLayoutHash
 ]
 
 { #category : 'accessing' }
@@ -289,10 +348,28 @@ LLVMTargetLayout >> offAotWordArrayClassIdx [
 	^ offAotWordArrayClassIdx
 ]
 
+{ #category : 'accessing - hotstate' }
+LLVMTargetLayout >> offArgumentCountPtr [
+
+	^ 80
+]
+
+{ #category : 'accessing - hotstate' }
+LLVMTargetLayout >> offAssocClassIdx [
+
+	^ 284
+]
+
 { #category : 'accessing' }
 LLVMTargetLayout >> offClassTableFirstPage [
 
 	^ offClassTableFirstPage
+]
+
+{ #category : 'accessing - hotstate' }
+LLVMTargetLayout >> offCleanClosureClassIdx [
+
+	^ 288
 ]
 
 { #category : 'accessing' }
@@ -301,16 +378,40 @@ LLVMTargetLayout >> offFalseObj [
 	^ offFalseObj
 ]
 
+{ #category : 'accessing - hotstate' }
+LLVMTargetLayout >> offFreeStartPtr [
+
+	^ 64
+]
+
 { #category : 'accessing' }
 LLVMTargetLayout >> offMethodCache [
 
 	^ offMethodCache
 ]
 
+{ #category : 'accessing - hotstate' }
+LLVMTargetLayout >> offNewSpaceMask [
+
+	^ 104
+]
+
+{ #category : 'accessing - hotstate' }
+LLVMTargetLayout >> offNewSpaceStart [
+
+	^ 112
+]
+
 { #category : 'accessing' }
 LLVMTargetLayout >> offNilObj [
 
 	^ offNilObj
+]
+
+{ #category : 'accessing - hotstate' }
+LLVMTargetLayout >> offOldSpaceMask [
+
+	^ 96
 ]
 
 { #category : 'accessing' }
@@ -341,6 +442,144 @@ LLVMTargetLayout >> offOutSp [
 LLVMTargetLayout >> offOutTos [
 
 	^ offOutTos
+]
+
+{ #category : 'accessing - hotstate' }
+LLVMTargetLayout >> offPermSpaceStart [
+
+	^ 120
+]
+
+{ #category : 'accessing - hotstate' }
+LLVMTargetLayout >> offPointHeader [
+
+	^ 232
+]
+
+{ #category : 'accessing - hotstate' }
+LLVMTargetLayout >> offPrimAsFloat [
+
+	^ offAotSelFlagsPtr + 12
+]
+
+{ #category : 'accessing - hotstate' }
+LLVMTargetLayout >> offPrimAt [
+
+	^ 160
+]
+
+{ #category : 'accessing - hotstate' }
+LLVMTargetLayout >> offPrimAtPut [
+
+	^ 176
+]
+
+{ #category : 'accessing - hotstate' }
+LLVMTargetLayout >> offPrimBitXor [
+
+	^ offAotSelFlagsPtr + 4
+]
+
+{ #category : 'accessing - hotstate' }
+LLVMTargetLayout >> offPrimClass [
+
+	^ 136
+]
+
+{ #category : 'accessing - hotstate' }
+LLVMTargetLayout >> offPrimFullClosureValue [
+
+	^ 128
+]
+
+{ #category : 'accessing - hotstate' }
+LLVMTargetLayout >> offPrimFullClosureValueNoCS [
+
+	^ 272
+]
+
+{ #category : 'accessing - hotstate' }
+LLVMTargetLayout >> offPrimIdHash [
+
+	^ 264
+]
+
+{ #category : 'accessing - hotstate' }
+LLVMTargetLayout >> offPrimIdentical [
+
+	^ 144
+]
+
+{ #category : 'accessing - hotstate' }
+LLVMTargetLayout >> offPrimIntegerAt [
+
+	^ offAotSelFlagsPtr + 28
+]
+
+{ #category : 'accessing - hotstate' }
+LLVMTargetLayout >> offPrimIntegerAtPut [
+
+	^ offAotSelFlagsPtr + 36
+]
+
+{ #category : 'accessing - hotstate' }
+LLVMTargetLayout >> offPrimMakePoint [
+
+	^ 240
+]
+
+{ #category : 'accessing - hotstate' }
+LLVMTargetLayout >> offPrimNew [
+
+	^ 152
+]
+
+{ #category : 'accessing - hotstate' }
+LLVMTargetLayout >> offPrimNewWithArg [
+
+	^ 256
+]
+
+{ #category : 'accessing - hotstate' }
+LLVMTargetLayout >> offPrimSize [
+
+	^ 248
+]
+
+{ #category : 'accessing - hotstate' }
+LLVMTargetLayout >> offPrimSmallFloatSqrt [
+
+	^ offAotSelFlagsPtr + 20
+]
+
+{ #category : 'accessing - hotstate' }
+LLVMTargetLayout >> offPrimStringAt [
+
+	^ 168
+]
+
+{ #category : 'accessing - hotstate' }
+LLVMTargetLayout >> offPrimStringAtPut [
+
+	^ 184
+]
+
+{ #category : 'accessing - hotstate' }
+LLVMTargetLayout >> offScavengeThreshPtr [
+
+	^ 72
+]
+
+{ #category : 'accessing - hotstate' }
+LLVMTargetLayout >> offSpaceMaskToUse [
+
+	^ 88
+]
+
+{ #category : 'accessing - hotstate' }
+LLVMTargetLayout >> offSpecialSelectorsOop [
+
+	^ 56
 ]
 
 { #category : 'accessing' }
@@ -428,10 +667,35 @@ LLVMTargetLayout >> validateAbiVersion [
 LLVMTargetLayout >> validateLiveLayout [
 
 	self validateAbiVersion.
+	ptrSize = 8 ifFalse: [
+		LLVMOrcError
+			signalPrimitive: 'primitiveVMLayout'
+			errorCode: nil
+			pluginMessage: 'Unsupported VM pointer size: expected 8 (Spur64), got ' , ptrSize printString ].
+	hasAot == true ifFalse: [
+		LLVMOrcError
+			signalPrimitive: 'primitiveVMLayout'
+			errorCode: nil
+			pluginMessage: 'VM does not have Pass 3 AOT enabled (hasAot = false)' ].
 	(layoutHash isInteger and: [ layoutHash ~= 0 ]) ifFalse: [
 		LLVMOrcError
 			signalPrimitive: 'primitiveVMLayout'
 			errorCode: nil
 			pluginMessage: 'Invalid VM layout hash (expected non-zero layoutHash)' ].
+	^ self
+]
+
+{ #category : 'validation' }
+LLVMTargetLayout >> validateStrictLiveLayout [
+
+	self validateLiveLayout.
+	self hasExactLayoutHash ifFalse: [
+		LLVMOrcError
+			signalPrimitive: 'primitiveVMLayout'
+			errorCode: nil
+			pluginMessage:
+				'VM layout FNV-1a hash mismatch: expected '
+				, (self computedLayoutHash printStringBase: 16) , ', got '
+				, (layoutHash printStringBase: 16) ].
 	^ self
 ]

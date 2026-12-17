@@ -1,15 +1,13 @@
 "
-I lower a pure-Smalltalk SistaV1 `CompiledMethod` within the Milestone M9a vertical slice into a standalone textual LLVM IR `LLVMModule` (`LLVMAOTCompiledArtifact`) matching `pharo-vm`'s exact Pass 3 AOT / `LLVMOrcPlugin` runtime ABI.
+I lower a pure-Smalltalk SistaV1 `CompiledMethod` within the M9b.1 Pass 3 AOT parity slice into a standalone textual LLVM IR `LLVMModule` (`LLVMAOTCompiledArtifact`) matching `pharo-vm`'s exact Pass 3 AOT / `LLVMOrcPlugin` runtime ABI.
 
-Supported M9a vertical slice:
-- Pushes: ivars (`0..15`, `226`), literal vars (`16..31`, `227`), literal constants (`32..63`, `228`), temps (`64..75`, `229`), receiver (`76`), `true` (`77`), `false` (`78`), `nil` (`79`), `0` (`80`), `1` (`81`), `dup` (`83`), SmallInt (`232` + `extB`), Character (`233` + `extA`);
-- Store/pop: pop-store temp (`208..215`, `242`), store temp (`245`), pop (`216`), `extNop` (`95`);
-- Special sends: SmallInteger `+ - < > <= >= = ~= *` (`96..104`) with overflow/non-Smi clean bailout, `bitAnd:` (`110`), `bitOr:` (`111`), `==` (`118`), `class` (`119`), `~~` (`120`);
-- General literal sends (`128..175`, `234`) via `llvmir_rt_aot_send_miss` safepoint callout with full spill, epoch/fp-guarded stay, and GC-safe reload;
-- Jumps: short & extended (`176..199`, `237..239`) with back-edge `stackLimitPtr` volatile poll + `llvmir_rt_aot_events` safepoint & OSR entry switch;
-- Returns (`88..92`) with married-frame (`*(i8*)(fp - 22) != 0`) and base-frame (`*(ptr*)fp == null`) guard calling `llvmir_rt_return`;
-- Optional `forceBailSupport: true` (`@llvmir_aot_force_bail` check at every PC) and `forceBailAtPC: aPc` for per-PC differential testing;
-- Clean `LLVMOrcUnsupportedMethod` rejection for primitives, closures/blocks, `thisContext`, non-local returns, and unsupported opcodes.
+I coordinate four modular emitters:
+- `LLVMAOTArithmeticAndSendEmitter`: SmallInteger/SmallFloat64/mixed arithmetic, exact `/`/`\\`/`//`/`bitShift:`, `==`/`~~`, `methodCache` probe + `@llvmir_rt_aot_send_miss` literal sends, and super sends (`235`);
+- `LLVMAOTKnownSendEmitter`: M7 Layer B whitelisted known-selector fast paths (`0..10`);
+- `LLVMAOTCollectionAndClosureEmitter`: collection/Point fast paths (`@`, `at:`, `at:put:`, `size`, `x`, `y`), literal variables, context-guarded ivar stores, `thisContext` (`82`), `pushNewArray` (`231`), `pushFullClosure` (`249`), and remote temps (`251..253`);
+- `LLVMAOTSpecializationAndVectorPass`: M4 `<llvmAotUnroll: N>`, M4 `<llvmAotType:as:>` entry/OSR/post-safepoint specialization chains, and M5 `<llvmAotVectorize>` strip-mined auto-vectorization (`VEC_CHUNK_SIZE = 256`).
+
+Unsupported opcodes (`93`, `94`, `241`, `244`, etc.), primitives, standalone `CompiledBlock`s, and methods > 1024 bytes signal `LLVMOrcUnsupportedMethod`.
 "
 Class {
 	#name : 'LLVMAOTSliceLowering',
@@ -20,6 +18,10 @@ Class {
 		'forceBailSupport',
 		'forceBailAtPC',
 		'functionNameOverride',
+		'specializationsOverride',
+		'unrollOverride',
+		'vectorizeOverride',
+		'knownSendMapOverride',
 		'decoder',
 		'headerOop',
 		'headerOopHex',
@@ -49,7 +51,11 @@ Class {
 		'stackSlots',
 		'pcEntryBlocks',
 		'bailBlocksByPc',
-		'forceBailGlobal'
+		'forceBailGlobal',
+		'arithmeticEmitter',
+		'knownSendEmitter',
+		'collectionEmitter',
+		'specializationPass'
 	],
 	#category : 'LLVM-AOT',
 	#package : 'LLVM-AOT'
@@ -72,13 +78,13 @@ LLVMAOTSliceLowering class >> lowerMethod: aCompiledMethod layout: aTargetLayout
 { #category : 'constants' }
 LLVMAOTSliceLowering class >> supportedExtAOpcodes [
 
-	^ #( 226 227 228 233 234 )
+	^ #( 226 227 228 233 234 235 240 243 249 )
 ]
 
 { #category : 'constants' }
 LLVMAOTSliceLowering class >> supportedExtBOpcodes [
 
-	^ #( 232 234 237 238 239 )
+	^ #( 232 234 235 237 238 239 )
 ]
 
 { #category : 'constants' }
@@ -86,19 +92,18 @@ LLVMAOTSliceLowering class >> supportedSliceOpcodes [
 
 	| set |
 	set := Set new.
-	0 to: 81 do: [ :op | set add: op ].
-	set add: 83.
+	0 to: 83 do: [ :op | set add: op ].
 	88 to: 92 do: [ :op | set add: op ].
-	set add: 95.
-	96 to: 104 do: [ :op | set add: op ].
-	#( 110 111 118 119 120 ) do: [ :op | set add: op ].
-	128 to: 199 do: [ :op | set add: op ].
-	208 to: 216 do: [ :op | set add: op ].
-	#( 226 227 228 229 232 233 234 237 238 239 242 245 ) do: [ :op | set add: op ].
+	95 to: 216 do: [ :op | set add: op ].
+	226 to: 229 do: [ :op | set add: op ].
+	231 to: 235 do: [ :op | set add: op ].
+	237 to: 240 do: [ :op | set add: op ].
+	#( 242 243 245 249 ) do: [ :op | set add: op ].
+	251 to: 253 do: [ :op | set add: op ].
 	^ set
 ]
 
-{ #category : 'private' }
+{ #category : 'accessing - state' }
 LLVMAOTSliceLowering >> bailBlockForPc: curPc depth: curDepth [
 
 	^ bailBlocksByPc at: curPc ifAbsentPut: [
@@ -123,24 +128,269 @@ LLVMAOTSliceLowering >> bailBlockForPc: curPc depth: curDepth [
 		  bailBlock ]
 ]
 
-{ #category : 'private' }
-LLVMAOTSliceLowering >> computeEntryFlags [
-	"Bit 0 = has OSR targets, Bit 1 = has loop/back-edge, Bit 2 = eligible root for 1st-call interception."
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> bcStart [
 
-	| flags |
-	flags := 4.
-	decoder osrPCs isNotEmpty ifTrue: [ flags := flags bitOr: 1 ].
-	decoder hasBackwardJump ifTrue: [ flags := flags bitOr: 2 ].
-	^ flags
+	^ bcStart
 ]
 
-{ #category : 'private' }
-LLVMAOTSliceLowering >> emitBackEdgeTo: targetPc depth: curDepth [
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> builder [
+
+	^ builder
+]
+
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> decoder [
+
+	^ decoder
+]
+
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> depthVal [
+
+	^ depthVal
+]
+
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> fpArg [
+
+	^ fpArg
+]
+
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> function [
+
+	^ function
+]
+
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> genericPcEntryBlocks [
+
+	^ specializationPass genericPcEntryBlocks
+]
+
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> method [
+
+	^ method
+]
+
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> methodArg [
+
+	^ methodArg
+]
+
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> methodSlot [
+
+	^ methodSlot
+]
+
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> module [
+
+	^ module
+]
+
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> numArgs [
+
+	^ numArgs
+]
+
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> numTemps [
+
+	^ numTemps
+]
+
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> pcEntryBlocks [
+
+	^ pcEntryBlocks
+]
+
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> rcvrSlot [
+
+	^ rcvrSlot
+]
+
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> spArg [
+
+	^ spArg
+]
+
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> spBasePtr [
+
+	^ spBasePtr
+]
+
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> stackSlots [
+
+	^ stackSlots
+]
+
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> tempSlots [
+
+	^ tempSlots
+]
+
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> vmArg [
+
+	^ vmArg
+]
+
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> vmFalse [
+
+	^ vmFalse
+]
+
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> vmLimPtr [
+
+	^ vmLimPtr
+]
+
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> vmNil [
+
+	^ vmNil
+]
+
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> vmTrue [
+
+	^ vmTrue
+]
+
+{ #category : 'accessing - options' }
+LLVMAOTSliceLowering >> forceBailAtPC [
+
+	^ forceBailAtPC
+]
+
+{ #category : 'accessing - options' }
+LLVMAOTSliceLowering >> forceBailAtPC: anIntegerOrNil [
+
+	forceBailAtPC := anIntegerOrNil
+]
+
+{ #category : 'accessing - options' }
+LLVMAOTSliceLowering >> forceBailSupport [
+
+	^ forceBailSupport
+]
+
+{ #category : 'accessing - options' }
+LLVMAOTSliceLowering >> forceBailSupport: aBoolean [
+
+	forceBailSupport := aBoolean
+]
+
+{ #category : 'accessing - options' }
+LLVMAOTSliceLowering >> functionNameOverride [
+
+	^ functionNameOverride
+]
+
+{ #category : 'accessing - options' }
+LLVMAOTSliceLowering >> functionNameOverride: aStringOrNil [
+
+	functionNameOverride := aStringOrNil
+]
+
+{ #category : 'accessing - options' }
+LLVMAOTSliceLowering >> knownSendMapOverride [
+
+	^ knownSendMapOverride
+]
+
+{ #category : 'accessing - options' }
+LLVMAOTSliceLowering >> knownSendMapOverride: aDictionaryOrNil [
+
+	knownSendMapOverride := aDictionaryOrNil
+]
+
+{ #category : 'accessing - options' }
+LLVMAOTSliceLowering >> specializationsOverride [
+
+	^ specializationsOverride
+]
+
+{ #category : 'accessing - options' }
+LLVMAOTSliceLowering >> specializationsOverride: anArrayOrNil [
+
+	specializationsOverride := anArrayOrNil
+]
+
+{ #category : 'accessing - options' }
+LLVMAOTSliceLowering >> targetLayout [
+
+	^ targetLayout
+]
+
+{ #category : 'accessing - options' }
+LLVMAOTSliceLowering >> targetLayout: anLLVMTargetLayout [
+
+	targetLayout := anLLVMTargetLayout
+]
+
+{ #category : 'accessing - options' }
+LLVMAOTSliceLowering >> unrollOverride [
+
+	^ unrollOverride
+]
+
+{ #category : 'accessing - options' }
+LLVMAOTSliceLowering >> unrollOverride: anIntegerOrNil [
+
+	unrollOverride := anIntegerOrNil
+]
+
+{ #category : 'accessing - options' }
+LLVMAOTSliceLowering >> vectorizeOverride [
+
+	^ vectorizeOverride
+]
+
+{ #category : 'accessing - options' }
+LLVMAOTSliceLowering >> vectorizeOverride: aBooleanOrNil [
+
+	vectorizeOverride := aBooleanOrNil
+]
+
+{ #category : 'initialization' }
+LLVMAOTSliceLowering >> initialize [
+
+	super initialize.
+	targetLayout := LLVMTargetLayout defaultOffline.
+	forceBailSupport := false.
+	forceBailAtPC := nil.
+	specializationsOverride := nil.
+	unrollOverride := nil.
+	vectorizeOverride := nil.
+	knownSendMapOverride := nil
+]
+
+{ #category : 'helpers - emitters' }
+LLVMAOTSliceLowering >> backEdgeTo: targetPc depth: curDepth skipLoopMeta: skipMetaBoolean [
 	"Emit volatile stackLimitPtr check and llvmir_rt_aot_events safepoint on a backward branch."
 
-	| targetBlock spCur lim ovf evBlock stayBlock bailRetBlock evSp curMethod methodPtr evIp evRc evOk |
+	| loopMetaId targetBlock spCur lim ovf evBlock stayBlock bailRetBlock evSp curMethod methodPtr evIp evRc evOk |
 	LLVMAOTRuntimeABI declareAotEventsOn: module.
-	targetBlock := pcEntryBlocks at: targetPc.
+	loopMetaId := skipMetaBoolean
+		              ifTrue: [ nil ]
+		              ifFalse: [ specializationPass loopMetadataForHeaderPc: targetPc ].
+	targetBlock := specializationPass scalarLoopTargetBlockForPc: targetPc.
 	spCur := curDepth = 0
 		         ifTrue: [ spBasePtr ]
 		         ifFalse: [
@@ -152,19 +402,15 @@ LLVMAOTSliceLowering >> emitBackEdgeTo: targetPc depth: curDepth [
 	evBlock := function appendBlock: 'ev_chk'.
 	stayBlock := function appendBlock: 'ev_stay'.
 	bailRetBlock := function appendBlock: 'ev_bail'.
-	builder condBr: ovf then: evBlock else: targetBlock.
+	builder
+		condBr: ovf
+		then: evBlock
+		else: targetBlock
+		loopMetadata: loopMetaId.
 
 	builder positionAtEnd: evBlock.
-	LLVMAOTRuntimeABI
-		emitSpillTempsOn: builder
-		fp: fpArg
-		tempSlots: tempSlots
-		numArgs: numArgs.
-	evSp := LLVMAOTRuntimeABI
-		        emitSpillStackOn: builder
-		        spBase: spBasePtr
-		        stackSlots: stackSlots
-		        depth: curDepth.
+	self emitSpillTemps.
+	evSp := self emitSpillStackDepth: curDepth.
 	curMethod := builder load: LLVMType i64 from: methodSlot align: 8.
 	methodPtr := builder intToPtr: curMethod type: LLVMType ptr.
 	evIp := builder gepI8: methodPtr offset: bcStart + targetPc.
@@ -183,6 +429,26 @@ LLVMAOTSliceLowering >> emitBackEdgeTo: targetPc depth: curDepth [
 	builder condBr: evOk then: stayBlock else: bailRetBlock.
 
 	builder positionAtEnd: stayBlock.
+	self emitReloadDepth: curDepth.
+	specializationPass
+		emitAfterReloadJumpTo: targetPc
+		depth: curDepth
+		loopMetadata: loopMetaId
+		preferScalarHeader: true.
+
+	builder positionAtEnd: bailRetBlock.
+	builder ret: (LLVMValue i64: targetLayout aotBailoutSentinel)
+]
+
+{ #category : 'helpers - emitters' }
+LLVMAOTSliceLowering >> emitBackEdgeTo: targetPc depth: curDepth [
+
+	^ self backEdgeTo: targetPc depth: curDepth skipLoopMeta: false
+]
+
+{ #category : 'helpers - emitters' }
+LLVMAOTSliceLowering >> emitReloadDepth: reloadDepth [
+
 	LLVMAOTRuntimeABI
 		emitReloadOn: builder
 		fp: fpArg
@@ -192,26 +458,73 @@ LLVMAOTSliceLowering >> emitBackEdgeTo: targetPc depth: curDepth [
 		tempSlots: tempSlots
 		stackSlots: stackSlots
 		numArgs: numArgs
-		stackDepth: curDepth.
-	builder br: targetBlock.
+		stackDepth: reloadDepth
+]
 
-	builder positionAtEnd: bailRetBlock.
-	builder ret: (LLVMValue i64: targetLayout aotBailoutSentinel)
+{ #category : 'helpers - emitters' }
+LLVMAOTSliceLowering >> emitSpillStackDepth: curDepth [
+
+	^ LLVMAOTRuntimeABI
+		  emitSpillStackOn: builder
+		  spBase: spBasePtr
+		  stackSlots: stackSlots
+		  depth: curDepth
+]
+
+{ #category : 'helpers - emitters' }
+LLVMAOTSliceLowering >> emitSpillTemps [
+
+	LLVMAOTRuntimeABI
+		emitSpillTempsOn: builder
+		fp: fpArg
+		tempSlots: tempSlots
+		numArgs: numArgs
+]
+
+{ #category : 'private' }
+LLVMAOTSliceLowering >> computeEntryFlags [
+	"Entry flag word for runtime_bridge.inc:
+	 - Bit 0 (1): method has OSR entry targets;
+	 - Bit 1 (2): method has a backward loop or M4/M5 hints (intentional ORC extension over static-AOT python so loop kernels retain ORC slots under LLVMIR_AOT_PIN=m6);
+	 - Bit 2 (4): root eligible for 1st-call Pass 1 interception and -4 hysteresis (intentional for dynamic ORC so individual installed helpers engage on call 1);
+	 - Bit 3 (8): selective Hybrid pin=auto policy matching M8 lower_pass3_aot.py."
+
+	| flags |
+	flags := 4.
+	decoder osrPCs isNotEmpty ifTrue: [ flags := flags bitOr: 1 ].
+	(decoder hasBackwardJump or: [ specializationPass hasM4bHints ]) ifTrue: [
+		flags := flags bitOr: 2 ].
+	(specializationPass shouldPinInHybridAutoWithBytecodeSize: bytecodes size) ifTrue: [
+		flags := flags bitOr: 8 ].
+	^ flags
 ]
 
 { #category : 'private' }
 LLVMAOTSliceLowering >> emitEntryAndOSRProlog [
 
-	| entryBlock normalBlock osrBlock osrMissBlock osrTag isOsr startPc rcvrPtr rcvr0 osrPCs switchCases |
+	| entryBlock normalBlock osrBlock osrMissBlock osrTag isOsr startPc rcvrPtr rcvr0 osrPCs switchCases genericBlocks variantMaps |
 	entryBlock := function appendBlock: 'entry'.
 	normalBlock := function appendBlock: 'normal_entry'.
 	osrBlock := function appendBlock: 'osr_entry'.
 
-	"Create entry blocks for all reachable PCs after 'entry:' so forward/backward jumps resolve cleanly."
+	"Pre-create generic and variant entry blocks after 'entry:' so forward/backward jumps resolve cleanly."
+	genericBlocks := Dictionary new.
 	decoder reachableInstructions do: [ :ins |
-		pcEntryBlocks
+		genericBlocks
 			at: ins pc
 			put: (function appendBlock: 'pc_' , ins pc asString , '_entry') ].
+	pcEntryBlocks := genericBlocks.
+	specializationPass genericPcEntryBlocks: genericBlocks.
+
+	variantMaps := (1 to: specializationPass specializations size) collect: [ :idx |
+		               | vMap pref |
+		               pref := specializationPass labelPrefixForIndex: idx.
+		               vMap := Dictionary new.
+		               decoder reachableInstructions do: [ :ins |
+			               vMap
+				               at: ins pc
+				               put: (function appendBlock: pref , 'pc_' , ins pc asString , '_entry') ].
+		               vMap ].
 
 	builder positionAtEnd: entryBlock.
 	depthVal := builder and: dpcArg and: (LLVMValue i32: 255) name: 'depth'.
@@ -254,7 +567,7 @@ LLVMAOTSliceLowering >> emitEntryAndOSRProlog [
 	isOsr := builder icmp: #ne lhs: osrTag rhs: (LLVMValue i32: 0).
 	builder condBr: isOsr then: osrBlock else: normalBlock.
 
-	"Normal method entry: load args from StackPage, nil-init local temps, jump to PC 0."
+	"Normal method entry: load args from StackPage, nil-init local temps, then dispatch via spec guard chain."
 	builder positionAtEnd: normalBlock.
 	0 to: numArgs - 1 do: [ :i |
 		| aPtr aVal |
@@ -265,7 +578,9 @@ LLVMAOTSliceLowering >> emitEntryAndOSRProlog [
 		builder store: aVal to: (tempSlots at: i + 1) align: 8 ].
 	numArgs to: numTemps - 1 do: [ :i |
 		builder store: vmNil to: (tempSlots at: i + 1) align: 8 ].
-	builder br: (pcEntryBlocks at: 0).
+	specializationPass
+		emitEntryGuardChainVariantStarts: (variantMaps collect: [ :m | m at: 0 ])
+		genericStart: (genericBlocks at: 0).
 
 	"OSR entry: startPc = osrTag - 1; load all temps & switch to matching loop-header PC."
 	builder positionAtEnd: osrBlock.
@@ -298,11 +613,58 @@ LLVMAOTSliceLowering >> emitEntryAndOSRProlog [
 						        offset: (LLVMAOTFrameModel stackSlotOffsetFromSpBase: s).
 					sVal := builder load: LLVMType i64 from: sPtr align: 8.
 					builder store: sVal to: (stackSlots at: s + 1) align: 8 ].
-				builder br: (pcEntryBlocks at: opc) ] ].
+				specializationPass
+					emitOSRGuardChainForPc: opc
+					depth: od
+					variantTargets: (variantMaps collect: [ :m | m at: opc ])
+					genericTarget: (genericBlocks at: opc) ] ].
 
 	"OSR miss: write st->out_{ip,sp,fp,method} and return bailout sentinel (7)."
 	builder positionAtEnd: osrMissBlock.
-	self emitOSRMissUsingStartPc: startPc
+	self emitOSRMissUsingStartPc: startPc.
+	^ variantMaps
+]
+
+{ #category : 'private' }
+LLVMAOTSliceLowering >> emitMethodBodyInstructions [
+
+	| pref |
+	pref := specializationPass labelPrefixForIndex: specializationPass activeSpecIndex.
+	decoder reachableInstructions do: [ :ins |
+		| curPc inDepth entryBlk vecPlan scalarBlk |
+		curPc := ins pc.
+		inDepth := decoder depthAtPc: curPc.
+		entryBlk := pcEntryBlocks at: curPc.
+		vecPlan := specializationPass vectorPlanForHeaderPc: curPc.
+		scalarBlk := vecPlan ifNotNil: [
+			             specializationPass activeScalarBlocksByHdr at: curPc ].
+
+		builder positionAtEnd: entryBlk.
+		forceBailAtPC = curPc
+			ifTrue: [
+				| bailBlk |
+				bailBlk := self bailBlockForPc: curPc depth: inDepth.
+				builder br: bailBlk.
+				scalarBlk ifNotNil: [
+					builder positionAtEnd: scalarBlk.
+					builder br: bailBlk ] ]
+			ifFalse: [
+				self forceBailSupport ifTrue: [
+					| fbVal fbNz bodyBlk |
+					fbVal := builder loadVolatile: LLVMType i32 from: forceBailGlobal align: 4.
+					fbNz := builder icmp: #ne lhs: fbVal rhs: (LLVMValue i32: 0).
+					bodyBlk := function appendBlock: pref , 'pc_' , curPc asString , '_body'.
+					builder
+						condBr: fbNz
+						then: (self bailBlockForPc: curPc depth: inDepth)
+						else: bodyBlk.
+					builder positionAtEnd: bodyBlk ].
+				vecPlan ifNotNil: [
+					specializationPass
+						emitStripMinedVectorLoopForPlan: vecPlan
+						scalarHeaderBlock: scalarBlk.
+					builder positionAtEnd: scalarBlk ].
+				self lowerInstruction: ins inDepth: inDepth ] ]
 ]
 
 { #category : 'private' }
@@ -336,49 +698,17 @@ LLVMAOTSliceLowering >> emitOSRMissUsingStartPc: startPcVal [
 	builder ret: (LLVMValue i64: targetLayout aotBailoutSentinel)
 ]
 
-{ #category : 'accessing' }
-LLVMAOTSliceLowering >> forceBailAtPC [
+{ #category : 'private' }
+LLVMAOTSliceLowering >> emitVariantBodies: variantMaps [
 
-	^ forceBailAtPC
-]
+	pcEntryBlocks := specializationPass genericPcEntryBlocks.
+	specializationPass activateVariantIndex: 0 pcEntryBlocks: pcEntryBlocks.
+	self emitMethodBodyInstructions.
 
-{ #category : 'accessing' }
-LLVMAOTSliceLowering >> forceBailAtPC: anIntegerOrNil [
-
-	forceBailAtPC := anIntegerOrNil
-]
-
-{ #category : 'accessing' }
-LLVMAOTSliceLowering >> forceBailSupport [
-
-	^ forceBailSupport == true
-]
-
-{ #category : 'accessing' }
-LLVMAOTSliceLowering >> forceBailSupport: aBoolean [
-
-	forceBailSupport := aBoolean
-]
-
-{ #category : 'accessing' }
-LLVMAOTSliceLowering >> functionNameOverride [
-
-	^ functionNameOverride
-]
-
-{ #category : 'accessing' }
-LLVMAOTSliceLowering >> functionNameOverride: aStringOrNil [
-
-	functionNameOverride := aStringOrNil
-]
-
-{ #category : 'initialization' }
-LLVMAOTSliceLowering >> initialize [
-
-	super initialize.
-	targetLayout := LLVMTargetLayout defaultOffline.
-	forceBailSupport := false.
-	forceBailAtPC := nil
+	variantMaps withIndexDo: [ :vMap :specIdx |
+		pcEntryBlocks := vMap.
+		specializationPass activateVariantIndex: specIdx pcEntryBlocks: vMap.
+		self emitMethodBodyInstructions ]
 ]
 
 { #category : 'private' }
@@ -416,157 +746,164 @@ LLVMAOTSliceLowering >> lowerConditionalJump: ins inDepth: inDepth wantTrue: wan
 ]
 
 { #category : 'private' }
-LLVMAOTSliceLowering >> lowerIdentical: ins inDepth: inDepth isEqual: isEqual [
-	"Lower == (118) or ~~ (120): check neither operand is forwarded, else bail."
+LLVMAOTSliceLowering >> lowerDelegatedKnownOrLiteralSend: ins inDepth: inDepth nextBlock: rawNextBlk safepointNextBlock: safepointNextBlk [
 
-	| argVal rcvrVal bailBlock rTag rIsPtr chkRFwd rDone aTag aIsPtr chkAFwd aDone rPtr rHdr rCi rNotFwd aPtr aHdr aCi aNotFwd cmp res |
-	argVal := builder load: LLVMType i64 from: (stackSlots at: inDepth) align: 8.
-	rcvrVal := builder load: LLVMType i64 from: (stackSlots at: inDepth - 1) align: 8.
-	bailBlock := self bailBlockForPc: ins pc depth: inDepth.
+	| na rcvrType argTypes ks |
+	na := ins sendNumArgs.
+	rcvrType := specializationPass stackTypeAtPc: ins pc slot: inDepth - na.
+	argTypes := (1 to: na) collect: [ :k |
+		            specializationPass stackTypeAtPc: ins pc slot: inDepth - na + k ].
 
-	chkRFwd := function appendBlock: 'id_rfwd'.
-	rDone := function appendBlock: 'id_rdn'.
-	rTag := builder and: rcvrVal and: (LLVMValue i64: 7).
-	rIsPtr := builder icmp: #eq lhs: rTag rhs: (LLVMValue i64: 0).
-	builder condBr: rIsPtr then: chkRFwd else: rDone.
+	ks := specializationPass knownSendForLiteralIndex: ins sendLiteralIndex.
+	(ks notNil and: [ ks third = na ]) ifTrue: [
+		| slowBlk handled |
+		slowBlk := function appendBlock: 'ks_slow'.
+		handled := knownSendEmitter
+			           tryLowerKnownSend: ins
+			           inDepth: inDepth
+			           kindId: ks second
+			           rcvrType: rcvrType
+			           argTypes: argTypes
+			           nextBlock: rawNextBlk
+			           fallbackBlock: slowBlk.
+		handled
+			ifTrue: [
+				builder positionAtEnd: slowBlk.
+				arithmeticEmitter lowerLiteralSend: ins inDepth: inDepth nextBlock: safepointNextBlk.
+				^ self ]
+			ifFalse: [ function blocks remove: slowBlk ] ].
 
-	builder positionAtEnd: chkRFwd.
-	rPtr := builder intToPtr: rcvrVal type: LLVMType ptr.
-	rHdr := builder load: LLVMType i32 from: rPtr align: 4.
-	rCi := builder and: rHdr and: (LLVMValue i32: LLVMAOTFrameModel spurFwdMask).
-	rNotFwd := builder icmp: #ne lhs: rCi rhs: (LLVMValue i32: 0).
-	builder condBr: rNotFwd then: rDone else: bailBlock.
+	arithmeticEmitter lowerLiteralSend: ins inDepth: inDepth nextBlock: safepointNextBlk
+]
 
-	builder positionAtEnd: rDone.
-	chkAFwd := function appendBlock: 'id_afwd'.
-	aDone := function appendBlock: 'id_adn'.
-	aTag := builder and: argVal and: (LLVMValue i64: 7).
-	aIsPtr := builder icmp: #eq lhs: aTag rhs: (LLVMValue i64: 0).
-	builder condBr: aIsPtr then: chkAFwd else: aDone.
+{ #category : 'private' }
+LLVMAOTSliceLowering >> lowerDelegatedSpecialSend: ins inDepth: inDepth nextBlock: rawNextBlk safepointNextBlock: safepointNextBlk [
 
-	builder positionAtEnd: chkAFwd.
-	aPtr := builder intToPtr: argVal type: LLVMType ptr.
-	aHdr := builder load: LLVMType i32 from: aPtr align: 4.
-	aCi := builder and: aHdr and: (LLVMValue i32: LLVMAOTFrameModel spurFwdMask).
-	aNotFwd := builder icmp: #ne lhs: aCi rhs: (LLVMValue i32: 0).
-	builder condBr: aNotFwd then: aDone else: bailBlock.
+	| op na rcvrType argTypes nextTarget |
+	op := ins opcode.
+	na := LLVMSistaDecoder specialSelectorArgCounts at: op - 96 + 1.
+	rcvrType := specializationPass stackTypeAtPc: ins pc slot: inDepth - na.
+	argTypes := (1 to: na) collect: [ :k |
+		            specializationPass stackTypeAtPc: ins pc slot: inDepth - na + k ].
 
-	builder positionAtEnd: aDone.
-	cmp := builder
-		       icmp: (isEqual ifTrue: [ #eq ] ifFalse: [ #ne ])
-		       lhs: rcvrVal
-		       rhs: argVal.
-	res := builder select: cmp then: vmTrue else: vmFalse.
-	builder store: res to: (stackSlots at: inDepth - 1) align: 8.
-	builder br: (pcEntryBlocks at: ins nextPc)
+	(#( 107 112 113 114 126 127 ) includes: op) ifTrue: [
+		| slowBlk handled |
+		slowBlk := function appendBlock: 'col_slow'.
+		handled := collectionEmitter
+			           tryLowerCollectionOrPointSend: ins
+			           inDepth: inDepth
+			           nextBlock: rawNextBlk
+			           rcvrType: rcvrType
+			           argTypes: argTypes
+			           fallbackBlock: slowBlk.
+		handled
+			ifTrue: [
+				builder positionAtEnd: slowBlk.
+				arithmeticEmitter
+					lowerSpecialSend: ins
+					inDepth: inDepth
+					nextBlock: safepointNextBlk
+					rcvrType: nil
+					argTypes: nil.
+				^ self ]
+			ifFalse: [ function blocks remove: slowBlk ] ].
+
+	nextTarget := (#( 118 119 120 ) includes: op)
+		              ifTrue: [ rawNextBlk ]
+		              ifFalse: [ safepointNextBlk ].
+	arithmeticEmitter
+		lowerSpecialSend: ins
+		inDepth: inDepth
+		nextBlock: nextTarget
+		rcvrType: rcvrType
+		argTypes: argTypes
 ]
 
 { #category : 'private' }
 LLVMAOTSliceLowering >> lowerInstruction: ins inDepth: inDepth [
 
-	| op |
+	| op rawNextBlk outDepth |
 	op := ins opcode.
+	rawNextBlk := pcEntryBlocks at: ins nextPc ifAbsent: [ nil ].
 
-	"Push receiver ivar (0..15, 226)"
+	"Pushes: ivars (0..15, 226), literal vars (16..31, 227), literals (32..63, 228), temps (64..75, 229)"
 	(op between: 0 and: 15) ifTrue: [
 		^ self lowerPushIvar: ins index: op inDepth: inDepth ].
 	op = 226 ifTrue: [
-		| idx |
-		idx := ins operand + (ins hasExtA ifTrue: [ ins extA bitShift: 8 ] ifFalse: [ 0 ]).
-		^ self lowerPushIvar: ins index: idx inDepth: inDepth ].
-
-	"Push literal variable (16..31, 227)"
+		^ self lowerPushIvar: ins index: ins ivarIndex inDepth: inDepth ].
 	(op between: 16 and: 31) ifTrue: [
-		^ self lowerPushLitVar: ins index: op - 16 inDepth: inDepth ].
+		^ collectionEmitter lowerPushLitVar: ins index: op - 16 inDepth: inDepth nextBlock: rawNextBlk ].
 	op = 227 ifTrue: [
-		| idx |
-		idx := ins operand + (ins hasExtA ifTrue: [ ins extA bitShift: 8 ] ifFalse: [ 0 ]).
-		^ self lowerPushLitVar: ins index: idx inDepth: inDepth ].
-
-	"Push literal constant (32..63, 228)"
+		^ collectionEmitter lowerPushLitVar: ins index: ins literalIndex inDepth: inDepth nextBlock: rawNextBlk ].
 	(op between: 32 and: 63) ifTrue: [
 		^ self lowerPushLiteral: ins index: op - 32 inDepth: inDepth ].
 	op = 228 ifTrue: [
-		| idx |
-		idx := ins operand + (ins hasExtA ifTrue: [ ins extA bitShift: 8 ] ifFalse: [ 0 ]).
-		^ self lowerPushLiteral: ins index: idx inDepth: inDepth ].
-
-	"Push temp (64..75, 229)"
-	(op between: 64 and: 75) ifTrue: [
+		^ self lowerPushLiteral: ins index: ins literalIndex inDepth: inDepth ].
+	((op between: 64 and: 75) or: [ op = 229 ]) ifTrue: [
 		| val |
-		val := builder load: LLVMType i64 from: (tempSlots at: op - 64 + 1) align: 8.
+		val := builder load: LLVMType i64 from: (tempSlots at: ins tempIndex + 1) align: 8.
 		builder store: val to: (stackSlots at: inDepth + 1) align: 8.
-		^ builder br: (pcEntryBlocks at: ins nextPc) ].
-	op = 229 ifTrue: [
-		| val |
-		val := builder load: LLVMType i64 from: (tempSlots at: ins operand + 1) align: 8.
-		builder store: val to: (stackSlots at: inDepth + 1) align: 8.
-		^ builder br: (pcEntryBlocks at: ins nextPc) ].
+		^ builder br: rawNextBlk ].
 
-	"Push receiver, true, false, nil, 0, 1, dup"
+	"Push receiver, booleans, nil, 0, 1, thisContext (82), dup (83), constants (232, 233)"
 	op = 76 ifTrue: [
 		| val |
 		val := builder load: LLVMType i64 from: rcvrSlot align: 8.
 		builder store: val to: (stackSlots at: inDepth + 1) align: 8.
-		^ builder br: (pcEntryBlocks at: ins nextPc) ].
-	op = 77 ifTrue: [
-		builder store: vmTrue to: (stackSlots at: inDepth + 1) align: 8.
-		^ builder br: (pcEntryBlocks at: ins nextPc) ].
-	op = 78 ifTrue: [
-		builder store: vmFalse to: (stackSlots at: inDepth + 1) align: 8.
-		^ builder br: (pcEntryBlocks at: ins nextPc) ].
-	op = 79 ifTrue: [
-		builder store: vmNil to: (stackSlots at: inDepth + 1) align: 8.
-		^ builder br: (pcEntryBlocks at: ins nextPc) ].
-	op = 80 ifTrue: [
-		builder store: (LLVMValue i64: 1) to: (stackSlots at: inDepth + 1) align: 8.
-		^ builder br: (pcEntryBlocks at: ins nextPc) ].
-	op = 81 ifTrue: [
-		builder store: (LLVMValue i64: 9) to: (stackSlots at: inDepth + 1) align: 8.
-		^ builder br: (pcEntryBlocks at: ins nextPc) ].
+		^ builder br: rawNextBlk ].
+	op = 77 ifTrue: [ builder store: vmTrue to: (stackSlots at: inDepth + 1) align: 8. ^ builder br: rawNextBlk ].
+	op = 78 ifTrue: [ builder store: vmFalse to: (stackSlots at: inDepth + 1) align: 8. ^ builder br: rawNextBlk ].
+	op = 79 ifTrue: [ builder store: vmNil to: (stackSlots at: inDepth + 1) align: 8. ^ builder br: rawNextBlk ].
+	op = 80 ifTrue: [ builder store: (LLVMValue i64: 1) to: (stackSlots at: inDepth + 1) align: 8. ^ builder br: rawNextBlk ].
+	op = 81 ifTrue: [ builder store: (LLVMValue i64: 9) to: (stackSlots at: inDepth + 1) align: 8. ^ builder br: rawNextBlk ].
+	op = 82 ifTrue: [ ^ collectionEmitter lowerPushActiveContext: ins inDepth: inDepth nextBlock: rawNextBlk ].
 	op = 83 ifTrue: [
 		| val |
 		val := builder load: LLVMType i64 from: (stackSlots at: inDepth) align: 8.
 		builder store: val to: (stackSlots at: inDepth + 1) align: 8.
-		^ builder br: (pcEntryBlocks at: ins nextPc) ].
-
-	"Push SmallInt (232) & Character (233)"
+		^ builder br: rawNextBlk ].
 	op = 232 ifTrue: [
 		| imm smi |
 		imm := ins operand + (ins hasExtB ifTrue: [ ins extB bitShift: 8 ] ifFalse: [ 0 ]).
 		smi := (imm bitShift: 3) bitOr: LLVMAOTFrameModel spurSmiTag.
 		builder store: (LLVMValue i64: smi) to: (stackSlots at: inDepth + 1) align: 8.
-		^ builder br: (pcEntryBlocks at: ins nextPc) ].
+		^ builder br: rawNextBlk ].
 	op = 233 ifTrue: [
 		| cp chOop |
 		cp := ins operand + (ins hasExtA ifTrue: [ ins extA bitShift: 8 ] ifFalse: [ 0 ]).
 		chOop := (cp bitShift: 3) bitOr: LLVMAOTFrameModel spurCharTag.
 		builder store: (LLVMValue i64: chOop) to: (stackSlots at: inDepth + 1) align: 8.
-		^ builder br: (pcEntryBlocks at: ins nextPc) ].
+		^ builder br: rawNextBlk ].
 
-	"Returns (88..92)"
-	op = 88 ifTrue: [
-		| val |
-		val := builder load: LLVMType i64 from: rcvrSlot align: 8.
-		^ self lowerReturn: ins value: val inDepth: inDepth ].
+	"Returns (88..92) & extNop (95)"
+	op = 88 ifTrue: [ ^ self lowerReturn: ins value: (builder load: LLVMType i64 from: rcvrSlot align: 8) inDepth: inDepth ].
 	op = 89 ifTrue: [ ^ self lowerReturn: ins value: vmTrue inDepth: inDepth ].
 	op = 90 ifTrue: [ ^ self lowerReturn: ins value: vmFalse inDepth: inDepth ].
 	op = 91 ifTrue: [ ^ self lowerReturn: ins value: vmNil inDepth: inDepth ].
-	op = 92 ifTrue: [
-		| val |
-		val := builder load: LLVMType i64 from: (stackSlots at: inDepth) align: 8.
-		^ self lowerReturn: ins value: val inDepth: inDepth ].
+	op = 92 ifTrue: [ ^ self lowerReturn: ins value: (builder load: LLVMType i64 from: (stackSlots at: inDepth) align: 8) inDepth: inDepth ].
+	op = 95 ifTrue: [ ^ builder br: rawNextBlk ].
 
-	"extNop (95)"
-	op = 95 ifTrue: [ ^ builder br: (pcEntryBlocks at: ins nextPc) ].
-
-	"Special sends (96..104, 110, 111, 118, 119, 120)"
-	((op between: 96 and: 104) or: [ #( 110 111 118 119 120 ) includes: op ]) ifTrue: [
-		^ self lowerSpecialSend: ins inDepth: inDepth ].
-
-	"General literal sends (128..175, 234)"
+	"Special sends (96..127), literal sends (128..175, 234), super sends (235)"
+	(op between: 96 and: 127) ifTrue: [
+		outDepth := decoder depthAtPc: ins nextPc.
+		^ self
+			  lowerDelegatedSpecialSend: ins
+			  inDepth: inDepth
+			  nextBlock: rawNextBlk
+			  safepointNextBlock: (specializationPass postSafepointNextBlockAtPc: ins nextPc depth: outDepth) ].
 	((op between: 128 and: 175) or: [ op = 234 ]) ifTrue: [
-		^ self lowerLiteralSend: ins inDepth: inDepth ].
+		outDepth := decoder depthAtPc: ins nextPc.
+		^ self
+			  lowerDelegatedKnownOrLiteralSend: ins
+			  inDepth: inDepth
+			  nextBlock: rawNextBlk
+			  safepointNextBlock: (specializationPass postSafepointNextBlockAtPc: ins nextPc depth: outDepth) ].
+	op = 235 ifTrue: [
+		outDepth := decoder depthAtPc: ins nextPc.
+		^ arithmeticEmitter
+			  lowerSuperSend: ins
+			  inDepth: inDepth
+			  nextBlock: (specializationPass postSafepointNextBlockAtPc: ins nextPc depth: outDepth) ].
 
 	"Jumps (176..199, 237..239)"
 	((op between: 176 and: 183) or: [ op = 237 ]) ifTrue: [
@@ -576,129 +913,32 @@ LLVMAOTSliceLowering >> lowerInstruction: ins inDepth: inDepth [
 	((op between: 192 and: 199) or: [ op = 239 ]) ifTrue: [
 		^ self lowerConditionalJump: ins inDepth: inDepth wantTrue: false ].
 
-	"Store / pop temp & pop (208..216, 242, 245)"
-	(op between: 208 and: 215) ifTrue: [
+	"Store / pop ivars, temps, arrays, closures, remote temps"
+	(op between: 200 and: 207) ifTrue: [
+		^ collectionEmitter lowerStoreIvar: ins index: ins ivarIndex pop: true checkContext: false inDepth: inDepth nextBlock: rawNextBlk ].
+	op = 240 ifTrue: [
+		^ collectionEmitter lowerStoreIvar: ins index: ins ivarIndex pop: true checkContext: true inDepth: inDepth nextBlock: rawNextBlk ].
+	op = 243 ifTrue: [
+		^ collectionEmitter lowerStoreIvar: ins index: ins ivarIndex pop: false checkContext: true inDepth: inDepth nextBlock: rawNextBlk ].
+	((op between: 208 and: 215) or: [ op = 242 or: [ op = 245 ] ]) ifTrue: [
 		| val |
 		val := builder load: LLVMType i64 from: (stackSlots at: inDepth) align: 8.
-		builder store: val to: (tempSlots at: op - 208 + 1) align: 8.
-		^ builder br: (pcEntryBlocks at: ins nextPc) ].
-	op = 216 ifTrue: [ ^ builder br: (pcEntryBlocks at: ins nextPc) ].
-	op = 242 ifTrue: [
-		| val |
-		val := builder load: LLVMType i64 from: (stackSlots at: inDepth) align: 8.
-		builder store: val to: (tempSlots at: ins operand + 1) align: 8.
-		^ builder br: (pcEntryBlocks at: ins nextPc) ].
-	op = 245 ifTrue: [
-		| val |
-		val := builder load: LLVMType i64 from: (stackSlots at: inDepth) align: 8.
-		builder store: val to: (tempSlots at: ins operand + 1) align: 8.
-		^ builder br: (pcEntryBlocks at: ins nextPc) ].
+		builder store: val to: (tempSlots at: ins tempIndex + 1) align: 8.
+		^ builder br: rawNextBlk ].
+	op = 216 ifTrue: [ ^ builder br: rawNextBlk ].
+	op = 231 ifTrue: [ ^ collectionEmitter lowerPushNewArray: ins inDepth: inDepth nextBlock: rawNextBlk ].
+	op = 249 ifTrue: [ ^ collectionEmitter lowerPushFullClosure: ins inDepth: inDepth nextBlock: rawNextBlk ].
+	(op between: 251 and: 253) ifTrue: [ ^ collectionEmitter lowerRemoteTemp: ins inDepth: inDepth nextBlock: rawNextBlk ].
 
 	LLVMOrcUnsupportedMethod
 		signalFor: method
 		reason: 'Unsupported SistaV1 opcode ' , op asString , ' at pc ' , ins pc asString
 ]
 
-{ #category : 'private' }
-LLVMAOTSliceLowering >> lowerLiteralSend: ins inDepth: inDepth [
-	"Lower general literal sends (128..175, 234) via llvmir_rt_aot_send_miss safepoint callout."
-
-	| litIdx nargs surviving curMethod methodPtr selPtr sel rcvr tag64 isImm immBlock ptrBlock callBlock stayBlock bailRetBlock bailBlock ctagImm rcvrPtr hdr32 ctagPtr notFwd ctag sdSp sdIp smRc isStay outTosPtr resVal |
-	LLVMAOTRuntimeABI declareAotSendMissOn: module.
-	litIdx := ins sendLiteralIndex.
-	nargs := ins sendNumArgs.
-	surviving := inDepth - nargs - 1.
-
-	curMethod := builder load: LLVMType i64 from: methodSlot align: 8.
-	methodPtr := builder intToPtr: curMethod type: LLVMType ptr.
-	selPtr := builder gepI8: methodPtr offset: (LLVMAOTFrameModel literalByteOffset: litIdx).
-	sel := builder load: LLVMType i64 from: selPtr align: 8.
-
-	rcvr := builder load: LLVMType i64 from: (stackSlots at: surviving + 1) align: 8.
-	bailBlock := self bailBlockForPc: ins pc depth: inDepth.
-	immBlock := function appendBlock: 'snd_imm'.
-	ptrBlock := function appendBlock: 'snd_ptr'.
-	callBlock := function appendBlock: 'snd_call'.
-	stayBlock := function appendBlock: 'snd_stay'.
-	bailRetBlock := function appendBlock: 'snd_bail'.
-
-	tag64 := builder and: rcvr and: (LLVMValue i64: 7).
-	isImm := builder icmp: #ne lhs: tag64 rhs: (LLVMValue i64: 0).
-	builder condBr: isImm then: immBlock else: ptrBlock.
-
-	builder positionAtEnd: immBlock.
-	ctagImm := builder trunc: tag64 to: LLVMType i32.
-	builder br: callBlock.
-
-	builder positionAtEnd: ptrBlock.
-	rcvrPtr := builder intToPtr: rcvr type: LLVMType ptr.
-	hdr32 := builder load: LLVMType i32 from: rcvrPtr align: 4.
-	ctagPtr := builder and: hdr32 and: (LLVMValue i32: LLVMAOTFrameModel spurClassIndexMask).
-	notFwd := builder
-		          icmp: #ne
-		          lhs: (builder and: hdr32 and: (LLVMValue i32: LLVMAOTFrameModel spurFwdMask))
-		          rhs: (LLVMValue i32: 0).
-	builder condBr: notFwd then: callBlock else: bailBlock.
-
-	builder positionAtEnd: callBlock.
-	ctag := builder
-		        phi: LLVMType i32
-		        incoming: {
-				        ctagImm -> immBlock.
-				        ctagPtr -> ptrBlock }.
-	LLVMAOTRuntimeABI
-		emitSpillTempsOn: builder
-		fp: fpArg
-		tempSlots: tempSlots
-		numArgs: numArgs.
-	sdSp := LLVMAOTRuntimeABI
-		        emitSpillStackOn: builder
-		        spBase: spBasePtr
-		        stackSlots: stackSlots
-		        depth: inDepth.
-	"Exact VM ABI: sd_ip points to the LAST byte of the send instruction."
-	sdIp := builder gepI8: methodPtr offset: bcStart + ins pc + ins byteLength - 1.
-	smRc := builder
-		        call: 'llvmir_rt_aot_send_miss'
-		        returnType: LLVMType i32
-		        args: {
-				        vmArg.
-				        sdIp.
-				        sdSp.
-				        fpArg.
-				        curMethod.
-				        sel.
-				        ctag.
-				        (LLVMValue i32: nargs).
-				        depthVal }
-		        name: 'smrc'.
-	isStay := builder icmp: #eq lhs: smRc rhs: (LLVMValue i32: 1).
-	builder condBr: isStay then: stayBlock else: bailRetBlock.
-
-	builder positionAtEnd: stayBlock.
-	outTosPtr := builder gepI8: vmArg offset: targetLayout offOutTos.
-	resVal := builder load: LLVMType i64 from: outTosPtr align: 8.
-	LLVMAOTRuntimeABI
-		emitReloadOn: builder
-		fp: fpArg
-		spBase: spBasePtr
-		methodSlot: methodSlot
-		rcvrSlot: rcvrSlot
-		tempSlots: tempSlots
-		stackSlots: stackSlots
-		numArgs: numArgs
-		stackDepth: surviving.
-	builder store: resVal to: (stackSlots at: surviving + 1) align: 8.
-	builder br: (pcEntryBlocks at: ins nextPc).
-
-	builder positionAtEnd: bailRetBlock.
-	builder ret: (LLVMValue i64: targetLayout aotBailoutSentinel)
-]
-
 { #category : 'lowering' }
 LLVMAOTSliceLowering >> lowerMethod: aCompiledMethod [
 
-	| fnName flags artifact |
+	| fnName flags variantMaps artifact |
 	method := aCompiledMethod.
 	self validateMethod.
 
@@ -735,30 +975,15 @@ LLVMAOTSliceLowering >> lowerMethod: aCompiledMethod [
 	bailBlocksByPc := Dictionary new.
 	pcEntryBlocks := Dictionary new.
 
-	"Emit entry/normal/OSR prolog FIRST so 'entry:' is always the function's entry block."
-	self emitEntryAndOSRProlog.
+	arithmeticEmitter := LLVMAOTArithmeticAndSendEmitter on: self.
+	knownSendEmitter := LLVMAOTKnownSendEmitter on: self.
+	collectionEmitter := LLVMAOTCollectionAndClosureEmitter on: self.
+	specializationPass := LLVMAOTSpecializationAndVectorPass on: self.
+	specializationPass prepareFromLowering.
 
-	decoder reachableInstructions do: [ :ins |
-		| curPc inDepth entryBlk |
-		curPc := ins pc.
-		inDepth := decoder depthAtPc: curPc.
-		entryBlk := pcEntryBlocks at: curPc.
-		builder positionAtEnd: entryBlk.
-		forceBailAtPC = curPc
-			ifTrue: [
-				builder br: (self bailBlockForPc: curPc depth: inDepth) ]
-			ifFalse: [
-				self forceBailSupport ifTrue: [
-					| fbVal fbNz bodyBlk |
-					fbVal := builder loadVolatile: LLVMType i32 from: forceBailGlobal align: 4.
-					fbNz := builder icmp: #ne lhs: fbVal rhs: (LLVMValue i32: 0).
-					bodyBlk := function appendBlock: 'pc_' , curPc asString , '_body'.
-					builder
-						condBr: fbNz
-						then: (self bailBlockForPc: curPc depth: inDepth)
-						else: bodyBlk.
-					builder positionAtEnd: bodyBlk ].
-				self lowerInstruction: ins inDepth: inDepth ] ].
+	"Emit entry/normal/OSR prolog FIRST so 'entry:' is always the function's entry block."
+	variantMaps := self emitEntryAndOSRProlog.
+	self emitVariantBodies: variantMaps.
 
 	module
 		addAotEntryNamed: fnName
@@ -817,39 +1042,6 @@ LLVMAOTSliceLowering >> lowerPushIvar: ins index: ivarIdx inDepth: inDepth [
 ]
 
 { #category : 'private' }
-LLVMAOTSliceLowering >> lowerPushLitVar: ins index: litIdx inDepth: inDepth [
-
-	| curMethod mPtr lvPtr lv tag isPtr hdrBlock loadBlock bailBlock lvObjPtr hdr32 notFwd valPtr val |
-	curMethod := builder load: LLVMType i64 from: methodSlot align: 8.
-	mPtr := builder intToPtr: curMethod type: LLVMType ptr.
-	lvPtr := builder gepI8: mPtr offset: (LLVMAOTFrameModel literalByteOffset: litIdx).
-	lv := builder load: LLVMType i64 from: lvPtr align: 8.
-
-	bailBlock := self bailBlockForPc: ins pc depth: inDepth.
-	hdrBlock := function appendBlock: 'lv_hdr'.
-	loadBlock := function appendBlock: 'lv_ld'.
-
-	tag := builder and: lv and: (LLVMValue i64: 7).
-	isPtr := builder icmp: #eq lhs: tag rhs: (LLVMValue i64: 0).
-	builder condBr: isPtr then: hdrBlock else: bailBlock.
-
-	builder positionAtEnd: hdrBlock.
-	lvObjPtr := builder intToPtr: lv type: LLVMType ptr.
-	hdr32 := builder load: LLVMType i32 from: lvObjPtr align: 4.
-	notFwd := builder
-		          icmp: #ne
-		          lhs: (builder and: hdr32 and: (LLVMValue i32: LLVMAOTFrameModel spurFwdMask))
-		          rhs: (LLVMValue i32: 0).
-	builder condBr: notFwd then: loadBlock else: bailBlock.
-
-	builder positionAtEnd: loadBlock.
-	valPtr := builder gepI8: lvObjPtr offset: 16.
-	val := builder load: LLVMType i64 from: valPtr align: 8.
-	builder store: val to: (stackSlots at: inDepth + 1) align: 8.
-	builder br: (pcEntryBlocks at: ins nextPc)
-]
-
-{ #category : 'private' }
 LLVMAOTSliceLowering >> lowerPushLiteral: ins index: litIdx inDepth: inDepth [
 
 	| curMethod mPtr litPtr val |
@@ -882,16 +1074,8 @@ LLVMAOTSliceLowering >> lowerReturn: ins value: retVal inDepth: inDepth [
 	builder ret: retVal.
 
 	builder positionAtEnd: slowBlock.
-	LLVMAOTRuntimeABI
-		emitSpillTempsOn: builder
-		fp: fpArg
-		tempSlots: tempSlots
-		numArgs: numArgs.
-	retSp := LLVMAOTRuntimeABI
-		         emitSpillStackOn: builder
-		         spBase: spBasePtr
-		         stackSlots: stackSlots
-		         depth: inDepth.
+	self emitSpillTemps.
+	retSp := self emitSpillStackDepth: inDepth.
 	curMethod := builder load: LLVMType i64 from: methodSlot align: 8.
 	mPtr := builder intToPtr: curMethod type: LLVMType ptr.
 	retIp := builder gepI8: mPtr offset: bcStart + ins pc.
@@ -910,92 +1094,6 @@ LLVMAOTSliceLowering >> lowerReturn: ins value: retVal inDepth: inDepth [
 ]
 
 { #category : 'private' }
-LLVMAOTSliceLowering >> lowerSpecialSend: ins inDepth: inDepth [
-
-	| op argVal rcvrVal bothSmi fastBlock bailBlock |
-	op := ins opcode.
-
-	"118 == , 120 ~~"
-	op = 118 ifTrue: [ ^ self lowerIdentical: ins inDepth: inDepth isEqual: true ].
-	op = 120 ifTrue: [ ^ self lowerIdentical: ins inDepth: inDepth isEqual: false ].
-	"119 class: bail cleanly to Pass 1 handler for 100% class-table fidelity."
-	op = 119 ifTrue: [ ^ builder br: (self bailBlockForPc: ins pc depth: inDepth) ].
-
-	"Binary SmallInteger ops: 96..104 (+ - < > <= >= = ~= *), 110 bitAnd:, 111 bitOr:"
-	argVal := builder load: LLVMType i64 from: (stackSlots at: inDepth) align: 8.
-	rcvrVal := builder load: LLVMType i64 from: (stackSlots at: inDepth - 1) align: 8.
-	bailBlock := self bailBlockForPc: ins pc depth: inDepth.
-	fastBlock := function appendBlock: 'smi_fast'.
-
-	bothSmi := builder
-		           icmp: #ne
-		           lhs: (builder and: (builder and: rcvrVal and: argVal) and: (LLVMValue i64: 1))
-		           rhs: (LLVMValue i64: 0).
-	builder condBr: bothSmi then: fastBlock else: bailBlock.
-
-	builder positionAtEnd: fastBlock.
-	op = 96 ifTrue: [
-		| aUntagged ovPair sumVal ovBit okBlock |
-		aUntagged := builder sub: argVal and: (LLVMValue i64: 1).
-		ovPair := builder saddWithOverflow: rcvrVal and: aUntagged.
-		sumVal := builder extractValue: ovPair index: 0.
-		ovBit := builder extractValue: ovPair index: 1.
-		okBlock := function appendBlock: 'add_ok'.
-		builder condBr: ovBit then: bailBlock else: okBlock.
-		builder positionAtEnd: okBlock.
-		builder store: sumVal to: (stackSlots at: inDepth - 1) align: 8.
-		^ builder br: (pcEntryBlocks at: ins nextPc) ].
-
-	op = 97 ifTrue: [
-		| aUntagged ovPair diffVal ovBit okBlock |
-		aUntagged := builder sub: argVal and: (LLVMValue i64: 1).
-		ovPair := builder ssubWithOverflow: rcvrVal and: aUntagged.
-		diffVal := builder extractValue: ovPair index: 0.
-		ovBit := builder extractValue: ovPair index: 1.
-		okBlock := function appendBlock: 'sub_ok'.
-		builder condBr: ovBit then: bailBlock else: okBlock.
-		builder positionAtEnd: okBlock.
-		builder store: diffVal to: (stackSlots at: inDepth - 1) align: 8.
-		^ builder br: (pcEntryBlocks at: ins nextPc) ].
-
-	op = 104 ifTrue: [
-		| rUnboxed aShifted ovPair prodShifted ovBit okBlock res |
-		rUnboxed := builder ashr: rcvrVal by: (LLVMValue i64: 3).
-		aShifted := builder sub: argVal and: (LLVMValue i64: 1).
-		ovPair := builder smulWithOverflow: rUnboxed and: aShifted.
-		prodShifted := builder extractValue: ovPair index: 0.
-		ovBit := builder extractValue: ovPair index: 1.
-		okBlock := function appendBlock: 'mul_ok'.
-		builder condBr: ovBit then: bailBlock else: okBlock.
-		builder positionAtEnd: okBlock.
-		res := builder or: prodShifted and: (LLVMValue i64: 1).
-		builder store: res to: (stackSlots at: inDepth - 1) align: 8.
-		^ builder br: (pcEntryBlocks at: ins nextPc) ].
-
-	(op between: 98 and: 103) ifTrue: [
-		| pred cmp res |
-		pred := #( slt sgt sle sge eq ne ) at: op - 97.
-		cmp := builder icmp: pred lhs: rcvrVal rhs: argVal.
-		res := builder select: cmp then: vmTrue else: vmFalse.
-		builder store: res to: (stackSlots at: inDepth - 1) align: 8.
-		^ builder br: (pcEntryBlocks at: ins nextPc) ].
-
-	op = 110 ifTrue: [
-		| res |
-		res := builder and: rcvrVal and: argVal.
-		builder store: res to: (stackSlots at: inDepth - 1) align: 8.
-		^ builder br: (pcEntryBlocks at: ins nextPc) ].
-
-	op = 111 ifTrue: [
-		| res |
-		res := builder or: rcvrVal and: argVal.
-		builder store: res to: (stackSlots at: inDepth - 1) align: 8.
-		^ builder br: (pcEntryBlocks at: ins nextPc) ].
-
-	builder br: bailBlock
-]
-
-{ #category : 'private' }
 LLVMAOTSliceLowering >> lowerUnconditionalJump: ins inDepth: inDepth [
 
 	ins isBackwardJump ifTrue: [
@@ -1003,23 +1101,11 @@ LLVMAOTSliceLowering >> lowerUnconditionalJump: ins inDepth: inDepth [
 	builder br: (pcEntryBlocks at: ins jumpTarget)
 ]
 
-{ #category : 'accessing' }
-LLVMAOTSliceLowering >> targetLayout [
-
-	^ targetLayout
-]
-
-{ #category : 'accessing' }
-LLVMAOTSliceLowering >> targetLayout: anLLVMTargetLayout [
-
-	targetLayout := anLLVMTargetLayout
-]
-
 { #category : 'private' }
 LLVMAOTSliceLowering >> validateMethod [
 
 	| supported extAOps extBOps start end |
-	(method isCompiledMethod) ifFalse: [
+	method isCompiledMethod ifFalse: [
 		LLVMOrcUnsupportedMethod signalFor: method reason: 'Target is not a CompiledMethod' ].
 	(method respondsTo: #isCompiledBlock) ifTrue: [
 		method isCompiledBlock ifTrue: [
@@ -1066,7 +1152,7 @@ LLVMAOTSliceLowering >> validateMethod [
 		(supported includes: op) ifFalse: [
 			LLVMOrcUnsupportedMethod
 				signalFor: method
-				reason: 'Opcode ' , op asString , ' at pc ' , ins pc asString , ' is outside the M9a vertical slice' ].
+				reason: 'Opcode ' , op asString , ' at pc ' , ins pc asString , ' is outside the AOT lowering slice' ].
 		(ins hasExtA and: [ (extAOps includes: op) not ]) ifTrue: [
 			LLVMOrcUnsupportedMethod
 				signalFor: method
