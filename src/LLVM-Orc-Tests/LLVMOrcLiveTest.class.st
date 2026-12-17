@@ -1688,6 +1688,8 @@ LLVMOrcLiveTest >> verifyM5SwapAndPinExclusionOn: cls obj: obj [
 	swapInst := self installMethod: (cls >> #swapF64:with:).
 	sendInst := self installMethod: (cls >> #sendHeavyLoop:).
 	self assert: swapInst flags equals: 15.
+	self assert: (swapInst artifact irString includesSubstring: '"llvm.loop.vectorize.enable", i1 true').
+	self assert: (swapInst artifact irString includesSubstring: '_olatch').
 	self assert: (sendInst flags bitAnd: 8) equals: 0.
 
 	#( 0 1 4 17 260 ) do: [ :n |

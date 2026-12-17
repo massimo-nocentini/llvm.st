@@ -796,7 +796,7 @@ LLVMIRBuilderTest >> testBuilderExtendedIntegerAndFloatingPointOps [
 { #category : 'tests' }
 LLVMIRBuilderTest >> testBuilderVectorTypedMemoryIntrinsicsMetadataAndIndirectCalls [
 
-	| ir |
+	| ir fmod fn2 b2 e2 ir2 |
 	ir := self buildWave1CoverageModule printIR.
 	self assert: (ir includesSubstring: 'getelementptr inbounds float, ptr %p, i64 2').
 	self assert: (ir includesSubstring: 'getelementptr inbounds double, ptr %p, i64 1').
@@ -825,7 +825,26 @@ LLVMIRBuilderTest >> testBuilderVectorTypedMemoryIntrinsicsMetadataAndIndirectCa
 	self assert: (ir includesSubstring: '!0 = !{!"branch_weights", i32 2000, i32 1}').
 	self assert: (ir includesSubstring: '!1 = !{!"llvm.loop.unroll.count", i32 4}').
 	self assert: (ir includesSubstring: '!2 = !{!"llvm.loop.vectorize.enable", i1 true}').
-	self assert: (ir includesSubstring: '!3 = distinct !{!3, !1, !2}')
+	self assert: (ir includesSubstring: '!3 = distinct !{!3, !1, !2}').
+
+	"Verify default IEEE -0.0 identity on vectorReduceFAdd:start: (float & double)"
+	fmod := LLVMModule named: 'vec_neg_zero'.
+	fn2 := fmod
+		       defineFunction: 'reduce_neg_zero'
+		       returnType: LLVMType double
+		       paramTypes: {
+				       (LLVMType vector: LLVMType float length: 4).
+				       (LLVMType vector: LLVMType double length: 2) }
+		       paramNames: #( 'vf' 'vd' ).
+	e2 := fn2 appendBlock: 'entry'.
+	b2 := LLVMIRBuilder new.
+	b2 positionAtEnd: e2.
+	b2 ret: (b2
+			 fadd: (b2 fpext: (b2 vectorReduceFAdd: (fn2 argumentAt: 1) start: nil) to: LLVMType double)
+			 and: (b2 vectorReduceFAdd: (fn2 argumentAt: 2) start: nil)).
+	ir2 := fmod printIR.
+	self assert: (ir2 includesSubstring: 'call float @llvm.vector.reduce.fadd.v4f32(float 0x8000000000000000, <4 x float> %vf)').
+	self assert: (ir2 includesSubstring: 'call double @llvm.vector.reduce.fadd.v2f64(double 0x8000000000000000, <2 x double> %vd)')
 ]
 
 { #category : 'tests' }

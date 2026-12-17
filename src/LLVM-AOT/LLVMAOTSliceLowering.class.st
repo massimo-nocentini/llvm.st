@@ -17,6 +17,7 @@ Class {
 		'targetLayout',
 		'forceBailSupport',
 		'forceBailAtPC',
+		'staticBatchMode',
 		'functionNameOverride',
 		'specializationsOverride',
 		'unrollOverride',
@@ -55,7 +56,8 @@ Class {
 		'arithmeticEmitter',
 		'knownSendEmitter',
 		'collectionEmitter',
-		'specializationPass'
+		'specializationPass',
+		'fastLoopEmitter'
 	],
 	#category : 'LLVM-AOT',
 	#package : 'LLVM-AOT'
@@ -150,6 +152,12 @@ LLVMAOTSliceLowering >> decoder [
 LLVMAOTSliceLowering >> depthVal [
 
 	^ depthVal
+]
+
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> fastLoopEmitter [
+
+	^ fastLoopEmitter
 ]
 
 { #category : 'accessing - state' }
@@ -357,6 +365,18 @@ LLVMAOTSliceLowering >> unrollOverride: anIntegerOrNil [
 ]
 
 { #category : 'accessing - options' }
+LLVMAOTSliceLowering >> staticBatchMode [
+
+	^ staticBatchMode == true
+]
+
+{ #category : 'accessing - options' }
+LLVMAOTSliceLowering >> staticBatchMode: aBoolean [
+
+	staticBatchMode := aBoolean == true
+]
+
+{ #category : 'accessing - options' }
 LLVMAOTSliceLowering >> vectorizeOverride [
 
 	^ vectorizeOverride
@@ -375,6 +395,7 @@ LLVMAOTSliceLowering >> initialize [
 	targetLayout := LLVMTargetLayout defaultOffline.
 	forceBailSupport := false.
 	forceBailAtPC := nil.
+	staticBatchMode := false.
 	specializationsOverride := nil.
 	unrollOverride := nil.
 	vectorizeOverride := nil.
@@ -397,8 +418,13 @@ LLVMAOTSliceLowering >> backEdgeTo: targetPc depth: curDepth skipLoopMeta: skipM
 			         builder
 				         gepI8: spBasePtr
 				         offset: (LLVMAOTFrameModel spOffsetFromSpBaseForDepth: curDepth) ].
-	lim := builder loadVolatile: LLVMType ptr from: vmLimPtr align: 8.
-	ovf := builder icmp: #ult lhs: spCur rhs: lim.
+	ovf := LLVMAOTRuntimeABI
+		       emitStackLimitOrWasmHeartbeatCheckOn: builder
+		       module: module
+		       layout: targetLayout
+		       spCur: spCur
+		       limPtr: vmLimPtr
+		       decrement: 1.
 	evBlock := function appendBlock: 'ev_chk'.
 	stayBlock := function appendBlock: 'ev_stay'.
 	bailRetBlock := function appendBlock: 'ev_bail'.
@@ -482,19 +508,41 @@ LLVMAOTSliceLowering >> emitSpillTemps [
 ]
 
 { #category : 'private' }
+LLVMAOTSliceLowering >> isStaticBatchRootExtra [
+	"Match lower_pass3_aot.py:11714-11718 is_root_extra for static Pass-3 batch modules."
+
+	| clsName selName |
+	(decoder instructions anySatisfy: [ :ins | #( 107 126 127 ) includes: ins opcode ]) ifTrue: [
+		^ true ].
+	clsName := method methodClass
+		           ifNil: [ '' ]
+		           ifNotNil: [ :c | c name asString ].
+	selName := method selector asString.
+	(clsName = 'Integer' and: [ selName = 'benchFib' or: [ selName = 'gcd:' ] ]) ifTrue: [ ^ true ].
+	(clsName = 'SmallInteger' and: [ selName = 'gcd:' ]) ifTrue: [ ^ true ].
+	^ clsName = 'Rectangle'
+]
+
+{ #category : 'private' }
 LLVMAOTSliceLowering >> computeEntryFlags [
 	"Entry flag word for runtime_bridge.inc:
 	 - Bit 0 (1): method has OSR entry targets;
-	 - Bit 1 (2): method has a backward loop or M4/M5 hints (intentional ORC extension over static-AOT python so loop kernels retain ORC slots under LLVMIR_AOT_PIN=m6);
-	 - Bit 2 (4): root eligible for 1st-call Pass 1 interception and -4 hysteresis (intentional for dynamic ORC so individual installed helpers engage on call 1);
-	 - Bit 3 (8): selective Hybrid pin=auto policy matching M8 lower_pass3_aot.py."
+	 - Bit 1 (2): static batch uses (hasFastLoop or hasM4bHints) matching lower_pass3_aot.py;
+	   live ORC sets bit 1 on backward jumps too so looping ORC methods stay pinned under m6;
+	 - Bit 2 (4): static batch uses isStaticBatchRootExtra (opcodes 107/126/127, benchFib/gcd:, Rectangle);
+	   live ORC sets bit 2 unconditionally so dynamically installed helpers intercept on call 1 with -4 hysteresis;
+	 - Bit 3 (8): selective Hybrid pin=auto policy matching M8 lower_pass3_aot.py (including matched fast-loop methods)."
 
-	| flags |
-	flags := 4.
+	| flags hasFast |
+	hasFast := fastLoopEmitter notNil and: [ fastLoopEmitter hasFastLoop ].
+	flags := (self staticBatchMode
+		          ifTrue: [ self isStaticBatchRootExtra ifTrue: [ 4 ] ifFalse: [ 0 ] ]
+		          ifFalse: [ 4 ]).
 	decoder osrPCs isNotEmpty ifTrue: [ flags := flags bitOr: 1 ].
-	(decoder hasBackwardJump or: [ specializationPass hasM4bHints ]) ifTrue: [
+	(specializationPass hasM4bHints or: [
+		 hasFast or: [ self staticBatchMode not and: [ decoder hasBackwardJump ] ] ]) ifTrue: [
 		flags := flags bitOr: 2 ].
-	(specializationPass shouldPinInHybridAutoWithBytecodeSize: bytecodes size) ifTrue: [
+	(hasFast or: [ specializationPass shouldPinInHybridAutoWithBytecodeSize: bytecodes size ]) ifTrue: [
 		flags := flags bitOr: 8 ].
 	^ flags
 ]
@@ -502,7 +550,7 @@ LLVMAOTSliceLowering >> computeEntryFlags [
 { #category : 'private' }
 LLVMAOTSliceLowering >> emitEntryAndOSRProlog [
 
-	| entryBlock normalBlock osrBlock osrMissBlock osrTag isOsr startPc rcvrPtr rcvr0 osrPCs switchCases genericBlocks variantMaps |
+	| entryBlock normalBlock osrBlock osrMissBlock osrTag isOsr startPc rcvrPtr rcvr0 osrPCs switchCases genericBlocks variantMaps fastLoopEntry |
 	entryBlock := function appendBlock: 'entry'.
 	normalBlock := function appendBlock: 'normal_entry'.
 	osrBlock := function appendBlock: 'osr_entry'.
@@ -578,9 +626,14 @@ LLVMAOTSliceLowering >> emitEntryAndOSRProlog [
 		builder store: aVal to: (tempSlots at: i + 1) align: 8 ].
 	numArgs to: numTemps - 1 do: [ :i |
 		builder store: vmNil to: (tempSlots at: i + 1) align: 8 ].
+	fastLoopEntry := (self forceBailSupport == true or: [ self forceBailAtPC notNil ])
+		                 ifTrue: [ nil ]
+		                 ifFalse: [
+			                 fastLoopEmitter tryEmitEntryFastLoopFallbackTo: (genericBlocks at: 0) ].
+	builder positionAtEnd: normalBlock.
 	specializationPass
 		emitEntryGuardChainVariantStarts: (variantMaps collect: [ :m | m at: 0 ])
-		genericStart: (genericBlocks at: 0).
+		genericStart: (fastLoopEntry ifNil: [ genericBlocks at: 0 ]).
 
 	"OSR entry: startPc = osrTag - 1; load all temps & switch to matching loop-header PC."
 	builder positionAtEnd: osrBlock.
@@ -980,6 +1033,7 @@ LLVMAOTSliceLowering >> lowerMethod: aCompiledMethod [
 	collectionEmitter := LLVMAOTCollectionAndClosureEmitter on: self.
 	specializationPass := LLVMAOTSpecializationAndVectorPass on: self.
 	specializationPass prepareFromLowering.
+	fastLoopEmitter := LLVMAOTFastLoopEmitter on: self.
 
 	"Emit entry/normal/OSR prolog FIRST so 'entry:' is always the function's entry block."
 	variantMaps := self emitEntryAndOSRProlog.

@@ -43,11 +43,122 @@ Class {
 		'symbolNames',
 		'symbolNameSet',
 		'targetTriple',
-		'targetDataLayout'
+		'targetDataLayout',
+		'address32',
+		'callingConventionName',
+		'isWasm'
 	],
 	#category : 'LLVM-IR',
 	#package : 'LLVM-IR'
 }
+
+{ #category : 'instance creation' }
+LLVMTargetLayout class >> defaultNativeAArch64DarwinNoJIT [
+	"Spur64 LLVMIRHotState offsets for AArch64 macOS without LLVM_IR_JIT."
+
+	^ self defaultNativeX86_64NoJIT
+		  targetTriple: 'arm64-apple-macos11.0';
+		  targetDataLayout:
+			  'e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32';
+		  callingConventionName: 'preserve_nonecc';
+		  isWasm: false;
+		  address32: false;
+		  yourself
+]
+
+{ #category : 'instance creation' }
+LLVMTargetLayout class >> defaultNativeAArch64DarwinWithJIT [
+	"Spur64 LLVMIRHotState offsets for AArch64 macOS with LLVM_IR_JIT + LLVM_IR_AOT."
+
+	^ self defaultNativeX86_64WithJIT
+		  targetTriple: 'arm64-apple-macos11.0';
+		  targetDataLayout:
+			  'e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32';
+		  callingConventionName: 'preserve_nonecc';
+		  isWasm: false;
+		  address32: false;
+		  yourself
+]
+
+{ #category : 'instance creation' }
+LLVMTargetLayout class >> defaultNativeAArch64LinuxNoJIT [
+	"Spur64 LLVMIRHotState offsets for AArch64 Linux without LLVM_IR_JIT."
+
+	^ self defaultNativeX86_64NoJIT
+		  targetTriple: 'aarch64-unknown-linux-gnu';
+		  targetDataLayout:
+			  'e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32';
+		  callingConventionName: 'preserve_nonecc';
+		  isWasm: false;
+		  address32: false;
+		  yourself
+]
+
+{ #category : 'instance creation' }
+LLVMTargetLayout class >> defaultNativeAArch64LinuxWithJIT [
+	"Spur64 LLVMIRHotState offsets for AArch64 Linux with LLVM_IR_JIT + LLVM_IR_AOT."
+
+	^ self defaultNativeX86_64WithJIT
+		  targetTriple: 'aarch64-unknown-linux-gnu';
+		  targetDataLayout:
+			  'e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32';
+		  callingConventionName: 'preserve_nonecc';
+		  isWasm: false;
+		  address32: false;
+		  yourself
+]
+
+{ #category : 'instance creation' }
+LLVMTargetLayout class >> defaultNativeX86_64DarwinNoJIT [
+
+	^ self defaultNativeX86_64NoJIT
+		  targetTriple: 'x86_64-apple-macos11.0';
+		  targetDataLayout:
+			  'e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128';
+		  callingConventionName: 'ghccc';
+		  isWasm: false;
+		  address32: false;
+		  yourself
+]
+
+{ #category : 'instance creation' }
+LLVMTargetLayout class >> defaultNativeX86_64DarwinWithJIT [
+
+	^ self defaultNativeX86_64WithJIT
+		  targetTriple: 'x86_64-apple-macos11.0';
+		  targetDataLayout:
+			  'e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128';
+		  callingConventionName: 'ghccc';
+		  isWasm: false;
+		  address32: false;
+		  yourself
+]
+
+{ #category : 'instance creation' }
+LLVMTargetLayout class >> defaultNativeX86_64LinuxNoJIT [
+
+	^ self defaultNativeX86_64NoJIT
+		  targetTriple: 'x86_64-unknown-linux-gnu';
+		  targetDataLayout:
+			  'e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128';
+		  callingConventionName: 'ghccc';
+		  isWasm: false;
+		  address32: false;
+		  yourself
+]
+
+{ #category : 'instance creation' }
+LLVMTargetLayout class >> defaultNativeX86_64LinuxWithJIT [
+
+	^ self defaultNativeX86_64WithJIT
+		  targetTriple: 'x86_64-unknown-linux-gnu';
+		  targetDataLayout:
+			  'e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128';
+		  callingConventionName: 'ghccc';
+		  isWasm: false;
+		  address32: false;
+		  yourself
+]
 
 { #category : 'instance creation' }
 LLVMTargetLayout class >> defaultNativeX86_64NoJIT [
@@ -87,6 +198,73 @@ LLVMTargetLayout class >> defaultOffline [
 	^ self defaultNativeX86_64WithJIT
 ]
 
+{ #category : 'instance creation' }
+LLVMTargetLayout class >> defaultWasm64EmscriptenAddress32: aBoolean [
+	"Spur64 LLVMIRHotState offsets for WebAssembly64 Emscripten (Pass 3 AOT without Pass 2 JIT)."
+
+	^ self defaultNativeX86_64NoJIT
+		  targetTriple: 'wasm64-unknown-emscripten';
+		  targetDataLayout:
+			  'e-m:e-p:64:64-p10:8:8-p20:8:8-i64:64-i128:128-f128:64-n32:64-S128-ni:1:10:20';
+		  callingConventionName: 'ccc';
+		  isWasm: true;
+		  address32: aBoolean == true;
+		  yourself
+]
+
+{ #category : 'instance creation' }
+LLVMTargetLayout class >> forArch: archSymbol os: osSymbol withJIT: jitBoolean [
+
+	^ self
+		  forArch: archSymbol
+		  os: osSymbol
+		  withJIT: jitBoolean
+		  address32: false
+]
+
+{ #category : 'instance creation' }
+LLVMTargetLayout class >> forArch: archSymbol os: osSymbol withJIT: jitBoolean address32: a32Boolean [
+	"Construct a Spur64 target layout preset for (#x86_64|#aarch64|#wasm64) x (#linux|#darwin|#emscripten)."
+
+	| arch os useJit |
+	arch := archSymbol asString asLowercase asSymbol.
+	arch == #arm64 ifTrue: [ arch := #aarch64 ].
+	os := osSymbol asString asLowercase asSymbol.
+	useJit := jitBoolean == true.
+
+	(arch == #x86_64 and: [ os == #linux ]) ifTrue: [
+		^ useJit
+			  ifTrue: [ self defaultNativeX86_64LinuxWithJIT ]
+			  ifFalse: [ self defaultNativeX86_64LinuxNoJIT ] ].
+	(arch == #x86_64 and: [ os == #darwin ]) ifTrue: [
+		^ useJit
+			  ifTrue: [ self defaultNativeX86_64DarwinWithJIT ]
+			  ifFalse: [ self defaultNativeX86_64DarwinNoJIT ] ].
+	(arch == #aarch64 and: [ os == #linux ]) ifTrue: [
+		^ useJit
+			  ifTrue: [ self defaultNativeAArch64LinuxWithJIT ]
+			  ifFalse: [ self defaultNativeAArch64LinuxNoJIT ] ].
+	(arch == #aarch64 and: [ os == #darwin ]) ifTrue: [
+		^ useJit
+			  ifTrue: [ self defaultNativeAArch64DarwinWithJIT ]
+			  ifFalse: [ self defaultNativeAArch64DarwinNoJIT ] ].
+	(arch == #wasm64 and: [ os == #emscripten ]) ifTrue: [
+		^ self defaultWasm64EmscriptenAddress32: a32Boolean ].
+
+	self error:
+		'Unsupported target arch/os combination: ' , archSymbol printString , ' / '
+		, osSymbol printString
+]
+
+{ #category : 'testing' }
+LLVMTargetLayout class >> isAArch64Triple: aTripleStringOrNil [
+
+	| lower |
+	aTripleStringOrNil ifNil: [ ^ false ].
+	lower := aTripleStringOrNil asString asLowercase.
+	^ (lower beginsWith: 'aarch64') or: [ lower beginsWith: 'arm64' ]
+]
+
 { #category : 'constants' }
 LLVMTargetLayout class >> expectedAbiVersion [
 
@@ -121,6 +299,33 @@ LLVMTargetLayout class >> fromPrimitiveResult: aTwoElementArray [
 LLVMTargetLayout >> abiVersion [
 
 	^ abiVersion
+]
+
+{ #category : 'accessing' }
+LLVMTargetLayout >> address32 [
+
+	^ address32 == true
+]
+
+{ #category : 'accessing' }
+LLVMTargetLayout >> address32: aBoolean [
+
+	address32 := aBoolean == true
+]
+
+{ #category : 'accessing' }
+LLVMTargetLayout >> callingConventionName [
+
+	callingConventionName ifNotNil: [ ^ callingConventionName ].
+	self isWasm ifTrue: [ ^ 'ccc' ].
+	(self class isAArch64Triple: targetTriple) ifTrue: [ ^ 'preserve_nonecc' ].
+	^ 'ghccc'
+]
+
+{ #category : 'accessing' }
+LLVMTargetLayout >> callingConventionName: aStringOrNil [
+
+	callingConventionName := aStringOrNil
 ]
 
 { #category : 'accessing' }
@@ -267,7 +472,26 @@ LLVMTargetLayout >> initializeFromInts: ints symbolNames: syms [
 	aotBailoutSentinel := ints at: 32.
 	aotMaxDepth := ints at: 33.
 	symbolNames := syms asArray.
-	symbolNameSet := symbolNames asSet
+	symbolNameSet := symbolNames asSet.
+	address32 := false.
+	isWasm := nil.
+	callingConventionName := nil
+]
+
+{ #category : 'accessing' }
+LLVMTargetLayout >> isWasm [
+
+	isWasm == true ifTrue: [ ^ true ].
+	isWasm == false ifTrue: [ ^ false ].
+	targetTriple ifNotNil: [ :tr |
+		(tr asString asLowercase includesSubstring: 'wasm') ifTrue: [ ^ true ] ].
+	^ false
+]
+
+{ #category : 'accessing' }
+LLVMTargetLayout >> isWasm: aBoolean [
+
+	isWasm := aBoolean == true
 ]
 
 { #category : 'accessing' }

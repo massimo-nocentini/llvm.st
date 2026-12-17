@@ -136,11 +136,6 @@ LLVMAOTArithmeticAndSendEmitter >> lowerSuperSend: ins inDepth: inDepth nextBloc
 	nargs := ins sendNumArgs.
 	surviving := inDepth - nargs - 1.
 	bailBlk := self bailBlockForPc: ins pc depth: inDepth.
-	sel := self method literalAt: ins sendLiteralIndex + 1.
-	(sel == #at: or: [ sel == #at:put: ]) ifTrue: [
-		"Do not route super #at:/#at:put: through AOT send probe, which calls llvmir_aot_populate_at_cache without verifying subclass lookup tag."
-		self builder br: bailBlk.
-		^ self ].
 	curMethod := self loadMethod.
 	methodPtr := self builder intToPtr: curMethod type: LLVMType ptr.
 
@@ -1500,10 +1495,18 @@ LLVMAOTArithmeticAndSendEmitter >> emitInvokeAotCalleeIn: probeFn args: args new
 		          load: LLVMType ptr
 		          from: (b gepI8: vm offset: self targetLayout offStackLimitPtr)
 		          align: 8.
-	lim := b loadVolatile: LLVMType ptr from: limPtr align: 8.
 	ovfBlk := probeFn appendBlock: 'do_ovf'.
 	callBlk := probeFn appendBlock: 'call_aot'.
-	b condBr: (b icmp: #ult lhs: sp2 rhs: lim) then: ovfBlk else: callBlk.
+	b
+		condBr: (LLVMAOTRuntimeABI
+				 emitStackLimitOrWasmHeartbeatCheckOn: b
+				 module: self module
+				 layout: self targetLayout
+				 spCur: sp2
+				 limPtr: limPtr
+				 decrement: 1)
+		then: ovfBlk
+		else: callBlk.
 
 	b positionAtEnd: ovfBlk.
 	nmPtr := b intToPtr: nm type: LLVMType ptr.

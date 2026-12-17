@@ -2914,8 +2914,13 @@ LLVMAOTSpecializationAndVectorPass >> finishVecOuterLatchAndPollIn: ctx bodyCtx:
 			         b
 				         gepI8: self spBasePtr
 				         offset: (LLVMAOTFrameModel spOffsetFromSpBaseForDepth: hdrDepth) ].
-	lim := b loadVolatile: LLVMType ptr from: self vmLimPtr align: 8.
-	ovf := b icmp: #ult lhs: spCur rhs: lim.
+	ovf := LLVMAOTRuntimeABI
+		       emitStackLimitOrWasmHeartbeatCheckOn: b
+		       module: self module
+		       layout: self targetLayout
+		       spCur: spCur
+		       limPtr: self vmLimPtr
+		       decrement: 1.
 	b condBr: ovf then: evBlk else: outerBlk loopMetadata: outerMd.
 
 	b positionAtEnd: evBlk.

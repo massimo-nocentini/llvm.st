@@ -16,7 +16,16 @@ Class {
 		'hooksInstalled',
 		'lock',
 		'autoCompilePragmas',
-		'installsInFlight'
+		'installsInFlight',
+		'autoTierUp',
+		'autoCompileOnIdle',
+		'pendingTierUpQueue',
+		'pendingTierUpSet',
+		'tierUpProcess',
+		'tierUpBudget',
+		'tierUpIdleDelayMs',
+		'tierUpOptLevel',
+		'tierUpStopSemaphore'
 	],
 	#classVars : [
 		'Default'
@@ -47,6 +56,7 @@ LLVMOrcEngine class >> isAvailable [
 LLVMOrcEngine class >> resetDefault [
 
 	Default ifNotNil: [ :eng |
+		[ eng disableAutoCompileOnIdle ] on: Error do: [ :ignore | ].
 		[ eng retireAll ] on: Error do: [ :ignore | ].
 		eng uninstallSystemHooks ].
 	Default := nil
@@ -114,6 +124,18 @@ LLVMOrcEngine >> autoCompilePragmas [
 LLVMOrcEngine >> autoCompilePragmas: aBoolean [
 
 	autoCompilePragmas := aBoolean == true
+]
+
+{ #category : 'accessing' }
+LLVMOrcEngine >> autoTierUp [
+
+	^ autoTierUp == true
+]
+
+{ #category : 'accessing' }
+LLVMOrcEngine >> autoTierUp: aBoolean [
+
+	autoTierUp := aBoolean == true
 ]
 
 { #category : 'compiling' }
@@ -197,16 +219,7 @@ LLVMOrcEngine >> compileAndInstallAllPragmaMethods [
 LLVMOrcEngine >> compileAndInstallAllPragmaMethodsOptLevel: optLevel [
 	"Discover all <llvmAot> and <llvmAot: #all|#native> methods in the image (skipping <llvmAot: #wasm>-only methods) and compile/install them at optLevel."
 
-	| methods |
-	methods := OrderedCollection new.
-	Smalltalk globals allClassesAndTraits do: [ :classOrTrait |
-		{ classOrTrait. classOrTrait classSide } do: [ :behavior |
-			behavior localMethods do: [ :method |
-				(self isNativeAotPragmaMethod: method) ifTrue: [
-					methods add: method ] ] ] ].
-	methods := methods sorted: [ :a :b |
-		           (self methodSortKeyFor: a) <= (self methodSortKeyFor: b) ].
-	^ self compileAndInstallMethods: methods optLevel: optLevel
+	^ self compileAndInstallMethods: self discoveredNativePragmaMethods optLevel: optLevel
 ]
 
 { #category : 'compiling' }
@@ -247,12 +260,7 @@ LLVMOrcEngine >> compileAndInstallPackageNamed: aPackageNameString [
 LLVMOrcEngine >> compileAndInstallPackageNamed: aPackageNameString optLevel: optLevel [
 	"Compile and install all eligible methods in the named package (Pharo 12 RPackageOrganizer and Pharo 14+ PackageOrganizer compatible) at optLevel."
 
-	| pkg methods |
-	pkg := self packageNamed: aPackageNameString.
-	methods := (pkg methods select: [ :each |
-		            each notNil and: [ each isCompiledMethod ] ]) sorted: [ :a :b |
-		           (self methodSortKeyFor: a) <= (self methodSortKeyFor: b) ].
-	^ self compileAndInstallMethods: methods optLevel: optLevel
+	^ self compileAndInstallMethods: (self discoveredMethodsInPackageNamed: aPackageNameString) optLevel: optLevel
 ]
 
 { #category : 'compiling' }
@@ -298,9 +306,36 @@ LLVMOrcEngine >> disable [
 ]
 
 { #category : 'controlling' }
+LLVMOrcEngine >> disableAutoCompileOnIdle [
+	"Cooperatively stop any opt-in background idle tier-up worker without interrupting in-flight installs."
+
+	| proc stopSem deadline |
+	self lock critical: [
+		autoCompileOnIdle := false.
+		proc := tierUpProcess.
+		stopSem := tierUpStopSemaphore ].
+	stopSem ifNotNil: [ stopSem signal ].
+	(proc notNil and: [ proc ~~ Processor activeProcess ]) ifTrue: [
+		deadline := Time millisecondClockValue + 2000.
+		[ (proc isTerminated not or: [ self lock critical: [ installsInFlight > 0 ] ])
+			and: [ Time millisecondClockValue < deadline ] ] whileTrue: [
+			(Delay forMilliseconds: 5) wait ] ].
+	self lock critical: [
+		(tierUpProcess == proc and: [ proc isNil or: [ proc isTerminated ] ]) ifTrue: [
+			tierUpProcess := nil ] ]
+]
+
+{ #category : 'controlling' }
 LLVMOrcEngine >> disableAutoCompilePragmas [
 
 	self autoCompilePragmas: false
+]
+
+{ #category : 'controlling' }
+LLVMOrcEngine >> disableAutoTierUp [
+
+	self disableAutoCompileOnIdle.
+	autoTierUp := false
 ]
 
 { #category : 'controlling' }
@@ -316,20 +351,95 @@ LLVMOrcEngine >> enable: aBoolean [
 ]
 
 { #category : 'controlling' }
+LLVMOrcEngine >> enableAutoCompileOnIdle [
+	"Opt-in background idle tier-up worker draining queued methods in small bounded per-tick batches."
+
+	^ self
+		  enableAutoCompileOnIdleWithBudget: self tierUpBudget
+		  delayMs: self tierUpIdleDelayMs
+]
+
+{ #category : 'controlling' }
+LLVMOrcEngine >> enableAutoCompileOnIdleWithBudget: budgetInteger delayMs: delayMsInteger [
+	"Start an opt-in low-priority background worker processing at most `budgetInteger` queued methods every `delayMsInteger` ms."
+
+	| budget delayMs |
+	budget := (budgetInteger ifNil: [ 4 ]) max: 1.
+	delayMs := (delayMsInteger ifNil: [ 50 ]) max: 1.
+	self lock critical: [
+		| proc |
+		autoTierUp := true.
+		autoCompileOnIdle := true.
+		tierUpBudget := budget.
+		tierUpIdleDelayMs := delayMs.
+		(tierUpProcess notNil and: [ tierUpProcess isTerminated not ]) ifTrue: [ ^ self ].
+		tierUpStopSemaphore := Semaphore new.
+		proc := [ self tierUpWorkerLoop ] newProcess.
+		proc priority: Processor userBackgroundPriority.
+		proc name: 'LLVMOrcEngine Idle TierUp'.
+		tierUpProcess := proc.
+		proc resume ]
+]
+
+{ #category : 'controlling' }
 LLVMOrcEngine >> enableAutoCompilePragmas [
 
 	self autoCompilePragmas: true
+]
+
+{ #category : 'controlling' }
+LLVMOrcEngine >> enableAutoTierUp [
+
+	autoTierUp := true
+]
+
+{ #category : 'tier-up' }
+LLVMOrcEngine >> enqueueForTierUp: aCompiledMethod [
+	"Thread-safely enqueue a valid, not-yet-installed method for deferred tier-up. Returns true if newly enqueued."
+
+	^ self lock critical: [
+		  | queue set |
+		  (self isMethodValidForTierUp: aCompiledMethod) ifFalse: [ ^ false ].
+		  (self isMethodAlreadyInstalled: aCompiledMethod) ifTrue: [ ^ false ].
+		  set := self pendingTierUpSet.
+		  (set includes: aCompiledMethod) ifTrue: [ ^ false ].
+		  queue := self pendingTierUpQueue.
+		  set add: aCompiledMethod.
+		  queue addLast: aCompiledMethod.
+		  true ]
+]
+
+{ #category : 'tier-up' }
+LLVMOrcEngine >> enqueueMethodsForTierUp: aMethodCollection [
+	"Enqueue all valid, non-duplicate methods from aMethodCollection. Returns number newly enqueued."
+
+	| added |
+	added := 0.
+	aMethodCollection do: [ :m |
+		(self enqueueForTierUp: m) ifTrue: [ added := added + 1 ] ].
+	^ added
+]
+
+{ #category : 'tier-up' }
+LLVMOrcEngine >> clearPendingTierUpQueue [
+
+	self lock critical: [
+		self pendingTierUpQueue removeAll.
+		self pendingTierUpSet removeAll ]
 ]
 
 { #category : 'system startup' }
 LLVMOrcEngine >> handleSessionStartUp [
 	"Invalidate all handles, cached plugin availability, and cached VM layout from a previous VM session after image snapshot/restart."
 
+	self disableAutoCompileOnIdle.
 	self lock critical: [
 		activeUnits values do: [ :u | u markRetired ].
 		installedBySlot values do: [ :m | m markRetired ].
 		activeUnits := Dictionary new.
 		installedBySlot := Dictionary new.
+		self pendingTierUpQueue removeAll.
+		self pendingTierUpSet removeAll.
 		installsInFlight := 0.
 		cachedLayout := nil.
 		cachedLayoutSession := nil.
@@ -367,8 +477,23 @@ LLVMOrcEngine >> initialize [
 	installedBySlot := Dictionary new.
 	hooksInstalled := false.
 	autoCompilePragmas := false.
+	autoTierUp := false.
+	autoCompileOnIdle := false.
+	pendingTierUpQueue := OrderedCollection new.
+	pendingTierUpSet := IdentitySet new.
+	tierUpProcess := nil.
+	tierUpStopSemaphore := nil.
+	tierUpBudget := 4.
+	tierUpIdleDelayMs := 50.
+	tierUpOptLevel := 2.
 	installsInFlight := 0.
 	self installSystemHooks
+]
+
+{ #category : 'testing' }
+LLVMOrcEngine >> isAutoCompileOnIdleEnabled [
+
+	^ autoCompileOnIdle == true
 ]
 
 { #category : 'system hooks' }
@@ -501,11 +626,13 @@ LLVMOrcEngine >> methodSortKeyFor: aCompiledMethod [
 { #category : 'system hooks' }
 LLVMOrcEngine >> onClassRemoved: anAnnouncement [
 
-	(self installsInFlight = 0 and: [ installedBySlot isEmpty ]) ifTrue: [ ^ self ].
+	(self installsInFlight = 0 and: [
+		 installedBySlot isEmpty and: [
+			 pendingTierUpQueue isNil or: [ pendingTierUpQueue isEmpty ] ] ]) ifTrue: [ ^ self ].
 	self lock critical: [
-		| affectedBehaviors pkg matches |
-		installedBySlot isEmpty ifTrue: [ ^ self ].
-		self isAvailable ifFalse: [ ^ self ].
+		| affectedBehaviors pkg matches hasLiveSlots |
+		hasLiveSlots := installedBySlot isEmpty not.
+		(hasLiveSlots not and: [ self pendingTierUpQueue isEmpty ]) ifTrue: [ ^ self ].
 		anAnnouncement ifNil: [ ^ self ].
 		affectedBehaviors := IdentitySet new.
 		pkg := nil.
@@ -522,6 +649,8 @@ LLVMOrcEngine >> onClassRemoved: anAnnouncement [
 			(pkg notNil and: [ pkg respondsTo: #definedClasses ]) ifTrue: [
 				pkg definedClasses do: [ :each |
 					self addBehaviorAndClassSide: each to: affectedBehaviors ] ] ].
+		self prunePendingQueueForBehaviors: affectedBehaviors package: pkg.
+		(hasLiveSlots and: [ self isAvailable ]) ifFalse: [ ^ self ].
 		matches := (installedBySlot values select: [ :im |
 			            im isValid and: [
 				            (affectedBehaviors includes: im methodClass)
@@ -544,10 +673,15 @@ LLVMOrcEngine >> onClassRemoved: anAnnouncement [
 LLVMOrcEngine >> onMethodChanged: anAnnouncement [
 
 	(self installsInFlight = 0 and: [
-		 installedBySlot isEmpty and: [ autoCompilePragmas ~= true ] ]) ifTrue: [ ^ self ].
+		 installedBySlot isEmpty and: [
+			 autoCompilePragmas ~= true and: [
+				 autoTierUp ~= true and: [
+					 pendingTierUpQueue isNil or: [ pendingTierUpQueue isEmpty ] ] ] ] ]) ifTrue: [ ^ self ].
 	self lock critical: [
 		| oldMethod newMethod |
-		(installedBySlot isEmpty and: [ autoCompilePragmas ~= true ]) ifTrue: [ ^ self ].
+		(installedBySlot isEmpty and: [
+			 autoCompilePragmas ~= true and: [
+				 autoTierUp ~= true and: [ self pendingTierUpQueue isEmpty ] ] ]) ifTrue: [ ^ self ].
 		anAnnouncement ifNil: [ ^ self ].
 		oldMethod := nil.
 		newMethod := nil.
@@ -569,14 +703,347 @@ LLVMOrcEngine >> onMethodChanged: anAnnouncement [
 							ifFalse: [
 								(anAnnouncement respondsTo: #method)
 									ifTrue: [ oldMethod := anAnnouncement method ] ] ] ].
-		(oldMethod notNil and: [ installedBySlot isEmpty not ]) ifTrue: [
-			self retireMethodIfInstalled: oldMethod ].
-		(autoCompilePragmas == true and: [
-			 self isNativeAotPragmaMethod: newMethod ]) ifTrue: [
-			(self isAvailable and: [ self isEnabled ]) ifTrue: [
-				[ self compileAndInstall: newMethod ]
+		oldMethod ifNotNil: [
+			self removePendingMethod: oldMethod.
+			installedBySlot isEmpty ifFalse: [
+				self retireMethodIfInstalled: oldMethod ] ].
+		autoCompilePragmas == true
+			ifTrue: [
+				(self isNativeAotPragmaMethod: newMethod) ifTrue: [
+					(self isAvailable and: [ self isEnabled ]) ifTrue: [
+						[ self compileAndInstall: newMethod ]
+							on: Error
+							do: [ :ignore | ] ] ] ]
+			ifFalse: [
+				(autoTierUp == true and: [ self shouldAutoEnqueueMethod: newMethod ]) ifTrue: [
+					self enqueueForTierUp: newMethod ] ] ]
+]
+
+{ #category : 'tier-up' }
+LLVMOrcEngine >> pendingTierUpCount [
+
+	^ self lock critical: [ self pendingTierUpQueue size ]
+]
+
+{ #category : 'tier-up' }
+LLVMOrcEngine >> pendingTierUpMethods [
+
+	^ self lock critical: [ self pendingTierUpQueue asArray ]
+]
+
+{ #category : 'tier-up' }
+LLVMOrcEngine >> processPendingTierUps [
+	"Drain up to the default per-tick budget from the deferred tier-up queue."
+
+	^ self processPendingTierUps: self tierUpBudget
+]
+
+{ #category : 'tier-up' }
+LLVMOrcEngine >> processPendingTierUps: maxCountInteger [
+	"Drain up to maxCountInteger queued methods in FIFO order, skipping obsolete/removed/installed methods."
+
+	| budget batch summary remaining |
+	budget := (maxCountInteger ifNil: [ 0 ]) max: 0.
+	batch := OrderedCollection new.
+	self lock critical: [
+		| queue set |
+		queue := self pendingTierUpQueue.
+		set := self pendingTierUpSet.
+		[ batch size < budget and: [ queue isNotEmpty ] ] whileTrue: [
+			| nextM |
+			nextM := queue removeFirst.
+			set remove: nextM ifAbsent: [ ].
+			batch add: nextM ] ].
+	summary := self promoteMethods: batch optLevel: self tierUpOptLevel.
+	remaining := self pendingTierUpCount.
+	summary at: #remaining put: remaining.
+	^ summary
+]
+
+{ #category : 'tier-up' }
+LLVMOrcEngine >> promoteHotMethods [
+	"Safely promote up to 32 discovered hot/pragma/fast-loop methods to ORC AOT."
+
+	^ self promoteHotMethods: 32
+]
+
+{ #category : 'tier-up' }
+LLVMOrcEngine >> promoteHotMethods: aCollectionOrPackageOrLimit [
+	"Promote either an explicit method collection, a package name, or up to N discovered hot/pragma/fast-loop methods."
+
+	aCollectionOrPackageOrLimit isInteger ifTrue: [
+		^ self promoteMethods: (self discoveredHotMethodsLimit: aCollectionOrPackageOrLimit) ].
+	aCollectionOrPackageOrLimit isString ifTrue: [
+		^ self promotePackageNamed: aCollectionOrPackageOrLimit ].
+	^ self promoteMethods: aCollectionOrPackageOrLimit
+]
+
+{ #category : 'tier-up' }
+LLVMOrcEngine >> promoteMethods: aMethodCollection [
+
+	^ self promoteMethods: aMethodCollection optLevel: self tierUpOptLevel
+]
+
+{ #category : 'tier-up' }
+LLVMOrcEngine >> promoteMethods: aMethodCollection optLevel: optLevel [
+	"Safely compile and install each eligible, valid, not-already-installed method in aMethodCollection,
+	returning a Dictionary with #compiled -> N, #skipped -> M, #failed -> K."
+
+	| compiledCount skippedCount failedCount compiledMethods skippedDetails failedDetails pluginReady |
+	compiledCount := 0.
+	skippedCount := 0.
+	failedCount := 0.
+	compiledMethods := OrderedCollection new.
+	skippedDetails := OrderedCollection new.
+	failedDetails := OrderedCollection new.
+	pluginReady := self isAvailable and: [ self isEnabled ].
+
+	aMethodCollection do: [ :method |
+		self lock critical: [
+			(self isMethodValidForTierUp: method)
+				ifFalse: [
+					skippedCount := skippedCount + 1.
+					skippedDetails add: method -> 'obsolete, uninstalled, or not a CompiledMethod' ]
+				ifTrue: [
+					(self isMethodAlreadyInstalled: method)
+						ifTrue: [
+							skippedCount := skippedCount + 1.
+							skippedDetails add: method -> 'already installed' ]
+						ifFalse: [
+							pluginReady
+								ifFalse: [
+									skippedCount := skippedCount + 1.
+									skippedDetails add: method -> (self isAvailable
+											 ifTrue: [ 'ORC engine is disabled' ]
+											 ifFalse: [ 'LLVMOrcPlugin is not available' ]) ]
+								ifTrue: [
+									[
+										| installed |
+										installed := self compileAndInstall: method optLevel: optLevel.
+										compiledCount := compiledCount + 1.
+										compiledMethods add: installed ]
+										on: Error
+										do: [ :ex |
+											| reason |
+											reason := (ex messageText ifNil: [ '' ]) ifEmpty: [ ex class name asString ].
+											(ex isKindOf: LLVMOrcUnsupportedMethod)
+												ifTrue: [
+													skippedCount := skippedCount + 1.
+													skippedDetails add: method -> reason ]
+												ifFalse: [
+													failedCount := failedCount + 1.
+													failedDetails add: method -> reason ] ] ] ] ] ].
+		Processor yield ].
+
+	^ Dictionary new
+		  at: #compiled put: compiledCount;
+		  at: #skipped put: skippedCount;
+		  at: #failed put: failedCount;
+		  at: #compiledMethods put: compiledMethods;
+		  at: #skippedDetails put: skippedDetails;
+		  at: #failedDetails put: failedDetails;
+		  yourself
+]
+
+{ #category : 'tier-up' }
+LLVMOrcEngine >> promotePackageNamed: aPackageNameString [
+
+	^ self promotePackageNamed: aPackageNameString optLevel: self tierUpOptLevel
+]
+
+{ #category : 'tier-up' }
+LLVMOrcEngine >> promotePackageNamed: aPackageNameString optLevel: optLevel [
+
+	^ self promoteMethods: (self discoveredMethodsInPackageNamed: aPackageNameString) optLevel: optLevel
+]
+
+{ #category : 'tier-up' }
+LLVMOrcEngine >> promotePragmaMethods [
+
+	^ self promotePragmaMethodsOptLevel: self tierUpOptLevel
+]
+
+{ #category : 'tier-up' }
+LLVMOrcEngine >> promotePragmaMethodsOptLevel: optLevel [
+
+	^ self promoteMethods: self discoveredNativePragmaMethods optLevel: optLevel
+]
+
+{ #category : 'private - tier-up' }
+LLVMOrcEngine >> discoveredHotMethodsLimit: limitInteger [
+
+	| limit seen out fastRoots |
+	limit := (limitInteger ifNil: [ 0 ]) max: 0.
+	limit = 0 ifTrue: [ ^ #(  ) ].
+	seen := IdentitySet new.
+	out := OrderedCollection new.
+	fastRoots := {
+		             (Collection -> #inject:into:).
+		             (SequenceableCollection -> #do:).
+		             (Number -> #to:do:).
+		             (Dictionary -> #associationsDo:).
+		             (Dictionary -> #keysAndValuesDo:).
+		             (Point -> #+).
+		             (Point -> #-) }.
+	fastRoots do: [ :pair |
+		out size < limit ifTrue: [
+			(pair key compiledMethodAt: pair value ifAbsent: [ nil ]) ifNotNil: [ :m |
+				((seen includes: m) not and: [
+					 (self isMethodValidForTierUp: m) and: [ (self isMethodAlreadyInstalled: m) not ] ]) ifTrue: [
+					seen add: m.
+					out add: m ] ] ] ].
+	self discoveredNativePragmaMethods do: [ :m |
+		out size < limit ifTrue: [
+			((seen includes: m) not and: [
+				 (self isMethodValidForTierUp: m) and: [ (self isMethodAlreadyInstalled: m) not ] ]) ifTrue: [
+				seen add: m.
+				out add: m ] ] ].
+	^ out
+]
+
+{ #category : 'private - tier-up' }
+LLVMOrcEngine >> discoveredMethodsInPackageNamed: aPackageNameString [
+
+	| pkg |
+	pkg := self packageNamed: aPackageNameString.
+	^ (pkg methods select: [ :each |
+		   each notNil and: [ each isCompiledMethod ] ]) sorted: [ :a :b |
+		  (self methodSortKeyFor: a) <= (self methodSortKeyFor: b) ]
+]
+
+{ #category : 'private - tier-up' }
+LLVMOrcEngine >> discoveredNativePragmaMethods [
+
+	| methods |
+	methods := OrderedCollection new.
+	Smalltalk globals allClassesAndTraits do: [ :classOrTrait |
+		{ classOrTrait. classOrTrait classSide } do: [ :behavior |
+			behavior localMethods do: [ :method |
+				(self isNativeAotPragmaMethod: method) ifTrue: [
+					methods add: method ] ] ] ].
+	^ methods sorted: [ :a :b |
+		  (self methodSortKeyFor: a) <= (self methodSortKeyFor: b) ]
+]
+
+{ #category : 'private - tier-up' }
+LLVMOrcEngine >> hasJitEagerPragma: aCompiledMethod [
+
+	(aCompiledMethod notNil and: [ aCompiledMethod isCompiledMethod ]) ifFalse: [ ^ false ].
+	^ aCompiledMethod pragmas anySatisfy: [ :p |
+		  p selector == #llvmJit:
+			  and: [ p arguments isNotEmpty and: [ p arguments first == #eager ] ] ]
+]
+
+{ #category : 'private - tier-up' }
+LLVMOrcEngine >> isMethodAlreadyInstalled: aCompiledMethod [
+
+	^ self lock critical: [
+		  installedBySlot values anySatisfy: [ :im |
+			  im isValid and: [ im method == aCompiledMethod ] ] ]
+]
+
+{ #category : 'private - tier-up' }
+LLVMOrcEngine >> isMethodValidForTierUp: aCompiledMethod [
+
+	| cls sel |
+	aCompiledMethod ifNil: [ ^ false ].
+	aCompiledMethod isCompiledMethod ifFalse: [ ^ false ].
+	((aCompiledMethod respondsTo: #isCompiledBlock) and: [ aCompiledMethod isCompiledBlock ])
+		ifTrue: [ ^ false ].
+	cls := aCompiledMethod methodClass.
+	cls ifNil: [ ^ false ].
+	((cls respondsTo: #isObsolete) and: [ cls isObsolete ]) ifTrue: [ ^ false ].
+	sel := aCompiledMethod selector.
+	sel ifNil: [ ^ false ].
+	^ (cls compiledMethodAt: sel ifAbsent: [ nil ]) == aCompiledMethod
+]
+
+{ #category : 'private - tier-up' }
+LLVMOrcEngine >> pendingTierUpQueue [
+
+	^ pendingTierUpQueue ifNil: [ pendingTierUpQueue := OrderedCollection new ]
+]
+
+{ #category : 'private - tier-up' }
+LLVMOrcEngine >> pendingTierUpSet [
+
+	^ pendingTierUpSet ifNil: [ pendingTierUpSet := IdentitySet new ]
+]
+
+{ #category : 'private - tier-up' }
+LLVMOrcEngine >> prunePendingQueueForBehaviors: affectedBehaviors package: pkgOrNil [
+
+	| queue set kept |
+	queue := self pendingTierUpQueue.
+	queue isEmpty ifTrue: [ ^ self ].
+	set := self pendingTierUpSet.
+	kept := queue reject: [ :m |
+		        | cls drop |
+		        cls := m methodClass.
+		        drop := (self isMethodValidForTierUp: m) not
+			                or: [ (affectedBehaviors includes: cls)
+			                or: [ pkgOrNil notNil and: [ (m respondsTo: #package) and: [ m package == pkgOrNil ] ] ] ].
+		        drop ifTrue: [ set remove: m ifAbsent: [ ] ].
+		        drop ].
+	pendingTierUpQueue := kept
+]
+
+{ #category : 'private - tier-up' }
+LLVMOrcEngine >> removePendingMethod: aCompiledMethod [
+
+	| queue set |
+	queue := self pendingTierUpQueue.
+	queue isEmpty ifTrue: [ ^ self ].
+	set := self pendingTierUpSet.
+	(set includes: aCompiledMethod) ifFalse: [ ^ self ].
+	set remove: aCompiledMethod ifAbsent: [ ].
+	pendingTierUpQueue := queue reject: [ :each | each == aCompiledMethod ]
+]
+
+{ #category : 'private - tier-up' }
+LLVMOrcEngine >> shouldAutoEnqueueMethod: aCompiledMethod [
+
+	(self isMethodValidForTierUp: aCompiledMethod) ifFalse: [ ^ false ].
+	^ (self isNativeAotPragmaMethod: aCompiledMethod)
+		  or: [ self hasJitEagerPragma: aCompiledMethod ]
+]
+
+{ #category : 'private - tier-up' }
+LLVMOrcEngine >> tierUpBudget [
+
+	^ tierUpBudget ifNil: [ tierUpBudget := 4 ]
+]
+
+{ #category : 'private - tier-up' }
+LLVMOrcEngine >> tierUpIdleDelayMs [
+
+	^ tierUpIdleDelayMs ifNil: [ tierUpIdleDelayMs := 50 ]
+]
+
+{ #category : 'private - tier-up' }
+LLVMOrcEngine >> tierUpOptLevel [
+
+	^ tierUpOptLevel ifNil: [ tierUpOptLevel := 2 ]
+]
+
+{ #category : 'private - tier-up' }
+LLVMOrcEngine >> tierUpWorkerLoop [
+
+	| startSession stopSem |
+	startSession := Smalltalk session.
+	stopSem := self lock critical: [ tierUpStopSemaphore ].
+	[ autoCompileOnIdle == true and: [ Smalltalk session == startSession ] ] whileTrue: [
+		stopSem
+			ifNotNil: [ stopSem waitTimeoutMilliseconds: self tierUpIdleDelayMs ]
+			ifNil: [ (Delay forMilliseconds: self tierUpIdleDelayMs) wait ].
+		1 to: self tierUpBudget do: [ :ignored |
+			(autoCompileOnIdle == true and: [
+				 Smalltalk session == startSession and: [ self pendingTierUpCount > 0 ] ]) ifTrue: [
+				[ self processPendingTierUps: 1 ]
 					on: Error
-					do: [ :ignore | ] ] ] ]
+					do: [ :ignore | ] ] ] ].
+	self lock critical: [
+		tierUpProcess == Processor activeProcess ifTrue: [ tierUpProcess := nil ] ]
 ]
 
 { #category : 'private' }

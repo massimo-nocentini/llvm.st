@@ -88,6 +88,30 @@ LLVMAOTRuntimeABI class >> declareReturnOn: anLLVMModule [
 		  attributes: 'cold noinline nounwind'
 ]
 
+{ #category : 'lowering' }
+LLVMAOTRuntimeABI class >> emitStackLimitOrWasmHeartbeatCheckOn: builder module: mod layout: targetLayout spCur: spCur limPtr: limPtr decrement: stepInt [
+	"Return an `i1` indicating event/heartbeat poll is due.
+	 On Wasm (`isWasm`), decrement global `@ioHeartbeatPollCountdown` by `stepInt` and OR `(< 0)` with non-volatile `stackLimitPtr` check;
+	 on native, emit volatile `load volatile ptr` from `stackLimitPtr`."
+
+	| lim ovf |
+	targetLayout isWasm ifTrue: [
+		| hbGlobal hbc hbd hbdue |
+		hbGlobal := mod
+			            declareExternalGlobal: 'ioHeartbeatPollCountdown'
+			            type: LLVMType i32
+			            align: 4.
+		hbc := builder load: LLVMType i32 from: hbGlobal align: 4.
+		hbd := builder sub: hbc and: (LLVMValue i32: stepInt).
+		builder store: hbd to: hbGlobal align: 4.
+		hbdue := builder icmp: #slt lhs: hbd rhs: (LLVMValue i32: 0).
+		lim := builder load: LLVMType ptr from: limPtr align: 8.
+		ovf := builder icmp: #ult lhs: spCur rhs: lim.
+		^ builder or: hbdue and: ovf ].
+	lim := builder loadVolatile: LLVMType ptr from: limPtr align: 8.
+	^ builder icmp: #ult lhs: spCur rhs: lim
+]
+
 { #category : 'hashing' }
 LLVMAOTRuntimeABI class >> fnv1a64ForHeaderOop: headerOop bytecodes: aByteArray [
 	"Exact 64-bit FNV-1a key matching pharo-vm Pass 3 AOT and LLVMOrcPlugin."
