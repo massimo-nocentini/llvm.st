@@ -33,16 +33,20 @@ BaselineOfLLVM >> baseline: spec [
 			package: 'LLVM-Compiler';
 			package: 'LLVM-IR';
 			package: 'LLVM-AOT' with: [ spec requires: #( 'LLVM-IR' ) ];
+			package: 'LLVM-VMBackend' with: [ spec requires: #( 'LLVM-IR' 'LLVM-AOT' ) ];
 			package: 'LLVM-Orc' with: [ spec requires: #( 'LLVM-AOT' ) ];
 			package: 'LLVM-Compiler-Tests'
 			with: [ spec requires: #( 'LLVM-Compiler' ) ];
 			package: 'LLVM-Orc-Tests'
-			with: [ spec requires: #( 'LLVM-Orc' 'LLVM-Compiler' ) ].
+			with: [ spec requires: #( 'LLVM-Orc' 'LLVM-Compiler' ) ];
+			package: 'LLVM-VMBackend-Tests'
+			with: [ spec requires: #( 'LLVM-VMBackend' ) ].
 		spec
 			group: 'IR' with: #( 'LLVM-IR' );
 			group: 'AOT' with: #( 'LLVM-AOT' );
+			group: 'VMBackend' with: #( 'LLVM-VMBackend' );
 			group: 'Orc' with: #( 'LLVM-Orc' );
-			group: 'Core' with: #( 'LLVM-Compiler' 'LLVM-IR' 'LLVM-AOT' 'LLVM-Orc' );
-			group: 'Tests' with: #( 'LLVM-Compiler-Tests' 'LLVM-Orc-Tests' );
+			group: 'Core' with: #( 'LLVM-Compiler' 'LLVM-IR' 'LLVM-AOT' 'LLVM-VMBackend' 'LLVM-Orc' );
+			group: 'Tests' with: #( 'LLVM-Compiler-Tests' 'LLVM-Orc-Tests' 'LLVM-VMBackend-Tests' );
 			group: 'default' with: #( 'Core' 'Tests' ) ]
 ]
