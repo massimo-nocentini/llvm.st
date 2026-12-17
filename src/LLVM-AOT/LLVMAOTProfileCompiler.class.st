@@ -26,6 +26,13 @@ Class {
 	#package : 'LLVM-AOT'
 }
 
+{ #category : 'constants' }
+LLVMAOTProfileCompiler class >> maxEntries [
+	"Hard upper bound on Pass 3 AOT table entries matching compile-time table & chunk budget."
+
+	^ 512
+]
+
 { #category : 'compiling' }
 LLVMAOTProfileCompiler class >> compileMethods: aCollection targetLayout: aTargetLayout [
 
@@ -132,6 +139,91 @@ LLVMAOTProfileCompiler >> appendEntry: rec toModuleStream: s separator: sepStrin
 	s nextPutAll: ' ; pin='; print: pinFlag; lf
 ]
 
+{ #category : 'private - metadata' }
+LLVMAOTProfileCompiler >> annotateMethodDebugInfo: mIr fnName: fnName displayName: displayName methodLine: methodLine intoMetadataNodes: mdNodes [
+	"Attach LLVM DWARF !DISubprogram + per-bytecode-PC !DILocation metadata to @fnName (matching _annotate_method_debug_info in lower_pass3_aot.py)."
+
+	| spId escDisp escLink locCache getLoc lines out inFn inSwitch curLine fnHdrNeedle lf |
+	spId := mdNodes size.
+	escDisp := LLVMIRPrinter escapeIRString: displayName.
+	escLink := LLVMIRPrinter escapeIRString: fnName.
+	mdNodes add:
+		'distinct !DISubprogram(name: "' , escDisp , '", linkageName: "' , escLink
+		, '", scope: !2, file: !2, line: ' , methodLine asString
+		, ', type: !4, scopeLine: ' , methodLine asString
+		, ', flags: DIFlagPrototyped, spFlags: DISPFlagLocalToUnit | DISPFlagDefinition | DISPFlagOptimized, unit: !3)'.
+
+	locCache := Dictionary new.
+	getLoc := [ :lineNo |
+	          locCache at: lineNo ifAbsentPut: [
+		          | lid |
+		          lid := mdNodes size.
+		          mdNodes add:
+			          '!DILocation(line: ' , lineNo asString , ', column: 1, scope: !' , spId asString , ')'.
+		          lid ] ].
+
+	lf := Character lf.
+	lines := self splitLinesLF: mIr.
+	out := WriteStream on: (String new: mIr size + 256).
+	inFn := false.
+	inSwitch := false.
+	curLine := 1.
+	fnHdrNeedle := '@' , (LLVMIRPrinter formatIdentifier: fnName) , '('.
+
+	lines do: [ :ln |
+		| s handled |
+		s := ln trimBoth.
+		handled := false.
+		inFn ifFalse: [
+			((s beginsWith: 'define ') and: [ (s includesSubstring: fnHdrNeedle) and: [ s endsWith: '{' ] ])
+				ifTrue: [
+					| prefix |
+					inFn := true.
+					curLine := 1.
+					prefix := (ln copyFrom: 1 to: ln size - 1) trimRight.
+					out nextPutAll: prefix; nextPutAll: ' !dbg !'; print: spId; nextPutAll: ' {'; nextPut: lf ]
+				ifFalse: [ out nextPutAll: ln; nextPut: lf ].
+			handled := true ].
+
+		(handled not and: [ s = '}' ]) ifTrue: [
+			inFn := false.
+			inSwitch := false.
+			out nextPutAll: ln; nextPut: lf.
+			handled := true ].
+
+		(handled not and: [ s isEmpty or: [ s beginsWith: ';' ] ]) ifTrue: [
+			out nextPutAll: ln; nextPut: lf.
+			handled := true ].
+
+		(handled not and: [ (ln beginsWith: ' ') not and: [ s endsWith: ':' ] ]) ifTrue: [
+			(self extractPcFromLabelLine: s) ifNotNil: [ :pcVal |
+				curLine := pcVal + 1 ].
+			out nextPutAll: ln; nextPut: lf.
+			handled := true ].
+
+		(handled not and: [ inSwitch ]) ifTrue: [
+			s = ']'
+				ifTrue: [
+					| lid |
+					inSwitch := false.
+					lid := getLoc value: curLine.
+					out nextPutAll: ln; nextPutAll: ', !dbg !'; print: lid; nextPut: lf ]
+				ifFalse: [ out nextPutAll: ln; nextPut: lf ].
+			handled := true ].
+
+		(handled not and: [ (s beginsWith: 'switch ') and: [ s endsWith: '[' ] ]) ifTrue: [
+			inSwitch := true.
+			out nextPutAll: ln; nextPut: lf.
+			handled := true ].
+
+		handled ifFalse: [
+			| lid |
+			lid := getLoc value: curLine.
+			out nextPutAll: ln; nextPutAll: ', !dbg !'; print: lid; nextPut: lf ] ].
+
+	^ out contents
+]
+
 { #category : 'private - lowering' }
 LLVMAOTProfileCompiler >> assembleModuleIRFromBatch: batch [
 
@@ -145,7 +237,10 @@ LLVMAOTProfileCompiler >> assembleModuleIRFromBatch: batch [
 		maxBcLen: bloomInfo second
 		useJit: (batch at: #useJit)
 		on: s.
-	self writeModuleMetadataNodes: (batch at: #mergedMetadataNodes) on: s.
+	self
+		writeModuleMetadataNodes: (batch at: #mergedMetadataNodes)
+		debugInfo: (batch at: #debugInfo)
+		on: s.
 	^ s contents
 ]
 
@@ -169,7 +264,8 @@ LLVMAOTProfileCompiler >> buildEntry0StubNamed: mid callingConvention: ccString 
 { #category : 'private - lowering' }
 LLVMAOTProfileCompiler >> collectFromModule: mod expectedFnName: expectedFnName intoBatch: batch [
 
-	| idMap emittedFnNames sharedHelpers methodFunctions |
+	| isWasm idMap emittedFnNames sharedHelpers methodFunctions |
+	isWasm := (batch at: #layout) isWasm.
 	mod globals do: [ :gLine |
 		self
 			registerUniqueLine: gLine
@@ -177,7 +273,9 @@ LLVMAOTProfileCompiler >> collectFromModule: mod expectedFnName: expectedFnName 
 			seen: (batch at: #seenGlobals) ].
 	mod declarations do: [ :dLine |
 		self
-			registerUniqueLine: dLine
+			registerUniqueLine: (isWasm
+					 ifTrue: [ self stripNoUnwindFromDeclLine: dLine ]
+					 ifFalse: [ dLine ])
 			into: (batch at: #fnDecls)
 			seen: (batch at: #seenDecls) ].
 
@@ -194,36 +292,83 @@ LLVMAOTProfileCompiler >> collectFromModule: mod expectedFnName: expectedFnName 
 				(emittedFnNames includes: fnName) ifTrue: [
 					self error: 'Duplicate lowered AOT function name: ' , fnName ].
 				emittedFnNames add: fnName.
-				rendered := self printFunction: fn remappingMetadataWith: idMap.
+				rendered := self
+					            printFunction: fn
+					            remappingMetadataWith: idMap
+					            stripNoUnwind: isWasm.
 				methodFunctions add: rendered ]
 			ifFalse: [
 				(emittedFnNames includes: fnName) ifFalse: [
 					emittedFnNames add: fnName.
-					rendered := self printFunction: fn remappingMetadataWith: idMap.
+					rendered := self
+						            printFunction: fn
+						            remappingMetadataWith: idMap
+						            stripNoUnwind: isWasm.
 					sharedHelpers add: rendered ] ] ]
 ]
 
 { #category : 'compiling' }
 LLVMAOTProfileCompiler >> compileItems: aCollection defaultFilterByTarget: defaultFilterBool [
 
-	| batch filterByTarget skipMissing |
-	batch := self newBatchState.
+	^ self
+		  compileItems: aCollection
+		  defaultFilterByTarget: defaultFilterBool
+		  defaultDeduplicate: true
+		  strictProfileMode: false
+]
+
+{ #category : 'compiling' }
+LLVMAOTProfileCompiler >> compileItems: aCollection defaultFilterByTarget: defaultFilterBool defaultDeduplicate: defaultDeduplicateBool strictProfileMode: strictProfileBool [
+
+	| batch filterByTarget skipMissing maxEntries deduplicate skipUnsupported preSeenKeys resolvedSpecs |
+	batch := self
+		         newBatchStateWithDefaultDeduplicate: defaultDeduplicateBool
+		         strictProfileMode: strictProfileBool.
 	filterByTarget := (self optionAt: #filterByTarget ifAbsent: [ defaultFilterBool ]) == true.
 	skipMissing := (self optionAt: #skipMissing ifAbsent: [ false ]) == true.
+	maxEntries := batch at: #maxEntries.
+	deduplicate := batch at: #deduplicate.
+	skipUnsupported := batch at: #skipUnsupported.
 
 	compiledEntries := OrderedCollection new.
 	skipped := OrderedCollection new.
-
-	self seedHeaderDeclsIntoBatch: batch.
+	preSeenKeys := Set new.
+	resolvedSpecs := OrderedCollection new.
 
 	aCollection do: [ :item |
-		| spec |
+		| spec keep |
 		spec := self
 			        resolveEntrySpecFromItem: item
 			        filterByTarget: filterByTarget
-			        skipMissing: skipMissing.
+			        skipMissing: skipMissing
+			        batch: batch.
 		spec ifNotNil: [
-			self lowerAndAppendSpec: spec intoBatch: batch ] ].
+			keep := true.
+			deduplicate ifTrue: [
+				| method |
+				method := spec at: #method.
+				(method isCompiledMethod or: [ method isKindOf: LLVMAOTMethodSpec ]) ifTrue: [
+					| hd bc dedupKey |
+					hd := (method isKindOf: LLVMAOTMethodSpec)
+						      ifTrue: [ method headerOop ]
+						      ifFalse: [ LLVMAOTFrameModel headerOopForMethod: method ].
+					bc := self bytecodesOfMethodOrSpec: method.
+					dedupKey := hd -> bc.
+					(preSeenKeys includes: dedupKey)
+						ifTrue: [ keep := false ]
+						ifFalse: [ preSeenKeys add: dedupKey ] ] ].
+			keep ifTrue: [
+				(skipUnsupported not and: [ resolvedSpecs size >= maxEntries ]) ifTrue: [
+					self error:
+						'Pass 3 AOT entry limit (' , maxEntries asString , ') exceeded at '
+						, (spec at: #displayName) ].
+				resolvedSpecs add: spec ] ] ].
+
+	self seedHeaderDeclsIntoBatch: batch.
+	self seedSharedPass3HelpersIntoBatch: batch.
+
+	resolvedSpecs do: [ :spec |
+		self lowerAndAppendSpec: spec intoBatch: batch ].
 
 	irString := self assembleModuleIRFromBatch: batch.
 	^ irString
@@ -232,7 +377,11 @@ LLVMAOTProfileCompiler >> compileItems: aCollection defaultFilterByTarget: defau
 { #category : 'compiling' }
 LLVMAOTProfileCompiler >> compileMethods: aCollection [
 
-	^ self compileItems: aCollection defaultFilterByTarget: false
+	^ self
+		  compileItems: aCollection
+		  defaultFilterByTarget: false
+		  defaultDeduplicate: true
+		  strictProfileMode: false
 ]
 
 { #category : 'compiling' }
@@ -262,14 +411,20 @@ LLVMAOTProfileCompiler >> compileProfileDictionary: aProfileDictionary [
 		self error: 'Expected a Pass 3 AOT profile Dictionary' ].
 	(aProfileDictionary includesKey: 'format_version') ifTrue: [
 		fmt := aProfileDictionary at: 'format_version'.
-		fmt = 1 ifFalse: [
+		((fmt isKindOf: Boolean) not and: [ fmt isInteger and: [ fmt = 1 ] ]) ifFalse: [
 			self error: 'Unsupported AOT profile format_version: ' , fmt printString ] ].
 	rawMethods := aProfileDictionary
 		              at: 'methods'
 		              ifAbsent: [ self error: 'AOT profile dictionary missing "methods" array' ].
-	(rawMethods isCollection and: [ rawMethods isSequenceable and: [ rawMethods isString not ] ])
+	(rawMethods isCollection and: [
+		 rawMethods isSequenceable and: [
+			 rawMethods isString not and: [ (rawMethods isKindOf: ByteArray) not ] ] ])
 		ifFalse: [ self error: 'AOT profile "methods" field must be an array' ].
-	^ self compileItems: rawMethods defaultFilterByTarget: true
+	^ self
+		  compileItems: rawMethods
+		  defaultFilterByTarget: true
+		  defaultDeduplicate: false
+		  strictProfileMode: true
 ]
 
 { #category : 'compiling' }
@@ -292,7 +447,11 @@ LLVMAOTProfileCompiler >> compileProfileDictionary: aProfileDictionary targetLay
 { #category : 'compiling' }
 LLVMAOTProfileCompiler >> compileProfileExporter: anExporter [
 
-	^ self compileItems: anExporter entries defaultFilterByTarget: true
+	^ self
+		  compileItems: anExporter entries
+		  defaultFilterByTarget: true
+		  defaultDeduplicate: false
+		  strictProfileMode: true
 ]
 
 { #category : 'compiling' }
@@ -408,6 +567,14 @@ LLVMAOTProfileCompiler >> effectiveTargetTripleFor: layout [
 ]
 
 { #category : 'private - helpers' }
+LLVMAOTProfileCompiler >> bytecodesOfMethodOrSpec: aMethodOrSpec [
+
+	(aMethodOrSpec isKindOf: LLVMAOTMethodSpec) ifTrue: [
+		^ aMethodOrSpec bytecodes ].
+	^ self extractBytecodesFromMethod: aMethodOrSpec
+]
+
+{ #category : 'private - helpers' }
 LLVMAOTProfileCompiler >> extractBytecodesFromMethod: aCompiledMethod [
 
 	| start end bc |
@@ -418,6 +585,22 @@ LLVMAOTProfileCompiler >> extractBytecodesFromMethod: aCompiledMethod [
 	start to: end do: [ :i |
 		bc at: i - start + 1 put: (aCompiledMethod at: i) ].
 	^ bc
+]
+
+{ #category : 'private - resolution' }
+LLVMAOTProfileCompiler >> extractOverridesFromMethodSpec: aMethodSpec [
+
+	| overrides |
+	overrides := Dictionary new.
+	aMethodSpec specializations isNotEmpty ifTrue: [
+		overrides at: #specializations put: aMethodSpec specializations ].
+	aMethodSpec unroll ifNotNil: [ :u |
+		overrides at: #unroll put: u ].
+	aMethodSpec vectorize ifTrue: [
+		overrides at: #vectorize put: true ].
+	aMethodSpec knownSendMap isNotEmpty ifTrue: [
+		overrides at: #knownSendMap put: aMethodSpec knownSendMap ].
+	^ overrides
 ]
 
 { #category : 'private - resolution' }
@@ -435,13 +618,67 @@ LLVMAOTProfileCompiler >> extractOverridesFromRecord: record [
 		overrides at: #vectorize put: ((record at: 'aot_vectorize') == true) ].
 	(record includesKey: 'known_send_literals') ifTrue: [
 		(record at: 'known_send_literals') ifNotNil: [ :ksels |
-			| kMap |
-			kMap := Dictionary new.
-			ksels do: [ :pair |
-				(pair isCollection and: [ pair size >= 2 ]) ifTrue: [
-					kMap at: pair first put: pair second ] ].
-			overrides at: #knownSendMap put: kMap ] ].
+			(ksels isCollection and: [ ksels isSequenceable and: [ ksels isString not ] ]) ifTrue: [
+				| kMap ok |
+				kMap := Dictionary new.
+				ok := true.
+				ksels do: [ :pair |
+					ok ifTrue: [
+						(pair isCollection and: [
+							 pair isSequenceable and: [
+								 pair isString not and: [
+									 pair size = 2 and: [
+										 (pair first isKindOf: Boolean) not and: [
+											 pair first isInteger and: [ pair second isString ] ] ] ] ] ])
+							ifTrue: [
+								| idx selSym kindPair |
+								idx := pair first.
+								selSym := Symbol findInterned: pair second.
+								kindPair := selSym ifNotNil: [ LLVMAOTRuntimeABI knownSendKindForSelector: selSym ].
+								(kindPair notNil and: [ (kMap includesKey: idx) not or: [ (kMap at: idx) = pair second ] ])
+									ifTrue: [ kMap at: idx put: pair second ]
+									ifFalse: [ ok := false ] ]
+							ifFalse: [ ok := false ] ] ].
+				ok ifTrue: [ overrides at: #knownSendMap put: kMap ] ] ] ].
 	^ overrides
+]
+
+{ #category : 'private - metadata' }
+LLVMAOTProfileCompiler >> extractPcFromLabelLine: aLabelString [
+	"Parse PC integer from `pc_<N>_...:` or `v<K>_pc_<N>_...:` label line, or return nil."
+
+	| s idx digStart digEnd |
+	aLabelString isEmpty ifTrue: [ ^ nil ].
+	s := (aLabelString endsWith: ':')
+		     ifTrue: [ aLabelString allButLast ]
+		     ifFalse: [ aLabelString ].
+	idx := 1.
+	(s size >= 4 and: [ s first = $v ]) ifTrue: [
+		| j |
+		j := 2.
+		[ j <= s size and: [ (s at: j) codePoint between: 48 and: 57 ] ] whileTrue: [
+			j := j + 1 ].
+		(j > 2 and: [ j <= s size and: [ (s at: j) = $_ ] ]) ifTrue: [
+			idx := j + 1 ] ].
+	((idx + 2 <= s size) and: [ (s copyFrom: idx to: idx + 2) = 'pc_' ]) ifFalse: [ ^ nil ].
+	digStart := idx + 3.
+	digEnd := digStart.
+	[ digEnd <= s size and: [ (s at: digEnd) codePoint between: 48 and: 57 ] ] whileTrue: [
+		digEnd := digEnd + 1 ].
+	(digEnd > digStart and: [ digEnd <= s size and: [ (s at: digEnd) = $_ ] ]) ifFalse: [ ^ nil ].
+	^ (s copyFrom: digStart to: digEnd - 1) asInteger
+]
+
+{ #category : 'private - helpers' }
+LLVMAOTProfileCompiler >> extractQuotedStringAfter: prefixString inLine: aLineString [
+
+	| trimmed start end |
+	trimmed := aLineString trimBoth.
+	(trimmed beginsWith: prefixString) ifFalse: [ ^ nil ].
+	start := prefixString size + 1.
+	end := trimmed indexOf: $" startingAt: start.
+	end = 0 ifTrue: [ ^ nil ].
+	^ trimmed copyFrom: start to: end - 1
 ]
 
 { #category : 'private - helpers' }
@@ -498,10 +735,15 @@ LLVMAOTProfileCompiler >> lowerAndAppendSpec: spec intoBatch: batch [
 	method := spec at: #method.
 	displayName := spec at: #displayName.
 
-	((batch at: #deduplicate) and: [ method isCompiledMethod ]) ifTrue: [
-		dedupKey := (LLVMAOTFrameModel headerOopForMethod: method)
-		            -> (bc := self extractBytecodesFromMethod: method).
-		((batch at: #seenKeys) includes: dedupKey) ifTrue: [ ^ self ] ].
+	(batch at: #deduplicate) ifTrue: [
+		(method isCompiledMethod or: [ method isKindOf: LLVMAOTMethodSpec ]) ifTrue: [
+			| hd |
+			hd := (method isKindOf: LLVMAOTMethodSpec)
+				      ifTrue: [ method headerOop ]
+				      ifFalse: [ LLVMAOTFrameModel headerOopForMethod: method ].
+			bc := self bytecodesOfMethodOrSpec: method.
+			dedupKey := hd -> bc.
+			((batch at: #seenKeys) includes: dedupKey) ifTrue: [ ^ self ] ] ].
 
 	mid := self nextMethodIdForSpec: spec intoBatch: batch.
 	lowering := self newLoweringForMethodId: mid overrides: (spec at: #overrides) batch: batch.
@@ -515,7 +757,7 @@ LLVMAOTProfileCompiler >> lowerAndAppendSpec: spec intoBatch: batch [
 					            ^ self ]
 				            ifFalse: [ ex pass ] ].
 
-	bc ifNil: [ bc := self extractBytecodesFromMethod: method ].
+	bc ifNil: [ bc := self bytecodesOfMethodOrSpec: method ].
 	dedupKey ifNil: [ dedupKey := artifact headerOop -> bc ].
 	(batch at: #seenKeys) add: dedupKey.
 	(batch at: #seenIds) add: mid.
@@ -524,6 +766,17 @@ LLVMAOTProfileCompiler >> lowerAndAppendSpec: spec intoBatch: batch [
 		collectFromModule: artifact module
 		expectedFnName: artifact functionName
 		intoBatch: batch.
+
+	(batch at: #debugInfo) ifTrue: [
+		| mFuncs annotated |
+		mFuncs := batch at: #methodFunctionStrings.
+		annotated := self
+			             annotateMethodDebugInfo: mFuncs last
+			             fnName: artifact functionName
+			             displayName: displayName
+			             methodLine: compiledEntries size + 1
+			             intoMetadataNodes: (batch at: #mergedMetadataNodes).
+		mFuncs at: mFuncs size put: annotated ].
 
 	(batch at: #useJit) ifTrue: [
 		(batch at: #methodFunctionStrings) add:
@@ -545,53 +798,99 @@ LLVMAOTProfileCompiler >> lowerAndAppendSpec: spec intoBatch: batch [
 LLVMAOTProfileCompiler >> mergeMetadataFromModule: aModule into: mergedMetadataNodes [
 	"Remap all non-llvmir.aot.entries numbered metadata nodes from `aModule` into `mergedMetadataNodes` and answer `oldId -> newId`."
 
-	| aotEntryIds rawNodes idMap |
+	| aotEntryIds rawNodes idMap allocatedOldIds |
 	aotEntryIds := Set new.
 	aModule namedMetadata do: [ :assoc |
 		assoc key = 'llvmir.aot.entries' ifTrue: [
 			aotEntryIds addAll: assoc value ] ].
 	rawNodes := aModule metadataNodes.
 	idMap := Dictionary new.
+	allocatedOldIds := OrderedCollection new.
 	0 to: rawNodes size - 1 do: [ :oldId |
 		(aotEntryIds includes: oldId) ifFalse: [
-			| newId |
-			newId := mergedMetadataNodes size.
-			idMap at: oldId put: newId.
-			mergedMetadataNodes add: nil ] ].
-	0 to: rawNodes size - 1 do: [ :oldId |
-		(idMap at: oldId ifAbsent: [ nil ]) ifNotNil: [ :newId |
-			| rewritten |
-			rewritten := self remapMetadataRefsIn: (rawNodes at: oldId + 1) using: idMap.
-			mergedMetadataNodes at: newId + 1 put: rewritten ] ].
+			| content |
+			content := rawNodes at: oldId + 1.
+			content = '!{!"branch_weights", i32 2000, i32 1}'
+				ifTrue: [ idMap at: oldId put: 0 ]
+				ifFalse: [
+					content = '!{!"branch_weights", i32 1, i32 2000}'
+						ifTrue: [ idMap at: oldId put: 1 ]
+						ifFalse: [
+							| newId |
+							newId := mergedMetadataNodes size.
+							idMap at: oldId put: newId.
+							allocatedOldIds add: oldId.
+							mergedMetadataNodes add: nil ] ] ] ].
+	allocatedOldIds do: [ :oldId |
+		| newId rewritten |
+		newId := idMap at: oldId.
+		rewritten := self remapMetadataRefsIn: (rawNodes at: oldId + 1) using: idMap.
+		mergedMetadataNodes at: newId + 1 put: rewritten ].
 	^ idMap
 ]
 
 { #category : 'private - lowering' }
 LLVMAOTProfileCompiler >> newBatchState [
 
-	| layout useJit b |
+	^ self
+		  newBatchStateWithDefaultDeduplicate: true
+		  strictProfileMode: false
+]
+
+{ #category : 'private - lowering' }
+LLVMAOTProfileCompiler >> newBatchStateWithDefaultDeduplicate: defaultDeduplicateBool strictProfileMode: strictProfileBool [
+
+	| layout useJit debugInfo headerPair mergedMd b |
 	layout := self effectiveTargetLayout.
-	layout address32 ifTrue: [
-		self error: 'address32 = true (i32 address locals) is not yet supported by pure-Smalltalk LLVMAOTProfileCompiler; use address32: false (wasm64)' ].
+	(layout address32 and: [ layout isWasm not ]) ifTrue: [
+		self error: 'address32 = true is only supported on WebAssembly targets' ].
+	debugInfo := (self optionAt: #debugInfo ifAbsent: [ false ]) == true.
+	(debugInfo and: [ layout isWasm ]) ifTrue: [
+		self error: '--debug-info is native-only (use -DWASM_LLVM_IR_NAMES=ON for WebAssembly)' ].
 	useJit := layout hasJit and: [ layout isWasm not ].
+	headerPair := self resolveTargetTripleAndDataLayoutFor: layout.
+
+	mergedMd := OrderedCollection new.
+	mergedMd add: '!{!"branch_weights", i32 2000, i32 1}'.
+	mergedMd add: '!{!"branch_weights", i32 1, i32 2000}'.
+	debugInfo ifTrue: [
+		| rawProf profFile profDir |
+		rawProf := (self optionAt: #profilePath ifAbsent: [ 'aot_profile.json' ]) asString.
+		profFile := LLVMIRPrinter escapeIRString: rawProf asFileReference basename.
+		profDir := LLVMIRPrinter escapeIRString:
+			           (self optionAt: #debugDirectory ifAbsent: [ '.' ]) asString.
+		mergedMd
+			add: '!DIFile(filename: "' , profFile , '", directory: "' , profDir , '")';
+			add: 'distinct !DICompileUnit(language: DW_LANG_C99, file: !2, producer: "Pharo LLVM-IR Pass 3 AOT", isOptimized: true, runtimeVersion: 0, emissionKind: FullDebug, splitDebugInlining: false, nameTableKind: None)';
+			add: '!DISubroutineType(types: !5)';
+			add: '!{}';
+			add: '!{i32 7, !"Dwarf Version", i32 4}';
+			add: '!{i32 2, !"Debug Info Version", i32 3}' ].
+
 	b := Dictionary new.
 	b at: #layout put: layout.
+	b at: #triple put: headerPair first.
+	b at: #dataLayout put: headerPair second.
 	b at: #useJit put: useJit.
+	b at: #debugInfo put: debugInfo.
+	b at: #strictProfileMode put: strictProfileBool == true.
+	b at: #warningStream put: (self optionAt: #warningStream ifAbsent: [ nil ]).
 	b at: #cc put: layout callingConventionName.
-	b at: #deduplicate put: ((self optionAt: #deduplicate ifAbsent: [ true ]) == true).
+	b at: #deduplicate put: ((self optionAt: #deduplicate ifAbsent: [ defaultDeduplicateBool ]) == true).
 	b at: #skipUnsupported put: ((self optionAt: #skipUnsupported ifAbsent: [ false ]) == true).
-	b at: #maxEntries put: (self optionAt: #maxEntries ifAbsent: [ LLVMAOTProfileExporter maxEntries ]).
+	b at: #maxEntries put: self validatedMaxEntries.
 	b at: #pinPolicy put: self validatedPinPolicy.
 	b at: #forceBailSupport put: ((self optionAt: #forceBailSupport ifAbsent: [ false ]) == true).
 	b at: #seenKeys put: Set new.
 	b at: #seenIds put: Set new.
+	b at: #seenProfileIds put: Set new.
 	b at: #globalDecls put: OrderedCollection new.
 	b at: #seenGlobals put: Set new.
 	b at: #fnDecls put: OrderedCollection new.
 	b at: #seenDecls put: Set new.
 	b at: #sharedHelperStrings put: OrderedCollection new.
 	b at: #methodFunctionStrings put: OrderedCollection new.
-	b at: #mergedMetadataNodes put: OrderedCollection new.
+	b at: #mergedMetadataNodes put: mergedMd.
 	b at: #emittedFnNames put: Set new.
 	^ b
 ]
@@ -656,7 +955,16 @@ LLVMAOTProfileCompiler >> options: aDictionaryOrNil [
 { #category : 'private - metadata' }
 LLVMAOTProfileCompiler >> printFunction: anLLVMFunction remappingMetadataWith: idMap [
 
-	| s |
+	^ self
+		  printFunction: anLLVMFunction
+		  remappingMetadataWith: idMap
+		  stripNoUnwind: false
+]
+
+{ #category : 'private - metadata' }
+LLVMAOTProfileCompiler >> printFunction: anLLVMFunction remappingMetadataWith: idMap stripNoUnwind: stripNoUnwindBool [
+
+	| s attrs |
 	s := WriteStream on: (String new: 512).
 	s nextPutAll: 'define '.
 	(anLLVMFunction linkage notNil and: [ anLLVMFunction linkage isNotEmpty ]) ifTrue: [
@@ -672,10 +980,13 @@ LLVMAOTProfileCompiler >> printFunction: anLLVMFunction remappingMetadataWith: i
 		i > 1 ifTrue: [ s nextPutAll: ', ' ].
 		s nextPutAll: arg typedOperand ].
 	s nextPut: $).
-	(anLLVMFunction attributes notNil and: [ anLLVMFunction attributes isNotEmpty ]) ifTrue: [
+	attrs := anLLVMFunction attributes.
+	(stripNoUnwindBool and: [ attrs notNil ]) ifTrue: [
+		attrs := self stripNoUnwindFromAttributes: attrs ].
+	(attrs notNil and: [ attrs isNotEmpty ]) ifTrue: [
 		s
 			space;
-			nextPutAll: anLLVMFunction attributes ].
+			nextPutAll: attrs ].
 	s
 		nextPutAll: ' {';
 		lf.
@@ -850,7 +1161,40 @@ LLVMAOTProfileCompiler >> resolveEntrySpecFromAssociation: anAssociation skipMis
 { #category : 'private - resolution' }
 LLVMAOTProfileCompiler >> resolveEntrySpecFromDictionary: record filterByTarget: filterByTarget skipMissing: skipMissing [
 
-	| recTarget name method aliases overrides spec |
+	^ self
+		  resolveEntrySpecFromDictionary: record
+		  filterByTarget: filterByTarget
+		  skipMissing: skipMissing
+		  batch: nil
+]
+
+{ #category : 'private - resolution' }
+LLVMAOTProfileCompiler >> resolveEntrySpecFromDictionary: record filterByTarget: filterByTarget skipMissing: skipMissing batch: batchOrNil [
+
+	| isSerializedProfile recTarget name method aliases overrides spec |
+	isSerializedProfile := (record includesKey: 'bytecodes') and: [
+		                       record includesKey: 'header_oop' ].
+	(isSerializedProfile or: [
+		 batchOrNil notNil and: [ (batchOrNil at: #strictProfileMode) == true ] ])
+		ifTrue: [
+			| mSpec ws seenProfileIds |
+			ws := batchOrNil ifNotNil: [ batchOrNil at: #warningStream ifAbsent: [ nil ] ].
+			mSpec := LLVMAOTMethodSpec fromProfileRecord: record warningStream: ws.
+			batchOrNil ifNotNil: [
+				seenProfileIds := batchOrNil at: #seenProfileIds.
+				(seenProfileIds includes: mSpec id) ifTrue: [
+					self error: 'Duplicate AOT method id ' , mSpec id printString , ' in profile' ].
+				seenProfileIds add: mSpec id ].
+			(filterByTarget and: [
+				 mSpec aotTarget ~= 'all' and: [ mSpec aotTarget ~= self activeTargetString ] ])
+				ifTrue: [ ^ nil ].
+			^ Dictionary new
+				  at: #method put: mSpec;
+				  at: #displayName put: mSpec name;
+				  at: #id put: mSpec id;
+				  at: #overrides put: (self extractOverridesFromMethodSpec: mSpec);
+				  yourself ].
+
 	recTarget := (record at: 'aot_target' ifAbsent: [ 'all' ]) asString asLowercase.
 	(filterByTarget and: [
 		 recTarget ~= 'all' and: [ recTarget ~= self activeTargetString ] ]) ifTrue: [
@@ -892,6 +1236,31 @@ LLVMAOTProfileCompiler >> resolveEntrySpecFromDictionary: record filterByTarget:
 { #category : 'private - resolution' }
 LLVMAOTProfileCompiler >> resolveEntrySpecFromItem: item filterByTarget: filterByTarget skipMissing: skipMissing [
 
+	^ self
+		  resolveEntrySpecFromItem: item
+		  filterByTarget: filterByTarget
+		  skipMissing: skipMissing
+		  batch: nil
+]
+
+{ #category : 'private - resolution' }
+LLVMAOTProfileCompiler >> resolveEntrySpecFromItem: item filterByTarget: filterByTarget skipMissing: skipMissing batch: batchOrNil [
+
+	(batchOrNil notNil and: [
+		 (batchOrNil at: #strictProfileMode) == true and: [ item isDictionary not ] ]) ifTrue: [
+		self error: 'Profile method entry must be a Dictionary' ].
+
+	(item isKindOf: LLVMAOTMethodSpec) ifTrue: [
+		(filterByTarget and: [
+			 item aotTarget ~= 'all' and: [ item aotTarget ~= self activeTargetString ] ]) ifTrue: [
+			^ nil ].
+		^ Dictionary new
+			  at: #method put: item;
+			  at: #displayName put: item name;
+			  at: #id put: item id;
+			  at: #overrides put: (self extractOverridesFromMethodSpec: item);
+			  yourself ].
+
 	item isCompiledMethod ifTrue: [
 		filterByTarget ifTrue: [
 			| pragmaTarget |
@@ -911,7 +1280,8 @@ LLVMAOTProfileCompiler >> resolveEntrySpecFromItem: item filterByTarget: filterB
 		^ self
 			  resolveEntrySpecFromDictionary: item
 			  filterByTarget: filterByTarget
-			  skipMissing: skipMissing ].
+			  skipMissing: skipMissing
+			  batch: batchOrNil ].
 
 	item isAssociation ifTrue: [
 		^ self resolveEntrySpecFromAssociation: item skipMissing: skipMissing ].
@@ -968,12 +1338,48 @@ LLVMAOTProfileCompiler >> resolveMethodFromName: aMethodNameString [
 	^ cls compiledMethodAt: selSym ifAbsent: [ nil ]
 ]
 
+{ #category : 'private - helpers' }
+LLVMAOTProfileCompiler >> resolveTargetTripleAndDataLayoutFor: layout [
+
+	| triple dataLayout canPath |
+	triple := self effectiveTargetTripleFor: layout.
+	dataLayout := self effectiveDataLayoutFor: layout triple: triple.
+	canPath := self optionAt: #canonicalPath ifAbsent: [ nil ].
+	canPath ifNotNil: [
+		| ref canDl canTr |
+		ref := canPath asFileReference.
+		ref exists ifTrue: [
+			canDl := nil.
+			canTr := nil.
+			ref readStreamDo: [ :rs |
+				| stop |
+				stop := false.
+				[ stop not and: [ rs atEnd not ] ] whileTrue: [
+					| ln |
+					ln := rs nextLine.
+					(ln beginsWith: 'define ')
+						ifTrue: [ stop := true ]
+						ifFalse: [
+							(self extractQuotedStringAfter: 'target datalayout = "' inLine: ln) ifNotNil: [ :v |
+								canDl := v ].
+							(self extractQuotedStringAfter: 'target triple = "' inLine: ln) ifNotNil: [ :v |
+								canTr := v ] ] ] ].
+			(canDl notNil and: [ canTr notNil ]) ifTrue: [
+				(self triple: canTr matchesLayout: layout defaultTriple: triple) ifTrue: [
+					triple := canTr.
+					dataLayout := canDl ] ] ] ].
+	^ { triple. dataLayout }
+]
+
 { #category : 'private - lowering' }
 LLVMAOTProfileCompiler >> seedHeaderDeclsIntoBatch: batch [
 
-	| layout useJit ccString globalDecls seenGlobals fnDecls seenDecls |
+	| layout useJit nw ccString globalDecls seenGlobals fnDecls seenDecls |
 	layout := batch at: #layout.
 	useJit := batch at: #useJit.
+	nw := layout isWasm
+		      ifTrue: [ '' ]
+		      ifFalse: [ ' nounwind' ].
 	ccString := batch at: #cc.
 	globalDecls := batch at: #globalDecls.
 	seenGlobals := batch at: #seenGlobals.
@@ -1003,31 +1409,119 @@ LLVMAOTProfileCompiler >> seedHeaderDeclsIntoBatch: batch [
 			into: globalDecls
 			seen: seenGlobals ].
 
-	#( 'declare void @llvmir_rt_generic(ptr, ptr, ptr, ptr, i64) cold noinline nounwind'
-	   'declare void @llvmir_rt_exec_method(ptr, ptr, ptr, ptr, i64, ptr, i32) cold noinline nounwind'
-	   'declare void @llvmir_rt_overflow(ptr, ptr, ptr, ptr, i64) cold noinline nounwind'
-	   'declare void @llvmir_rt_return(ptr, ptr, ptr, ptr, i64, i64, i32) cold noinline nounwind'
-	   'declare i32 @llvmir_rt_arith_mixed(ptr, ptr, ptr, ptr, i64) cold noinline nounwind'
-	   'declare void @llvmir_rt_float_box(ptr, ptr, ptr, ptr, i64, double) cold noinline nounwind'
-	   'declare void @llvmir_rt_marry_this_context(ptr, ptr, ptr, ptr, i64) cold noinline nounwind'
-	   'declare void @llvmir_rt_marry_for_closure(ptr, ptr, ptr, ptr, i64, i32) cold noinline nounwind'
-	   'declare void @llvmir_rt_context_ivar(ptr, ptr, ptr, ptr, i64, i32) cold noinline nounwind'
-	   'declare i32 @llvmir_rt_aot_events(ptr, ptr, ptr, ptr, i64, i32) cold noinline nounwind'
-	   'declare i32 @llvmir_rt_aot_prim(ptr, ptr, ptr, ptr, i64, ptr, i32) cold noinline nounwind'
-	   'declare i32 @llvmir_rt_aot_send_miss(ptr, ptr, ptr, ptr, i64, i64, i32, i32, i32) cold noinline nounwind'
-	   'declare i32 @llvmir_aot_try_adopt_word_ci(ptr, i32) cold noinline nounwind'
-	   'declare i32 @llvmir_aot_is_bitxor_sel(ptr, i64) cold noinline nounwind'
-	   'declare i32 @llvmir_aot_verify_ksel(ptr, i64, i32) cold noinline nounwind'
-	   'declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)'
-	   'declare { i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64)'
-	   'declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)'
-	   'declare double @llvm.sqrt.f64(double)' ) do: [ :declLine |
+	{
+		('declare void @llvmir_rt_generic(ptr, ptr, ptr, ptr, i64) cold noinline' , nw).
+		('declare void @llvmir_rt_exec_method(ptr, ptr, ptr, ptr, i64, ptr, i32) cold noinline' , nw).
+		('declare void @llvmir_rt_overflow(ptr, ptr, ptr, ptr, i64) cold noinline' , nw).
+		('declare void @llvmir_rt_return(ptr, ptr, ptr, ptr, i64, i64, i32) cold noinline' , nw).
+		('declare i32 @llvmir_rt_arith_mixed(ptr, ptr, ptr, ptr, i64) cold noinline' , nw).
+		('declare void @llvmir_rt_float_box(ptr, ptr, ptr, ptr, i64, double) cold noinline' , nw).
+		('declare void @llvmir_rt_marry_this_context(ptr, ptr, ptr, ptr, i64) cold noinline' , nw).
+		('declare void @llvmir_rt_marry_for_closure(ptr, ptr, ptr, ptr, i64, i32) cold noinline' , nw).
+		('declare void @llvmir_rt_context_ivar(ptr, ptr, ptr, ptr, i64, i32) cold noinline' , nw).
+		('declare i32 @llvmir_rt_aot_events(ptr, ptr, ptr, ptr, i64, i32) cold noinline' , nw).
+		('declare i32 @llvmir_rt_aot_prim(ptr, ptr, ptr, ptr, i64, ptr, i32) cold noinline' , nw).
+		('declare i32 @llvmir_rt_aot_send_miss(ptr, ptr, ptr, ptr, i64, i64, i32, i32, i32) cold noinline' , nw).
+		('declare i32 @llvmir_aot_try_adopt_word_ci(ptr, i32) cold noinline' , nw).
+		('declare i32 @llvmir_aot_is_bitxor_sel(ptr, i64) cold noinline' , nw).
+		('declare i32 @llvmir_aot_verify_ksel(ptr, i64, i32) cold noinline' , nw).
+		'declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)'.
+		'declare { i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64)'.
+		'declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)'.
+		'declare double @llvm.sqrt.f64(double)' } do: [ :declLine |
 		self registerUniqueLine: declLine into: fnDecls seen: seenDecls ].
 
 	self
 		registerUniqueLine: '@llvmir_aot_ksel = external global [16 x i64], align 8'
 		into: globalDecls
 		seen: seenGlobals
+]
+
+{ #category : 'private - lowering' }
+LLVMAOTProfileCompiler >> seedSharedPass3HelpersIntoBatch: batch [
+	"Seed mandatory Pass-3 shared runtime helpers when their emitter hooks are loaded."
+
+	| layout mod arithCls closureCls |
+	layout := batch at: #layout.
+	mod := LLVMModule named: 'llvmir_pass3_shared_helpers'.
+	mod targetTriple: (batch at: #triple).
+	mod targetDataLayout: (batch at: #dataLayout).
+	arithCls := Smalltalk globals at: #LLVMAOTArithmeticAndSendEmitter ifAbsent: [ nil ].
+	(arithCls notNil and: [ arithCls respondsTo: #ensureSharedPass3HelpersOn:layout: ]) ifTrue: [
+		arithCls ensureSharedPass3HelpersOn: mod layout: layout ].
+	closureCls := Smalltalk globals at: #LLVMAOTSharedClosureHelpers ifAbsent: [ nil ].
+	(closureCls notNil and: [ closureCls respondsTo: #emitSharedHelpersOn:layout: ]) ifTrue: [
+		closureCls emitSharedHelpersOn: mod layout: layout ].
+	mod functions isEmpty ifFalse: [
+		self
+			collectFromModule: mod
+			expectedFnName: ''
+			intoBatch: batch ]
+]
+
+{ #category : 'private - metadata' }
+LLVMAOTProfileCompiler >> splitLinesLF: aString [
+
+	| lines n start |
+	lines := OrderedCollection new.
+	n := aString size.
+	start := 1.
+	[ start <= n ] whileTrue: [
+		| nl |
+		nl := aString indexOf: Character lf startingAt: start.
+		nl = 0
+			ifTrue: [
+				lines add: (aString copyFrom: start to: n).
+				start := n + 1 ]
+			ifFalse: [
+				lines add: (aString copyFrom: start to: nl - 1).
+				start := nl + 1 ] ].
+	^ lines
+]
+
+{ #category : 'private - helpers' }
+LLVMAOTProfileCompiler >> stripNoUnwindFromAttributes: anAttrString [
+
+	| kept |
+	anAttrString ifNil: [ ^ '' ].
+	kept := anAttrString substrings reject: [ :tok | tok = 'nounwind' ].
+	^ ' ' join: kept
+]
+
+{ #category : 'private - helpers' }
+LLVMAOTProfileCompiler >> stripNoUnwindFromDeclLine: aDeclLine [
+
+	| rp attrs |
+	rp := aDeclLine lastIndexOf: $).
+	(rp > 0 and: [ rp < aDeclLine size ]) ifFalse: [ ^ aDeclLine ].
+	attrs := self stripNoUnwindFromAttributes: (aDeclLine copyFrom: rp + 1 to: aDeclLine size).
+	^ attrs isEmpty
+		  ifTrue: [ aDeclLine copyFrom: 1 to: rp ]
+		  ifFalse: [ (aDeclLine copyFrom: 1 to: rp) , ' ' , attrs ]
+]
+
+{ #category : 'private - helpers' }
+LLVMAOTProfileCompiler >> triple: canonicalTripleString matchesLayout: layout defaultTriple: defaultTripleString [
+
+	| trLow layoutTrLow archOk osOk |
+	trLow := canonicalTripleString asString asLowercase.
+	layout isWasm ifTrue: [ ^ trLow includesSubstring: 'wasm64' ].
+	layoutTrLow := defaultTripleString asString asLowercase.
+	archOk := ((layoutTrLow includesSubstring: 'x86_64') and: [ trLow includesSubstring: 'x86_64' ])
+		          or: [
+			          ((layoutTrLow includesSubstring: 'aarch64') or: [
+				           layoutTrLow includesSubstring: 'arm64' ]) and: [
+				          (trLow includesSubstring: 'aarch64') or: [
+					          trLow includesSubstring: 'arm64' ] ] ].
+	osOk := ((layoutTrLow includesSubstring: 'linux') and: [ trLow includesSubstring: 'linux' ])
+		        or: [
+			        ((layoutTrLow includesSubstring: 'apple') or: [
+				         (layoutTrLow includesSubstring: 'darwin') or: [
+					         layoutTrLow includesSubstring: 'macos' ] ]) and: [
+				        (trLow includesSubstring: 'apple') or: [
+					        (trLow includesSubstring: 'darwin') or: [
+						        trLow includesSubstring: 'macos' ] ] ] ].
+	^ archOk and: [ osOk ]
 ]
 
 { #category : 'private - helpers' }
@@ -1057,6 +1551,19 @@ LLVMAOTProfileCompiler >> targetLayout [
 LLVMAOTProfileCompiler >> targetLayout: anLLVMTargetLayoutOrNil [
 
 	targetLayout := anLLVMTargetLayoutOrNil
+]
+
+{ #category : 'private - helpers' }
+LLVMAOTProfileCompiler >> validatedMaxEntries [
+
+	| raw |
+	raw := self optionAt: #maxEntries ifAbsent: [ self class maxEntries ].
+	((raw isKindOf: Boolean) not and: [
+		 raw isInteger and: [ raw >= 0 and: [ raw <= self class maxEntries ] ] ]) ifFalse: [
+		self error:
+			'Invalid maxEntries: ' , raw printString , ' (expected integer 0..'
+			, self class maxEntries asString , ')' ].
+	^ raw min: self class maxEntries
 ]
 
 { #category : 'private - helpers' }
@@ -1140,8 +1647,8 @@ LLVMAOTProfileCompiler >> writeModuleHeaderFromBatch: batch on: s [
 
 	| layout triple dataLayout srcFile |
 	layout := batch at: #layout.
-	triple := self effectiveTargetTripleFor: layout.
-	dataLayout := self effectiveDataLayoutFor: layout triple: triple.
+	triple := batch at: #triple.
+	dataLayout := batch at: #dataLayout.
 	srcFile := self optionAt: #sourceFilename ifAbsent: [ 'llvmir_pass3_aot.ll' ].
 
 	s nextPutAll: '; Generated by LLVMAOTProfileCompiler'; lf.
@@ -1157,10 +1664,14 @@ LLVMAOTProfileCompiler >> writeModuleHeaderFromBatch: batch on: s [
 ]
 
 { #category : 'private - lowering' }
-LLVMAOTProfileCompiler >> writeModuleMetadataNodes: mdNodes on: s [
+LLVMAOTProfileCompiler >> writeModuleMetadataNodes: mdNodes debugInfo: debugInfoBoolean on: s [
 
-	mdNodes isEmpty ifTrue: [ ^ self ].
+	(mdNodes isEmpty and: [ debugInfoBoolean not ]) ifTrue: [ ^ self ].
 	s lf.
+	debugInfoBoolean ifTrue: [
+		s
+			nextPutAll: '!llvm.dbg.cu = !{!3}'; lf;
+			nextPutAll: '!llvm.module.flags = !{!6, !7}'; lf ].
 	mdNodes withIndexDo: [ :content :idx |
 		s
 			nextPut: $!;
@@ -1168,6 +1679,12 @@ LLVMAOTProfileCompiler >> writeModuleMetadataNodes: mdNodes on: s [
 			nextPutAll: ' = ';
 			nextPutAll: content;
 			lf ]
+]
+
+{ #category : 'private - lowering' }
+LLVMAOTProfileCompiler >> writeModuleMetadataNodes: mdNodes on: s [
+
+	^ self writeModuleMetadataNodes: mdNodes debugInfo: false on: s
 ]
 
 { #category : 'private - lowering' }

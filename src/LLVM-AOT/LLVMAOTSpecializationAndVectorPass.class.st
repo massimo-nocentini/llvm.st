@@ -401,22 +401,31 @@ LLVMAOTSpecializationAndVectorPass >> vectorizeEnabled [
 { #category : 'private - extraction' }
 LLVMAOTSpecializationAndVectorPass >> extractHintsAndOverrides [
 
-	| m paramNames pragmaTypes rawSpecs argIdx |
+	| m isSpec paramNames pragmaTypes rawSpecs argIdx |
 	m := self method.
+	isSpec := m isKindOf: LLVMAOTMethodSpec.
 	unrollCount := self lowering unrollOverride.
 	unrollCount ifNil: [
-		m pragmas do: [ :p |
-			p selector == #llvmAotUnroll: ifTrue: [
-				| n |
-				n := p arguments first.
-				(n isInteger and: [ n between: 1 and: 32 ]) ifTrue: [
-					unrollCount := n ] ] ] ].
+		isSpec
+			ifTrue: [ unrollCount := m unroll ]
+			ifFalse: [
+				m pragmas do: [ :p |
+					p selector == #llvmAotUnroll: ifTrue: [
+						| n |
+						n := p arguments first.
+						(n isInteger and: [ n between: 1 and: 32 ]) ifTrue: [
+							unrollCount := n ] ] ] ] ].
 
 	vectorizeEnabled := self lowering vectorizeOverride
 		                    ifNotNil: [ :v | v == true ]
-		                    ifNil: [ m pragmas anySatisfy: [ :p | p selector == #llvmAotVectorize ] ].
+		                    ifNil: [
+			                    isSpec
+				                    ifTrue: [ m vectorize == true ]
+				                    ifFalse: [ m pragmas anySatisfy: [ :p | p selector == #llvmAotVectorize ] ] ].
 
 	rawSpecs := self lowering specializationsOverride.
+	(rawSpecs isNil and: [ isSpec and: [ m specializations isNotEmpty ] ]) ifTrue: [
+		rawSpecs := m specializations ].
 	rawSpecs
 		ifNotNil: [
 			specializations := self normalizeOverrideSpecializations: rawSpecs ]
@@ -456,8 +465,12 @@ LLVMAOTSpecializationAndVectorPass >> extractKnownSendMap [
 		knownSendMap := self normalizeKnownSendOverride: override.
 		^ self ].
 
-	map := Dictionary new.
 	m := self method.
+	(m isKindOf: LLVMAOTMethodSpec) ifTrue: [
+		knownSendMap := self normalizeKnownSendOverride: m knownSendMap.
+		^ self ].
+
+	map := Dictionary new.
 	limit := m numLiterals - 2 max: 0.
 	1 to: limit do: [ :oneIdx |
 		| lit pair |
@@ -475,13 +488,21 @@ LLVMAOTSpecializationAndVectorPass >> extractKnownSendMap [
 { #category : 'private - extraction' }
 LLVMAOTSpecializationAndVectorPass >> normalizeKnownSendOverride: rawOverride [
 
-	| map m |
+	| map m maxIdx |
 	map := Dictionary new.
 	m := self method.
+	maxIdx := (m isKindOf: LLVMAOTMethodSpec)
+		          ifTrue: [ m numLiterals ]
+		          ifFalse: [ m numLiterals - 2 max: 0 ].
 	rawOverride keysAndValuesDo: [ :litIdx :entry |
 		| idx sel sym pair |
-		idx := litIdx asInteger.
-		(idx >= 0 and: [ idx < (m numLiterals - 2 max: 0) ]) ifTrue: [
+		idx := ((litIdx isKindOf: Boolean) not and: [ litIdx isInteger ])
+			       ifTrue: [ litIdx ]
+			       ifFalse: [
+				       litIdx isString
+					       ifTrue: [ [ litIdx asInteger ] on: Error do: [ -1 ] ]
+					       ifFalse: [ -1 ] ].
+		(idx >= 0 and: [ idx < maxIdx ]) ifTrue: [
 			(entry isArray and: [ entry size >= 3 ])
 				ifTrue: [
 					sym := entry first asSymbol.
@@ -513,8 +534,15 @@ LLVMAOTSpecializationAndVectorPass >> normalizeOverrideSpecializations: rawSpecs
 { #category : 'private - extraction' }
 LLVMAOTSpecializationAndVectorPass >> normalizeSingleSpec: rawItem [
 
-	| rawTypes normTypes u v |
+	| isSpec defaultU defaultV rawTypes normTypes u v |
 	(rawItem isKindOf: Dictionary) ifFalse: [ ^ nil ].
+	isSpec := self method isKindOf: LLVMAOTMethodSpec.
+	defaultU := isSpec
+		            ifTrue: [ nil ]
+		            ifFalse: [ unrollCount ].
+	defaultV := isSpec
+		            ifTrue: [ false ]
+		            ifFalse: [ vectorizeEnabled ].
 	rawTypes := rawItem at: 'types' ifAbsent: [
 		            rawItem at: #types ifAbsent: [ rawItem ] ].
 	(rawTypes isKindOf: Dictionary) ifFalse: [ ^ nil ].
@@ -529,8 +557,8 @@ LLVMAOTSpecializationAndVectorPass >> normalizeSingleSpec: rawItem [
 			validKey ifTrue: [
 				(keyStr = 'self' or: [ keyStr asInteger < self numArgs ]) ifTrue: [
 					normTypes at: keyStr put: typeStr ] ] ] ].
-	u := rawItem at: 'unroll' ifAbsent: [ rawItem at: #unroll ifAbsent: [ unrollCount ] ].
-	v := rawItem at: 'vectorize' ifAbsent: [ rawItem at: #vectorize ifAbsent: [ vectorizeEnabled ] ].
+	u := rawItem at: 'unroll' ifAbsent: [ rawItem at: #unroll ifAbsent: [ defaultU ] ].
+	v := rawItem at: 'vectorize' ifAbsent: [ rawItem at: #vectorize ifAbsent: [ defaultV ] ].
 	^ Dictionary new
 		  at: 'types' put: normTypes;
 		  at: 'unroll' put: u;
@@ -2639,7 +2667,7 @@ LLVMAOTSpecializationAndVectorPass >> emitVecInnerLoopBodyAndStoresIn: ctx bodyC
 				rop = 'xor' ifTrue: [ nxtR := b xor: curR and: dv ] ].
 		vriNext add: nxtR ].
 
-	vkNext := b addNuw: vk and: (LLVMValue i64: 1).
+	vkNext := b addNuwNsw: vk and: (LLVMValue i64: 1).
 	vkMore := b icmp: #ult lhs: vkNext rhs: vchunk.
 	olatchBlk := self function appendBlock: (ctx at: #prefix) , 'olatch'.
 	b condBr: vkMore then: innerBlk else: olatchBlk loopMetadata: innerMd.

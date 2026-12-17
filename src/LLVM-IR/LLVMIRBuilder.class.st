@@ -5,7 +5,8 @@ Class {
 	#name : 'LLVMIRBuilder',
 	#superclass : 'Object',
 	#instVars : [
-		'currentBlock'
+		'currentBlock',
+		'address32'
 	],
 	#category : 'LLVM-IR',
 	#package : 'LLVM-IR'
@@ -33,6 +34,24 @@ LLVMIRBuilder >> addNsw: lhsValue and: rhsValue [
 LLVMIRBuilder >> addNuw: lhsValue and: rhsValue [
 
 	^ self binaryOp: 'add nuw' lhs: lhsValue rhs: rhsValue name: 'add'
+]
+
+{ #category : 'arithmetic' }
+LLVMIRBuilder >> addNuwNsw: lhsValue and: rhsValue [
+
+	^ self binaryOp: 'add nuw nsw' lhs: lhsValue rhs: rhsValue name: 'add'
+]
+
+{ #category : 'accessing' }
+LLVMIRBuilder >> address32 [
+
+	^ address32 == true
+]
+
+{ #category : 'accessing' }
+LLVMIRBuilder >> address32: aBoolean [
+
+	address32 := aBoolean == true
 ]
 
 { #category : 'memory' }
@@ -535,6 +554,13 @@ LLVMIRBuilder >> icmp: predicateSymbol lhs: lhsValue rhs: rhsValue [
 	^ reg
 ]
 
+{ #category : 'initialization' }
+LLVMIRBuilder >> initialize [
+
+	super initialize.
+	address32 := false
+]
+
 { #category : 'vector' }
 LLVMIRBuilder >> insertElement: vecValue value: scalarValue index: indexValueOrInteger [
 
@@ -554,6 +580,12 @@ LLVMIRBuilder >> insertElement: vecValue value: scalarValue index: indexValueOrI
 { #category : 'casts' }
 LLVMIRBuilder >> intToPtr: intValue type: ptrType [
 
+	(self address32 and: [
+		 intValue type = LLVMType i64 and: [ ptrType = LLVMType ptr ] ]) ifTrue: [
+		| a32 z64 |
+		a32 := self castOp: 'trunc' value: intValue to: LLVMType i32 name: 'a32'.
+		z64 := self castOp: 'zext' value: a32 to: LLVMType i64 name: 'z64'.
+		^ self castOp: 'inttoptr' value: z64 to: ptrType name: 'i2p' ].
 	^ self castOp: 'inttoptr' value: intValue to: ptrType name: 'i2p'
 ]
 
@@ -574,22 +606,10 @@ LLVMIRBuilder >> intMinMaxIntrinsic: opName lhs: lhsValue rhs: rhsValue [
 		  name: opName
 ]
 
-{ #category : 'memory' }
-LLVMIRBuilder >> load: anLLVMType from: ptrValue align: alignInteger [
+{ #category : 'private' }
+LLVMIRBuilder >> emitLoad: anLLVMType from: ptrValue align: alignInteger volatile: isVolatile register: reg [
 
-	^ self
-		  load: anLLVMType
-		  from: ptrValue
-		  align: alignInteger
-		  volatile: false
-		  name: 'ld'
-]
-
-{ #category : 'memory' }
-LLVMIRBuilder >> load: anLLVMType from: ptrValue align: alignInteger volatile: isVolatile name: prefixString [
-
-	| reg line |
-	reg := self newRegisterPrefixed: prefixString type: anLLVMType.
+	| line |
 	line := String streamContents: [ :s |
 		        s
 			        nextPutAll: reg irOperand;
@@ -608,6 +628,49 @@ LLVMIRBuilder >> load: anLLVMType from: ptrValue align: alignInteger volatile: i
 ]
 
 { #category : 'memory' }
+LLVMIRBuilder >> load: anLLVMType from: ptrValue align: alignInteger [
+
+	^ self
+		  load: anLLVMType
+		  from: ptrValue
+		  align: alignInteger
+		  volatile: false
+		  name: 'ld'
+]
+
+{ #category : 'memory' }
+LLVMIRBuilder >> load: anLLVMType from: ptrValue align: alignInteger exactName: exactNameString [
+
+	^ self
+		  load: anLLVMType
+		  from: ptrValue
+		  align: alignInteger
+		  name: exactNameString
+]
+
+{ #category : 'memory' }
+LLVMIRBuilder >> load: anLLVMType from: ptrValue align: alignInteger name: exactOrPrefixName [
+
+	^ self
+		  emitLoad: anLLVMType
+		  from: ptrValue
+		  align: alignInteger
+		  volatile: false
+		  register: (self newRegisterNamed: exactOrPrefixName type: anLLVMType)
+]
+
+{ #category : 'memory' }
+LLVMIRBuilder >> load: anLLVMType from: ptrValue align: alignInteger volatile: isVolatile name: prefixString [
+
+	^ self
+		  emitLoad: anLLVMType
+		  from: ptrValue
+		  align: alignInteger
+		  volatile: isVolatile
+		  register: (self newRegisterPrefixed: prefixString type: anLLVMType)
+]
+
+{ #category : 'memory' }
 LLVMIRBuilder >> loadVolatile: anLLVMType from: ptrValue align: alignInteger [
 
 	^ self
@@ -616,6 +679,27 @@ LLVMIRBuilder >> loadVolatile: anLLVMType from: ptrValue align: alignInteger [
 		  align: alignInteger
 		  volatile: true
 		  name: 'vld'
+]
+
+{ #category : 'memory' }
+LLVMIRBuilder >> loadVolatile: anLLVMType from: ptrValue align: alignInteger exactName: exactNameString [
+
+	^ self
+		  loadVolatile: anLLVMType
+		  from: ptrValue
+		  align: alignInteger
+		  name: exactNameString
+]
+
+{ #category : 'memory' }
+LLVMIRBuilder >> loadVolatile: anLLVMType from: ptrValue align: alignInteger name: exactOrPrefixName [
+
+	^ self
+		  emitLoad: anLLVMType
+		  from: ptrValue
+		  align: alignInteger
+		  volatile: true
+		  register: (self newRegisterNamed: exactOrPrefixName type: anLLVMType)
 ]
 
 { #category : 'bitwise' }

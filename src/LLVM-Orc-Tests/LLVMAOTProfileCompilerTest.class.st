@@ -361,11 +361,18 @@ LLVMAOTProfileCompilerTest >> testEmptyMethodListAndEmptyProfile [
 	self assert: (irWasm includesSubstring: 'target triple = "wasm64-unknown-emscripten"').
 	self assert: (irWasm includesSubstring: '@ioHeartbeatPollCountdown = external global i32, align 4').
 	self deny: (irWasm includesSubstring: '@llvmir_aot_exec_e0').
+	irWasm := LLVMAOTProfileCompiler
+		          compileMethods: #(  )
+		          targetLayout: (LLVMTargetLayout defaultWasm64EmscriptenAddress32: true).
+	self assert: (irWasm includesSubstring: 'target triple = "wasm64-unknown-emscripten"').
+	self assert: (irWasm includesSubstring: '@llvmir_aot_table_count = dso_local constant i32 0, align 4').
 	self
 		should: [
 			LLVMAOTProfileCompiler
 				compileMethods: #(  )
-				targetLayout: (LLVMTargetLayout defaultWasm64EmscriptenAddress32: true) ]
+				targetLayout: (LLVMTargetLayout defaultNativeX86_64LinuxWithJIT copy
+						 address32: true;
+						 yourself) ]
 		raise: Error.
 
 	irProf := LLVMAOTProfileCompiler

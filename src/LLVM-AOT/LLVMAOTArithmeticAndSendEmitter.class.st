@@ -10,9 +10,87 @@ I support:
 Class {
 	#name : 'LLVMAOTArithmeticAndSendEmitter',
 	#superclass : 'LLVMAOTEmitterBase',
+	#instVars : [
+		'standaloneModule',
+		'standaloneLayout',
+		'standaloneBuilder'
+	],
 	#category : 'LLVM-AOT',
 	#package : 'LLVM-AOT'
 }
+
+{ #category : 'shared pass3 helpers' }
+LLVMAOTArithmeticAndSendEmitter class >> ensureArithMixedHelperOn: anLLVMModule layout: aTargetLayout [
+
+	^ (self onModule: anLLVMModule layout: aTargetLayout) ensureArithMixedFunction
+]
+
+{ #category : 'shared pass3 helpers' }
+LLVMAOTArithmeticAndSendEmitter class >> ensureFloatBoxHelperOn: anLLVMModule layout: aTargetLayout [
+
+	^ (self onModule: anLLVMModule layout: aTargetLayout) ensureFloatBoxFunction
+]
+
+{ #category : 'shared pass3 helpers' }
+LLVMAOTArithmeticAndSendEmitter class >> ensureSendProbeOn: anLLVMModule layout: aTargetLayout [
+
+	^ (self onModule: anLLVMModule layout: aTargetLayout) ensureSendProbeFunction
+]
+
+{ #category : 'shared pass3 helpers' }
+LLVMAOTArithmeticAndSendEmitter class >> ensureSharedPass3HelpersOn: anLLVMModule layout: aTargetLayout [
+	"Seed `@orc_send_probe`, `@llvmir_aot_arith_mixed`, and `@llvmir_aot_float_box` onto `anLLVMModule`."
+
+	| emitter |
+	emitter := self onModule: anLLVMModule layout: aTargetLayout.
+	emitter ensureSendProbeFunction.
+	emitter ensureArithMixedFunction.
+	emitter ensureFloatBoxFunction.
+	^ anLLVMModule
+]
+
+{ #category : 'instance creation' }
+LLVMAOTArithmeticAndSendEmitter class >> onModule: anLLVMModule layout: aTargetLayout [
+
+	^ self new
+		  initializeStandaloneModule: anLLVMModule
+		  layout: (aTargetLayout ifNil: [ LLVMTargetLayout defaultOffline ]);
+		  yourself
+]
+
+{ #category : 'accessing' }
+LLVMAOTArithmeticAndSendEmitter >> builder [
+
+	^ lowering
+		  ifNil: [ standaloneBuilder ]
+		  ifNotNil: [ lowering builder ]
+]
+
+{ #category : 'initialization' }
+LLVMAOTArithmeticAndSendEmitter >> initializeStandaloneModule: anLLVMModule layout: aTargetLayout [
+
+	standaloneModule := anLLVMModule.
+	standaloneLayout := aTargetLayout.
+	standaloneBuilder := LLVMIRBuilder new
+		                     address32: aTargetLayout address32;
+		                     yourself
+]
+
+{ #category : 'accessing' }
+LLVMAOTArithmeticAndSendEmitter >> module [
+
+	^ lowering
+		  ifNil: [ standaloneModule ]
+		  ifNotNil: [ lowering module ]
+]
+
+{ #category : 'accessing' }
+LLVMAOTArithmeticAndSendEmitter >> targetLayout [
+
+	^ lowering
+		  ifNil: [ standaloneLayout ]
+		  ifNotNil: [ lowering targetLayout ]
+]
 
 { #category : 'public' }
 LLVMAOTArithmeticAndSendEmitter >> lowerLiteralSend: ins inDepth: inDepth nextBlock: nextBlk [
@@ -189,6 +267,7 @@ LLVMAOTArithmeticAndSendEmitter >> lowerBinaryArithOrCmp: ins opcode: op inDepth
 	((op between: 96 and: 104) and: [ self isKnownFloatPairRcvr: rType arg: aType ]) ifTrue: [
 		^ self
 			  emitFloatBinaryOp: op
+			  ins: ins
 			  lhs: rv
 			  rhs: av
 			  lhsType: rType
@@ -272,6 +351,7 @@ LLVMAOTArithmeticAndSendEmitter >> emitDynamicFloatOrMixed: ins opcode: op lhs: 
 	b positionAtEnd: sfBlk.
 	self
 		emitFloatBinaryOp: op
+		ins: ins
 		lhs: rv
 		rhs: av
 		lhsType: 'SmallFloat64'
@@ -349,6 +429,7 @@ LLVMAOTArithmeticAndSendEmitter >> lowerDivide: ins inDepth: inDepth nextBlock: 
 	(self isKnownFloatPairRcvr: rType arg: aType) ifTrue: [
 		^ self
 			  emitFloatBinaryOp: 105
+			  ins: ins
 			  lhs: rv
 			  rhs: av
 			  lhsType: rType
@@ -601,7 +682,22 @@ LLVMAOTArithmeticAndSendEmitter >> emitSmiDivide: rv by: av inDepth: inDepth nex
 { #category : 'private - arithmetic' }
 LLVMAOTArithmeticAndSendEmitter >> emitFloatBinaryOp: op lhs: rv rhs: av lhsType: lType rhsType: rType inDepth: inDepth nextBlock: nextBlk bailBlock: bailBlk [
 
-	| b dx dy fres enc |
+	^ self
+		  emitFloatBinaryOp: op
+		  ins: nil
+		  lhs: rv
+		  rhs: av
+		  lhsType: lType
+		  rhsType: rType
+		  inDepth: inDepth
+		  nextBlock: nextBlk
+		  bailBlock: bailBlk
+]
+
+{ #category : 'private - arithmetic' }
+LLVMAOTArithmeticAndSendEmitter >> emitFloatBinaryOp: op ins: insOrNil lhs: rv rhs: av lhsType: lType rhsType: rType inDepth: inDepth nextBlock: nextBlk bailBlock: bailBlk [
+
+	| b dx dy fres boxBlk enc |
 	b := self builder.
 	dx := self emitUnboxOperandToDouble: rv typeName: lType bailBlock: bailBlk.
 	dy := self emitUnboxOperandToDouble: av typeName: rType bailBlock: bailBlk.
@@ -630,14 +726,25 @@ LLVMAOTArithmeticAndSendEmitter >> emitFloatBinaryOp: op lhs: rv rhs: av lhsType
 					        op = 104
 						        ifTrue: [ b fmul: dx and: dy ]
 						        ifFalse: [ b fdiv: dx and: dy ] ] ].
+	boxBlk := insOrNil
+		          ifNil: [ bailBlk ]
+		          ifNotNil: [ self function appendBlock: 'sf_box' ].
 	enc := LLVMAOTRuntimeABI
 		       emitEncodeSmallFloat64On: b
 		       function: self function
 		       value: fres
 		       zeroOkBranchHint: true
-		       failBlock: bailBlk.
+		       failBlock: boxBlk.
 	self store: enc toStackAt: inDepth - 1.
-	b br: nextBlk
+	b br: nextBlk.
+
+	insOrNil ifNotNil: [ :ins |
+		b positionAtEnd: boxBlk.
+		self
+			emitFloatBoxFallback: ins
+			value: fres
+			inDepth: inDepth
+			nextBlock: nextBlk ]
 ]
 
 { #category : 'private - arithmetic' }
@@ -727,87 +834,87 @@ LLVMAOTArithmeticAndSendEmitter >> emitCheckBothSmiRcvr: rv rcvrType: rType arg:
 { #category : 'private - arithmetic' }
 LLVMAOTArithmeticAndSendEmitter >> emitArithMixedFallback: ins inDepth: inDepth nextBlock: nextBlk [
 
-	| b spCur curMethod curIp epPtr ep0 rc chkStayBlk bailBlk |
-	LLVMAOTRuntimeABI declareArithMixedOn: self module.
+	| b helperFn spCur curMethod curIp res bailRetBlk stayBlk surviving |
+	helperFn := self ensureArithMixedFunction.
 	b := self builder.
 	self emitSpillTemps.
 	spCur := self emitSpillStackDepth: inDepth.
 	curMethod := self loadMethod.
-	curIp := self emitCurIpAtPcOffset: ins pc.
+	curIp := self emitCurIpAtPcOffset: ins pc + ins byteLength - 1.
 
-	epPtr := b
-		         load: LLVMType ptr
-		         from: (b gepI8: self vmArg offset: self targetLayout offAotEpochPtr)
-		         align: 8.
-	ep0 := b loadVolatile: LLVMType i64 from: epPtr align: 8.
-	rc := b
-		      call: 'llvmir_rt_arith_mixed'
-		      returnType: LLVMType i32
-		      args: {
-				      self vmArg.
-				      curIp.
-				      spCur.
-				      self fpArg.
-				      curMethod }
-		      name: 'amrc'.
+	res := b
+		       call: helperFn name
+		       returnType: LLVMType i64
+		       args: {
+				       self vmArg.
+				       curIp.
+				       spCur.
+				       self fpArg.
+				       curMethod.
+				       self depthVal }
+		       name: 'amres'.
 
-	chkStayBlk := self function appendBlock: 'am_chk'.
-	bailBlk := self function appendBlock: 'am_bail'.
-	b condBr: (b icmp: #eq lhs: rc rhs: (LLVMValue i32: 1)) then: chkStayBlk else: bailBlk.
-
-	b positionAtEnd: chkStayBlk.
-	self emitArithMixedStayCheckEpochPtr: epPtr epoch0: ep0 inDepth: inDepth nextBlock: nextBlk.
-
-	b positionAtEnd: bailBlk.
-	b ret: (LLVMValue i64: self targetLayout aotBailoutSentinel)
-]
-
-{ #category : 'private - arithmetic' }
-LLVMAOTArithmeticAndSendEmitter >> emitArithMixedStayCheckEpochPtr: epPtr epoch0: ep0 inDepth: inDepth nextBlock: nextBlk [
-
-	| b ofp sameFp ep1 sameEp stayBlk bailPushBlk res surviving |
-	b := self builder.
-	ofp := b
-		       load: LLVMType ptr
-		       from: (b gepI8: self vmArg offset: self targetLayout offOutFp)
-		       align: 8.
-	sameFp := b icmp: #eq lhs: ofp rhs: self fpArg.
-	ep1 := b loadVolatile: LLVMType i64 from: epPtr align: 8.
-	sameEp := b icmp: #eq lhs: ep0 rhs: ep1.
-
+	bailRetBlk := self function appendBlock: 'am_bail'.
 	stayBlk := self function appendBlock: 'am_stay'.
-	bailPushBlk := self function appendBlock: 'am_bpush'.
-	b condBr: (b and: sameFp and: sameEp) then: stayBlk else: bailPushBlk.
+	b
+		condBr: (b
+				 icmp: #eq
+				 lhs: res
+				 rhs: (LLVMValue i64: self targetLayout aotBailoutSentinel))
+		then: bailRetBlk
+		else: stayBlk.
+
+	b positionAtEnd: bailRetBlk.
+	b ret: (LLVMValue i64: self targetLayout aotBailoutSentinel).
 
 	b positionAtEnd: stayBlk.
-	res := b
-		       load: LLVMType i64
-		       from: (b gepI8: self vmArg offset: self targetLayout offOutTos)
-		       align: 8.
 	surviving := inDepth - 2.
 	self emitReloadDepth: surviving.
 	self store: res toStackAt: surviving + 1.
-	b br: nextBlk.
-
-	b positionAtEnd: bailPushBlk.
-	self emitPushOutTosAndBail
+	b br: nextBlk
 ]
 
 { #category : 'private - arithmetic' }
-LLVMAOTArithmeticAndSendEmitter >> emitPushOutTosAndBail [
+LLVMAOTArithmeticAndSendEmitter >> emitFloatBoxFallback: ins value: dblVal inDepth: inDepth nextBlock: nextBlk [
 
-	| b outSpPtr osp otos nsp |
+	| b helperFn surviving spSurv curMethod curIp res bailRetBlk stayBlk |
+	helperFn := self ensureFloatBoxFunction.
 	b := self builder.
-	outSpPtr := b gepI8: self vmArg offset: self targetLayout offOutSp.
-	osp := b load: LLVMType ptr from: outSpPtr align: 8.
-	otos := b
-		        load: LLVMType i64
-		        from: (b gepI8: self vmArg offset: self targetLayout offOutTos)
-		        align: 8.
-	nsp := b gepI8: osp offset: -8.
-	b store: otos to: nsp align: 8.
-	b store: nsp to: outSpPtr align: 8.
-	b ret: (LLVMValue i64: self targetLayout aotBailoutSentinel)
+	surviving := inDepth - 2.
+	self emitSpillTemps.
+	spSurv := self emitSpillStackDepth: surviving.
+	curMethod := self loadMethod.
+	curIp := self emitCurIpAtPcOffset: ins pc + ins byteLength - 1.
+
+	res := b
+		       call: helperFn name
+		       returnType: LLVMType i64
+		       args: {
+				       self vmArg.
+				       curIp.
+				       spSurv.
+				       self fpArg.
+				       curMethod.
+				       dblVal }
+		       name: 'fbres'.
+
+	bailRetBlk := self function appendBlock: 'fb_bail'.
+	stayBlk := self function appendBlock: 'fb_stay'.
+	b
+		condBr: (b
+				 icmp: #eq
+				 lhs: res
+				 rhs: (LLVMValue i64: self targetLayout aotBailoutSentinel))
+		then: bailRetBlk
+		else: stayBlk.
+
+	b positionAtEnd: bailRetBlk.
+	b ret: (LLVMValue i64: self targetLayout aotBailoutSentinel).
+
+	b positionAtEnd: stayBlk.
+	self emitReloadDepth: surviving.
+	self store: res toStackAt: surviving + 1.
+	b br: nextBlk
 ]
 
 { #category : 'private - identity' }
@@ -1069,23 +1176,350 @@ LLVMAOTArithmeticAndSendEmitter >> emitGuardPointer: oopVal bailBlock: bailBlk b
 ]
 
 { #category : 'private - send probe helper' }
+LLVMAOTArithmeticAndSendEmitter >> coldHelperAttributes [
+
+	^ self isWasmTarget
+		  ifTrue: [ 'cold noinline' ]
+		  ifFalse: [ 'cold noinline nounwind' ]
+]
+
+{ #category : 'private - send probe helper' }
+LLVMAOTArithmeticAndSendEmitter >> declareColdRuntimeHelperNamed: aNameString returnType: aReturnType paramTypes: aParamTypesArray [
+
+	^ self module
+		  declareFunction: aNameString
+		  returnType: aReturnType
+		  paramTypes: aParamTypesArray
+		  attributes: self coldHelperAttributes
+]
+
+{ #category : 'private - send probe helper' }
+LLVMAOTArithmeticAndSendEmitter >> emitOopToPtrLinesInto: blk fromOop: oopVarStr intoPtr: ptrVarStr prefix: pfx [
+
+	self targetLayout address32 ifTrue: [
+		blk addInstruction: '%' , pfx , '_a32 = trunc i64 ' , oopVarStr , ' to i32'.
+		blk addInstruction: '%' , pfx , '_z64 = zext i32 %' , pfx , '_a32 to i64'.
+		blk addInstruction: ptrVarStr , ' = inttoptr i64 %' , pfx , '_z64 to ptr'.
+		^ self ].
+	blk addInstruction: ptrVarStr , ' = inttoptr i64 ' , oopVarStr , ' to ptr'
+]
+
+{ #category : 'private - send probe helper' }
+LLVMAOTArithmeticAndSendEmitter >> likelyBranchWeightsId [
+
+	| target idx |
+	target := '!{!"branch_weights", i32 2000, i32 1}'.
+	idx := self module metadataNodes indexOf: target.
+	idx > 0 ifTrue: [ ^ idx - 1 ].
+	^ self module addBranchWeightsLikely: 2000 unlikely: 1
+]
+
+{ #category : 'private - send probe helper' }
+LLVMAOTArithmeticAndSendEmitter >> ensureArithMixedFunction [
+	"Create the shared module-internal `@llvmir_aot_arith_mixed` helper once per LLVMModule."
+
+	| existing fn layout likelyProf entryBlk chkLhsBlk lhsPtrBlk lhsPtrNumBlk lhsImmBlk chkRhsBlk rhsPtrBlk rhsImmBlk doSendBlk goSendBlk doRtBlk chkStayBlk stayBlk bailPushBlk bailBlk |
+	existing := self module functions
+		            detect: [ :f | f name = 'llvmir_aot_arith_mixed' ]
+		            ifNone: [ nil ].
+	existing ifNotNil: [ ^ existing ].
+
+	self ensureSendProbeFunction.
+	self
+		declareColdRuntimeHelperNamed: 'llvmir_rt_arith_mixed'
+		returnType: LLVMType i32
+		paramTypes: {
+				LLVMType ptr.
+				LLVMType ptr.
+				LLVMType ptr.
+				LLVMType ptr.
+				LLVMType i64 }.
+
+	layout := self targetLayout.
+	likelyProf := ', !prof !' , self likelyBranchWeightsId asString.
+	fn := self module
+		      defineFunction: 'llvmir_aot_arith_mixed'
+		      returnType: LLVMType i64
+		      paramTypes: {
+				      LLVMType ptr.
+				      LLVMType ptr.
+				      LLVMType ptr.
+				      LLVMType ptr.
+				      LLVMType i64.
+				      LLVMType i32 }
+		      paramNames: #( 'vm' 'ip' 'sp' 'fp' 'method' 'depth' )
+		      attributes: self coldHelperAttributes.
+	fn linkage: 'internal'.
+
+	entryBlk := fn appendBlock: 'entry'.
+	chkLhsBlk := fn appendBlock: 'chk_lhs'.
+	lhsPtrBlk := fn appendBlock: 'lhs_ptr'.
+	lhsPtrNumBlk := fn appendBlock: 'lhs_ptr_num'.
+	lhsImmBlk := fn appendBlock: 'lhs_imm'.
+	chkRhsBlk := fn appendBlock: 'chk_rhs'.
+	rhsPtrBlk := fn appendBlock: 'rhs_ptr'.
+	rhsImmBlk := fn appendBlock: 'rhs_imm'.
+	doSendBlk := fn appendBlock: 'do_send'.
+	goSendBlk := fn appendBlock: 'go_send'.
+	doRtBlk := fn appendBlock: 'do_rt'.
+	chkStayBlk := fn appendBlock: 'chk_stay'.
+	stayBlk := fn appendBlock: 'stay'.
+	bailPushBlk := fn appendBlock: 'bail_push'.
+	bailBlk := fn appendBlock: 'bail'.
+
+	entryBlk addInstruction: '%dok = icmp ult i32 %depth, ' , layout aotMaxDepth asString.
+	entryBlk addTerminator: 'br i1 %dok, label %chk_lhs, label %do_rt' , likelyProf.
+
+	chkLhsBlk addInstruction: '%lhs_p = getelementptr inbounds i64, ptr %sp, i64 1'.
+	chkLhsBlk addInstruction: '%lhs = load i64, ptr %lhs_p, align 8'.
+	chkLhsBlk addInstruction: '%lt = and i64 %lhs, 7'.
+	chkLhsBlk addInstruction: '%l_isp = icmp eq i64 %lt, 0'.
+	chkLhsBlk addTerminator: 'br i1 %l_isp, label %lhs_ptr, label %lhs_imm'.
+
+	self emitOopToPtrLinesInto: lhsPtrBlk fromOop: '%lhs' intoPtr: '%lp' prefix: 'lp'.
+	lhsPtrBlk addInstruction: '%lh = load i32, ptr %lp, align 4'.
+	lhsPtrBlk addInstruction: '%lci = and i32 %lh, 4194303'.
+	lhsPtrBlk addInstruction: '%lnf0 = icmp ne i32 %lci, 0'.
+	lhsPtrBlk addInstruction: '%lnf8 = icmp ne i32 %lci, 8'.
+	lhsPtrBlk addInstruction: '%lnbf = icmp ne i32 %lci, 34'.
+	lhsPtrBlk addInstruction: '%lnf = and i1 %lnf0, %lnf8'.
+	lhsPtrBlk addInstruction: '%l_send = and i1 %lnf, %lnbf'.
+	lhsPtrBlk addTerminator: 'br i1 %l_send, label %do_send, label %lhs_ptr_num' , likelyProf.
+
+	lhsPtrNumBlk addInstruction: '%l_isbf = icmp eq i32 %lci, 34'.
+	lhsPtrNumBlk addTerminator: 'br i1 %l_isbf, label %chk_rhs, label %do_rt' , likelyProf.
+
+	lhsImmBlk addInstruction: '%l_ctag_imm = trunc i64 %lt to i32'.
+	lhsImmBlk addInstruction: '%l_num0 = icmp eq i64 %lt, 1'.
+	lhsImmBlk addInstruction: '%l_num1 = icmp eq i64 %lt, 4'.
+	lhsImmBlk addInstruction: '%l_num = or i1 %l_num0, %l_num1'.
+	lhsImmBlk addTerminator: 'br i1 %l_num, label %chk_rhs, label %do_send' , likelyProf.
+
+	chkRhsBlk addInstruction: '%l_ctag_num = phi i32 [ %lci, %lhs_ptr_num ], [ %l_ctag_imm, %lhs_imm ]'.
+	chkRhsBlk addInstruction: '%rhs = load i64, ptr %sp, align 8'.
+	chkRhsBlk addInstruction: '%rt = and i64 %rhs, 7'.
+	chkRhsBlk addInstruction: '%r_isp = icmp eq i64 %rt, 0'.
+	chkRhsBlk addTerminator: 'br i1 %r_isp, label %rhs_ptr, label %rhs_imm'.
+
+	self emitOopToPtrLinesInto: rhsPtrBlk fromOop: '%rhs' intoPtr: '%rp' prefix: 'rp'.
+	rhsPtrBlk addInstruction: '%rh = load i32, ptr %rp, align 4'.
+	rhsPtrBlk addInstruction: '%rci = and i32 %rh, 4194303'.
+	rhsPtrBlk addInstruction: '%rnf0 = icmp ne i32 %rci, 0'.
+	rhsPtrBlk addInstruction: '%rnf8 = icmp ne i32 %rci, 8'.
+	rhsPtrBlk addInstruction: '%rnbf = icmp ne i32 %rci, 34'.
+	rhsPtrBlk addInstruction: '%rnf = and i1 %rnf0, %rnf8'.
+	rhsPtrBlk addInstruction: '%r_send = and i1 %rnf, %rnbf'.
+	rhsPtrBlk addTerminator: 'br i1 %r_send, label %do_send, label %do_rt' , likelyProf.
+
+	rhsImmBlk addInstruction: '%r_num0 = icmp eq i64 %rt, 1'.
+	rhsImmBlk addInstruction: '%r_num1 = icmp eq i64 %rt, 4'.
+	rhsImmBlk addInstruction: '%r_num = or i1 %r_num0, %r_num1'.
+	rhsImmBlk addTerminator: 'br i1 %r_num, label %do_rt, label %do_send' , likelyProf.
+
+	doSendBlk addInstruction:
+		'%s_ctag = phi i32 [ %lci, %lhs_ptr ], [ %l_ctag_imm, %lhs_imm ], [ %l_ctag_num, %rhs_ptr ], [ %l_ctag_num, %rhs_imm ]'.
+	doSendBlk addInstruction: '%op8 = load i8, ptr %ip, align 1'.
+	doSendBlk addInstruction: '%op32 = zext i8 %op8 to i32'.
+	doSendBlk addInstruction: '%sp_idx = sub nsw i32 %op32, 96'.
+	doSendBlk addInstruction: '%sp_ok = icmp ult i32 %sp_idx, 16'.
+	doSendBlk addTerminator: 'br i1 %sp_ok, label %go_send, label %do_rt' , likelyProf.
+
+	goSendBlk addInstruction:
+		'%spl_p = getelementptr inbounds i8, ptr %vm, i64 ' , layout offSpecialSelectorsOop asString.
+	goSendBlk addInstruction: '%spl = load i64, ptr %spl_p, align 8'.
+	self emitOopToPtrLinesInto: goSendBlk fromOop: '%spl' intoPtr: '%spl_ptr' prefix: 'spl'.
+	goSendBlk addInstruction: '%sp_i64 = zext i32 %sp_idx to i64'.
+	goSendBlk addInstruction: '%sp_o0 = shl nuw nsw i64 %sp_i64, 4'.
+	goSendBlk addInstruction: '%sp_o = add nuw nsw i64 %sp_o0, 8'.
+	goSendBlk addInstruction: '%sel_p = getelementptr inbounds i8, ptr %spl_ptr, i64 %sp_o'.
+	goSendBlk addInstruction: '%sel = load i64, ptr %sel_p, align 8'.
+	goSendBlk addInstruction:
+		'%sres = call i64 @orc_send_probe(ptr %vm, ptr %ip, ptr %sp, ptr %fp, i64 %method, i64 %sel, i32 %s_ctag, i32 1, i32 %depth)'.
+	goSendBlk addTerminator: 'ret i64 %sres'.
+
+	doRtBlk addInstruction:
+		'%p_ep = getelementptr inbounds i8, ptr %vm, i64 ' , layout offAotEpochPtr asString.
+	doRtBlk addInstruction: '%ep = load ptr, ptr %p_ep, align 8'.
+	doRtBlk addInstruction: '%ep0 = load i64, ptr %ep, align 8'.
+	doRtBlk addInstruction:
+		'%rc = call i32 @llvmir_rt_arith_mixed(ptr %vm, ptr %ip, ptr %sp, ptr %fp, i64 %method)'.
+	doRtBlk addInstruction: '%is1 = icmp eq i32 %rc, 1'.
+	doRtBlk addTerminator: 'br i1 %is1, label %chk_stay, label %bail'.
+
+	chkStayBlk addInstruction:
+		'%p_ofp = getelementptr inbounds i8, ptr %vm, i64 ' , layout offOutFp asString.
+	chkStayBlk addInstruction: '%ofp = load ptr, ptr %p_ofp, align 8'.
+	chkStayBlk addInstruction: '%same_fp = icmp eq ptr %ofp, %fp'.
+	chkStayBlk addInstruction: '%ep1 = load i64, ptr %ep, align 8'.
+	chkStayBlk addInstruction: '%same_ep = icmp eq i64 %ep0, %ep1'.
+	chkStayBlk addInstruction: '%ok = and i1 %same_fp, %same_ep'.
+	chkStayBlk addTerminator: 'br i1 %ok, label %stay, label %bail_push' , likelyProf.
+
+	stayBlk addInstruction:
+		'%p_tos = getelementptr inbounds i8, ptr %vm, i64 ' , layout offOutTos asString.
+	stayBlk addInstruction: '%res = load i64, ptr %p_tos, align 8'.
+	stayBlk addTerminator: 'ret i64 %res'.
+
+	bailPushBlk addInstruction:
+		'%p_sp = getelementptr inbounds i8, ptr %vm, i64 ' , layout offOutSp asString.
+	bailPushBlk addInstruction: '%osp = load ptr, ptr %p_sp, align 8'.
+	bailPushBlk addInstruction:
+		'%p_tos2 = getelementptr inbounds i8, ptr %vm, i64 ' , layout offOutTos asString.
+	bailPushBlk addInstruction: '%otos = load i64, ptr %p_tos2, align 8'.
+	bailPushBlk addInstruction: '%nsp = getelementptr inbounds i8, ptr %osp, i64 -8'.
+	bailPushBlk addInstruction: 'store i64 %otos, ptr %nsp, align 8'.
+	bailPushBlk addInstruction: 'store ptr %nsp, ptr %p_sp, align 8'.
+	bailPushBlk addTerminator: 'ret i64 ' , layout aotBailoutSentinel asString.
+
+	bailBlk addTerminator: 'ret i64 ' , layout aotBailoutSentinel asString.
+	^ fn
+]
+
+{ #category : 'private - send probe helper' }
+LLVMAOTArithmeticAndSendEmitter >> ensureFloatBoxFunction [
+	"Create the shared module-internal `@llvmir_aot_float_box` helper once per LLVMModule."
+
+	| existing fn layout likelyProf entryBlk stayBlk bailPushBlk |
+	existing := self module functions
+		            detect: [ :f | f name = 'llvmir_aot_float_box' ]
+		            ifNone: [ nil ].
+	existing ifNotNil: [ ^ existing ].
+
+	self
+		declareColdRuntimeHelperNamed: 'llvmir_rt_float_box'
+		returnType: LLVMType void
+		paramTypes: {
+				LLVMType ptr.
+				LLVMType ptr.
+				LLVMType ptr.
+				LLVMType ptr.
+				LLVMType i64.
+				LLVMType double }.
+
+	layout := self targetLayout.
+	likelyProf := ', !prof !' , self likelyBranchWeightsId asString.
+	fn := self module
+		      defineFunction: 'llvmir_aot_float_box'
+		      returnType: LLVMType i64
+		      paramTypes: {
+				      LLVMType ptr.
+				      LLVMType ptr.
+				      LLVMType ptr.
+				      LLVMType ptr.
+				      LLVMType i64.
+				      LLVMType double }
+		      paramNames: #( 'vm' 'ip' 'sp' 'fp' 'method' 'val' )
+		      attributes: self coldHelperAttributes.
+	fn linkage: 'internal'.
+
+	entryBlk := fn appendBlock: 'entry'.
+	stayBlk := fn appendBlock: 'stay'.
+	bailPushBlk := fn appendBlock: 'bail_push'.
+
+	entryBlk addInstruction:
+		'%p_ep = getelementptr inbounds i8, ptr %vm, i64 ' , layout offAotEpochPtr asString.
+	entryBlk addInstruction: '%ep = load ptr, ptr %p_ep, align 8'.
+	entryBlk addInstruction: '%ep0 = load i64, ptr %ep, align 8'.
+	entryBlk addInstruction:
+		'call void @llvmir_rt_float_box(ptr %vm, ptr %ip, ptr %sp, ptr %fp, i64 %method, double %val)'.
+	entryBlk addInstruction:
+		'%p_ofp = getelementptr inbounds i8, ptr %vm, i64 ' , layout offOutFp asString.
+	entryBlk addInstruction: '%ofp = load ptr, ptr %p_ofp, align 8'.
+	entryBlk addInstruction: '%same_fp = icmp eq ptr %ofp, %fp'.
+	entryBlk addInstruction: '%ep1 = load i64, ptr %ep, align 8'.
+	entryBlk addInstruction: '%same_ep = icmp eq i64 %ep0, %ep1'.
+	entryBlk addInstruction: '%ok = and i1 %same_fp, %same_ep'.
+	entryBlk addTerminator: 'br i1 %ok, label %stay, label %bail_push' , likelyProf.
+
+	stayBlk addInstruction:
+		'%p_tos = getelementptr inbounds i8, ptr %vm, i64 ' , layout offOutTos asString.
+	stayBlk addInstruction: '%res = load i64, ptr %p_tos, align 8'.
+	stayBlk addTerminator: 'ret i64 %res'.
+
+	bailPushBlk addInstruction:
+		'%p_sp = getelementptr inbounds i8, ptr %vm, i64 ' , layout offOutSp asString.
+	bailPushBlk addInstruction: '%osp = load ptr, ptr %p_sp, align 8'.
+	bailPushBlk addInstruction:
+		'%p_tos2 = getelementptr inbounds i8, ptr %vm, i64 ' , layout offOutTos asString.
+	bailPushBlk addInstruction: '%otos = load i64, ptr %p_tos2, align 8'.
+	bailPushBlk addInstruction: '%nsp = getelementptr inbounds i8, ptr %osp, i64 -8'.
+	bailPushBlk addInstruction: 'store i64 %otos, ptr %nsp, align 8'.
+	bailPushBlk addInstruction: 'store ptr %nsp, ptr %p_sp, align 8'.
+	bailPushBlk addTerminator: 'ret i64 ' , layout aotBailoutSentinel asString.
+	^ fn
+]
+
+{ #category : 'private - send probe helper' }
 LLVMAOTArithmeticAndSendEmitter >> ensureSendProbeFunction [
 	"Create the shared module-internal `@orc_send_probe` helper once per LLVMModule."
 
-	| existing savedBlk probeFn entryBlk hitBlk missBlk nniSlot nnspSlot args ent |
+	| existing savedBlk probeFn entryBlk hitBlk missBlk nniSlot nnspSlot args ent probeAttrs |
 	existing := self module functions
 		            detect: [ :f | f name = 'orc_send_probe' ]
 		            ifNone: [ nil ].
 	existing ifNotNil: [ ^ existing ].
 
-	LLVMAOTRuntimeABI declareAotSendMissOn: self module.
-	LLVMAOTRuntimeABI declareAotPrimOn: self module.
-	LLVMAOTRuntimeABI declareExecMethodOn: self module.
-	LLVMAOTRuntimeABI declareOverflowOn: self module.
-	self targetLayout hasJit ifTrue: [
+	self
+		declareColdRuntimeHelperNamed: 'llvmir_rt_aot_send_miss'
+		returnType: LLVMType i32
+		paramTypes: {
+				LLVMType ptr.
+				LLVMType ptr.
+				LLVMType ptr.
+				LLVMType ptr.
+				LLVMType i64.
+				LLVMType i64.
+				LLVMType i32.
+				LLVMType i32.
+				LLVMType i32 }.
+	self
+		declareColdRuntimeHelperNamed: 'llvmir_rt_aot_prim'
+		returnType: LLVMType i32
+		paramTypes: {
+				LLVMType ptr.
+				LLVMType ptr.
+				LLVMType ptr.
+				LLVMType ptr.
+				LLVMType i64.
+				LLVMType ptr.
+				LLVMType i32 }.
+	self
+		declareColdRuntimeHelperNamed: 'llvmir_rt_exec_method'
+		returnType: LLVMType void
+		paramTypes: {
+				LLVMType ptr.
+				LLVMType ptr.
+				LLVMType ptr.
+				LLVMType ptr.
+				LLVMType i64.
+				LLVMType ptr.
+				LLVMType i32 }.
+	self
+		declareColdRuntimeHelperNamed: 'llvmir_rt_overflow'
+		returnType: LLVMType void
+		paramTypes: {
+				LLVMType ptr.
+				LLVMType ptr.
+				LLVMType ptr.
+				LLVMType ptr.
+				LLVMType i64 }.
+	(self targetLayout hasJit and: [ self isWasmTarget not ]) ifTrue: [
 		LLVMAOTRuntimeABI declareChunksGlobalOn: self module.
-		LLVMAOTRuntimeABI declareAotTierupJitOn: self module ].
+		self
+			declareColdRuntimeHelperNamed: 'llvmir_rt_aot_tierup_jit'
+			returnType: LLVMType i32
+			paramTypes: {
+					LLVMType ptr.
+					LLVMType ptr.
+					LLVMType ptr.
+					LLVMType ptr.
+					LLVMType i64.
+					LLVMType ptr.
+					LLVMType i32 } ].
 
+	probeAttrs := self isWasmTarget
+		              ifTrue: [ 'noinline' ]
+		              ifFalse: [ 'noinline nounwind' ].
 	savedBlk := self builder currentBlock.
 	probeFn := self module
 		           defineFunction: 'orc_send_probe'
@@ -1101,7 +1535,7 @@ LLVMAOTArithmeticAndSendEmitter >> ensureSendProbeFunction [
 				           LLVMType i32.
 				           LLVMType i32 }
 		           paramNames: #( 'vm' 'ip' 'sp' 'fp' 'method' 'sel' 'ctag' 'nargs' 'depth' )
-		           attributes: 'noinline nounwind'.
+		           attributes: probeAttrs.
 	probeFn linkage: 'internal'.
 
 	args := (1 to: 9) collect: [ :i | probeFn argumentAt: i ].
@@ -1128,7 +1562,14 @@ LLVMAOTArithmeticAndSendEmitter >> ensureSendProbeFunction [
 		hitBlock: hitBlk.
 
 	self builder positionAtEnd: savedBlk.
+	LLVMAOTSharedClosureHelpers emitExecClosureOn: self module layout: self targetLayout.
 	^ probeFn
+]
+
+{ #category : 'private - send probe helper' }
+LLVMAOTArithmeticAndSendEmitter >> isWasmTarget [
+
+	^ self targetLayout isWasm or: [ LLVMAOTRuntimeABI isWasmModule: self module ]
 ]
 
 { #category : 'private - send probe helper' }
@@ -1271,7 +1712,7 @@ LLVMAOTArithmeticAndSendEmitter >> emitSendProbePureIn: probeFn args: args ent: 
 	b ret: (LLVMValue i64: self targetLayout aotBailoutSentinel).
 
 	b positionAtEnd: chkAotBlk.
-	aotFn := self targetLayout hasJit
+	aotFn := (self targetLayout hasJit and: [ self isWasmTarget not ])
 		         ifTrue: [
 			         self
 				         emitLoadJitAotFnIn: probeFn
@@ -1473,7 +1914,7 @@ LLVMAOTArithmeticAndSendEmitter >> emitInitAotCalleeNilsIn: probeFn numNils: nn 
 	nnsp := b load: LLVMType ptr from: nnspSlot align: 8.
 	nnsp1 := b gepI8: nnsp offset: -8.
 	b store: vmNilLoc to: nnsp1 align: 8.
-	nniDec := b sub: nni and: (LLVMValue i32: 1).
+	nniDec := b add: nni and: (LLVMValue i32: -1).
 	b store: nniDec to: nniSlot align: 4.
 	b store: nnsp1 to: nnspSlot align: 8.
 	b
@@ -1527,7 +1968,7 @@ LLVMAOTArithmeticAndSendEmitter >> emitInvokeAotCalleeIn: probeFn args: args new
 		         load: LLVMType ptr
 		         from: (b gepI8: vm offset: self targetLayout offAotEpochPtr)
 		         align: 8.
-	ep0 := b loadVolatile: LLVMType i64 from: epPtr align: 8.
+	ep0 := b load: LLVMType i64 from: epPtr align: 8.
 	ares := b
 		        callIndirect: aotFn
 		        returnType: LLVMType i64
@@ -1557,7 +1998,7 @@ LLVMAOTArithmeticAndSendEmitter >> emitInvokeAotCalleeIn: probeFn args: args new
 	b ret: (LLVMValue i64: self targetLayout aotBailoutSentinel).
 
 	b positionAtEnd: chkEpBlk.
-	ep1 := b loadVolatile: LLVMType i64 from: epPtr align: 8.
+	ep1 := b load: LLVMType i64 from: epPtr align: 8.
 	b condBr: (b icmp: #eq lhs: ep0 rhs: ep1) then: retBlk else: epBailBlk.
 
 	b positionAtEnd: retBlk.
@@ -1593,12 +2034,13 @@ LLVMAOTArithmeticAndSendEmitter >> emitAotEpochChangedBailIn: probeFn args: args
 { #category : 'private - send probe helper' }
 LLVMAOTArithmeticAndSendEmitter >> emitSendProbePrimIn: probeFn args: args ent: ent rcvr: rcvr pf: pf primBlock: primBlk [
 
-	| b quickBlk cPrimBlk |
+	| b quickBlk chkPfclBlk cPrimBlk |
 	b := self builder.
 	b positionAtEnd: primBlk.
 	quickBlk := probeFn appendBlock: 'do_quick'.
+	chkPfclBlk := probeFn appendBlock: 'chk_pfcl'.
 	cPrimBlk := probeFn appendBlock: 'c_prim'.
-	b condBr: (b icmp: #ule lhs: pf rhs: (LLVMValue i64: 519)) then: quickBlk else: cPrimBlk.
+	b condBr: (b icmp: #ule lhs: pf rhs: (LLVMValue i64: 519)) then: quickBlk else: chkPfclBlk.
 
 	self
 		emitQuickPrimIn: probeFn
@@ -1607,7 +2049,81 @@ LLVMAOTArithmeticAndSendEmitter >> emitSendProbePrimIn: probeFn args: args ent: 
 		pf: pf
 		quickBlock: quickBlk
 		cPrimBlock: cPrimBlk.
+	self
+		emitFullClosurePrimIn: probeFn
+		args: args
+		rcvr: rcvr
+		pf: pf
+		chkPfclBlock: chkPfclBlk
+		cPrimBlock: cPrimBlk.
 	self emitCPrimCallIn: probeFn args: args ent: ent cPrimBlock: cPrimBlk
+]
+
+{ #category : 'private - send probe helper' }
+LLVMAOTArithmeticAndSendEmitter >> emitFullClosurePrimIn: probeFn args: args rcvr: rcvr pf: pf chkPfclBlock: chkPfclBlk cPrimBlock: cPrimBlk [
+
+	| b vm ctag nargs depth pfcl pfclNoCs isFclP isFclC0 cclCi isFclC1 isFclC naOk dOk isFcl tryPfclBlk fclRetBlk fclRes isDec |
+	b := self builder.
+	vm := args at: 1.
+	ctag := args at: 7.
+	nargs := args at: 8.
+	depth := args at: 9.
+
+	b positionAtEnd: chkPfclBlk.
+	pfcl := b
+		        load: LLVMType i64
+		        from: (b gepI8: vm offset: self targetLayout offPrimFullClosureValue)
+		        align: 8.
+	pfclNoCs := b
+		            load: LLVMType i64
+		            from: (b gepI8: vm offset: self targetLayout offPrimFullClosureValueNoCS)
+		            align: 8.
+	isFclP := b
+		          or: (b icmp: #eq lhs: pf rhs: pfcl)
+		          and: (b icmp: #eq lhs: pf rhs: pfclNoCs).
+	isFclC0 := b
+		           icmp: #eq
+		           lhs: ctag
+		           rhs: (LLVMValue i32: LLVMAOTFrameModel spurClassFullBlockClosureIndex).
+	cclCi := b
+		         load: LLVMType i32
+		         from: (b gepI8: vm offset: self targetLayout offCleanClosureClassIdx)
+		         align: 4.
+	isFclC1 := b
+		           and: (b icmp: #ne lhs: cclCi rhs: (LLVMValue i32: 0))
+		           and: (b icmp: #eq lhs: ctag rhs: cclCi).
+	isFclC := b or: isFclC0 and: isFclC1.
+	naOk := b icmp: #ule lhs: nargs rhs: (LLVMValue i32: 2).
+	dOk := b icmp: #ult lhs: depth rhs: (LLVMValue i32: self targetLayout aotMaxDepth).
+	isFcl := b
+		         and: (b and: isFclP and: isFclC)
+		         and: (b and: naOk and: dOk).
+
+	tryPfclBlk := probeFn appendBlock: 'try_pfcl'.
+	fclRetBlk := probeFn appendBlock: 'fcl_ret'.
+	b condBr: isFcl then: tryPfclBlk else: cPrimBlk.
+
+	b positionAtEnd: tryPfclBlk.
+	fclRes := b
+		          call: 'llvmir_aot_exec_closure'
+		          returnType: LLVMType i64
+		          args: {
+				          vm.
+				          (args at: 2).
+				          (args at: 3).
+				          (args at: 4).
+				          rcvr.
+				          nargs.
+				          depth }
+		          name: 'fcl_res'.
+	isDec := b
+		         icmp: #eq
+		         lhs: fclRes
+		         rhs: (LLVMValue i64: LLVMAOTSharedClosureHelpers aotDeclineSentinel).
+	b condBr: isDec then: cPrimBlk else: fclRetBlk.
+
+	b positionAtEnd: fclRetBlk.
+	b ret: fclRes
 ]
 
 { #category : 'private - send probe helper' }

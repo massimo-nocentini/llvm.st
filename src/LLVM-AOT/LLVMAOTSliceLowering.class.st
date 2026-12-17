@@ -508,16 +508,35 @@ LLVMAOTSliceLowering >> emitSpillTemps [
 ]
 
 { #category : 'private' }
+LLVMAOTSliceLowering >> isStaticBatchFastLoopPinned [
+	"Match lower_pass3_aot.py:11400 has_fast_loop_pin = fast_entry_lbl in ('fl_inj_chk', 'fl_ado_chk', 'fl_kvd_chk')."
+
+	(fastLoopEmitter notNil and: [ fastLoopEmitter hasFastLoop ]) ifFalse: [ ^ false ].
+	(fastLoopEmitter respondsTo: #hasFastLoopPin) ifTrue: [
+		^ fastLoopEmitter hasFastLoopPin == true ].
+	^ #( #inject:into: #associationsDo: #keysAndValuesDo: ) includes: method selector
+]
+
+{ #category : 'private' }
 LLVMAOTSliceLowering >> isStaticBatchRootExtra [
 	"Match lower_pass3_aot.py:11714-11718 is_root_extra for static Pass-3 batch modules."
 
-	| clsName selName |
+	| clsName isClassSide selName |
 	(decoder instructions anySatisfy: [ :ins | #( 107 126 127 ) includes: ins opcode ]) ifTrue: [
 		^ true ].
-	clsName := method methodClass
-		           ifNil: [ '' ]
-		           ifNotNil: [ :c | c name asString ].
+	(method isKindOf: LLVMAOTMethodSpec)
+		ifTrue: [
+			clsName := method className.
+			isClassSide := method isClassSide ]
+		ifFalse: [
+			| cls |
+			cls := method methodClass.
+			isClassSide := cls notNil and: [ cls isClassSide ].
+			clsName := cls
+				           ifNil: [ '' ]
+				           ifNotNil: [ cls name asString ] ].
 	selName := method selector asString.
+	isClassSide ifTrue: [ ^ false ].
 	(clsName = 'Integer' and: [ selName = 'benchFib' or: [ selName = 'gcd:' ] ]) ifTrue: [ ^ true ].
 	(clsName = 'SmallInteger' and: [ selName = 'gcd:' ]) ifTrue: [ ^ true ].
 	^ clsName = 'Rectangle'
@@ -534,7 +553,9 @@ LLVMAOTSliceLowering >> computeEntryFlags [
 	 - Bit 3 (8): selective Hybrid pin=auto policy matching M8 lower_pass3_aot.py (including matched fast-loop methods)."
 
 	| flags hasFast |
-	hasFast := fastLoopEmitter notNil and: [ fastLoopEmitter hasFastLoop ].
+	hasFast := self staticBatchMode
+		           ifTrue: [ self isStaticBatchFastLoopPinned ]
+		           ifFalse: [ fastLoopEmitter notNil and: [ fastLoopEmitter hasFastLoop ] ].
 	flags := (self staticBatchMode
 		          ifTrue: [ self isStaticBatchRootExtra ifTrue: [ 4 ] ifFalse: [ 0 ] ]
 		          ifFalse: [ 4 ]).
@@ -605,7 +626,8 @@ LLVMAOTSliceLowering >> emitEntryAndOSRProlog [
 	vmLimPtr := builder
 		            load: LLVMType ptr
 		            from: (builder gepI8: vmArg offset: targetLayout offStackLimitPtr)
-		            align: 8.
+		            align: 8
+		            name: 'vm_limp'.
 
 	builder store: methodArg to: methodSlot align: 8.
 	rcvrPtr := builder gepI8: fpArg offset: LLVMAOTFrameModel foxIFReceiver.
@@ -1001,7 +1023,11 @@ LLVMAOTSliceLowering >> lowerMethod: aCompiledMethod [
 			          hashHex: fnv1a64Hex ].
 	module := LLVMModule named: fnName.
 	targetLayout targetDataLayout ifNotNil: [ :dl | module targetDataLayout: dl ].
-	targetLayout targetTriple ifNotNil: [ :tr | module targetTriple: tr ].
+	targetLayout targetTriple
+		ifNotNil: [ :tr | module targetTriple: tr ]
+		ifNil: [
+			targetLayout isWasm ifTrue: [
+				module targetTriple: 'wasm64-unknown-emscripten' ] ].
 
 	self forceBailSupport ifTrue: [
 		forceBailGlobal := LLVMAOTRuntimeABI declareForceBailGlobalOn: module ].
@@ -1016,7 +1042,9 @@ LLVMAOTSliceLowering >> lowerMethod: aCompiledMethod [
 				            LLVMType i64.
 				            LLVMType i32 }
 		            paramNames: #( 'vm' 'sp' 'fp' 'method' 'dpc' )
-		            attributes: 'nounwind'.
+		            attributes: (targetLayout isWasm
+				             ifTrue: [ '' ]
+				             ifFalse: [ 'nounwind' ]).
 
 	vmArg := function argumentAt: 1.
 	spArg := function argumentAt: 2.
@@ -1025,6 +1053,7 @@ LLVMAOTSliceLowering >> lowerMethod: aCompiledMethod [
 	dpcArg := function argumentAt: 5.
 
 	builder := LLVMIRBuilder new.
+	builder address32: targetLayout address32.
 	bailBlocksByPc := Dictionary new.
 	pcEntryBlocks := Dictionary new.
 
@@ -1158,42 +1187,60 @@ LLVMAOTSliceLowering >> lowerUnconditionalJump: ins inDepth: inDepth [
 { #category : 'private' }
 LLVMAOTSliceLowering >> validateMethod [
 
-	| supported extAOps extBOps start end |
-	method isCompiledMethod ifFalse: [
-		LLVMOrcUnsupportedMethod signalFor: method reason: 'Target is not a CompiledMethod' ].
-	(method respondsTo: #isCompiledBlock) ifTrue: [
-		method isCompiledBlock ifTrue: [
-			LLVMOrcUnsupportedMethod signalFor: method reason: 'CompiledBlock is not supported standalone' ] ].
+	| supported extAOps extBOps |
+	(method isKindOf: LLVMAOTMethodSpec)
+		ifTrue: [
+			headerOop := method headerOop.
+			headerOopHex := LLVMAOTRuntimeABI hex64: headerOop.
+			((headerOop bitShift: -63) ~= 1 or: [ (headerOop bitAnd: 7) ~= 1 ]) ifTrue: [
+				LLVMOrcUnsupportedMethod signalFor: method reason: 'Method does not use the SistaV1 bytecode set' ].
+			(headerOop bitAnd: 16r80000) ~= 0 ifTrue: [
+				LLVMOrcUnsupportedMethod signalFor: method reason: 'Method has primitive (pure Smalltalk only)' ].
+			bcStart := method bcStart.
+			bytecodes := method bytecodes.
+			(bytecodes isEmpty or: [ bytecodes size > 1024 ]) ifTrue: [
+				LLVMOrcUnsupportedMethod signalFor: method reason: 'Bytecode length outside 1..1024' ].
+			fnv1a64 := method fnv1a64.
+			fnv1a64Hex := LLVMAOTRuntimeABI hex64: fnv1a64.
+			numArgs := method numArgs.
+			numTemps := method numTemps ]
+		ifFalse: [
+			| start end |
+			method isCompiledMethod ifFalse: [
+				LLVMOrcUnsupportedMethod signalFor: method reason: 'Target is not a CompiledMethod' ].
+			(method respondsTo: #isCompiledBlock) ifTrue: [
+				method isCompiledBlock ifTrue: [
+					LLVMOrcUnsupportedMethod signalFor: method reason: 'CompiledBlock is not supported standalone' ] ].
 
-	headerOop := LLVMAOTFrameModel headerOopForMethod: method.
-	headerOopHex := LLVMAOTRuntimeABI hex64: headerOop.
+			headerOop := LLVMAOTFrameModel headerOopForMethod: method.
+			headerOopHex := LLVMAOTRuntimeABI hex64: headerOop.
 
-	(method signFlag not or: [ (headerOop bitShift: -63) ~= 1 ]) ifTrue: [
-		LLVMOrcUnsupportedMethod signalFor: method reason: 'Method does not use the SistaV1 bytecode set' ].
-	(method primitive ~= 0 or: [ (headerOop bitAnd: 16r80000) ~= 0 ]) ifTrue: [
-		LLVMOrcUnsupportedMethod
-			signalFor: method
-			reason: 'Method has primitive ' , method primitive asString , ' (pure Smalltalk only)' ].
-	(method basicSize - method endPC) ~= 5 ifTrue: [
-		LLVMOrcUnsupportedMethod
-			signalFor: method
-			reason: 'Unexpected method trailer size ' , (method basicSize - method endPC) asString ].
+			(method signFlag not or: [ (headerOop bitShift: -63) ~= 1 ]) ifTrue: [
+				LLVMOrcUnsupportedMethod signalFor: method reason: 'Method does not use the SistaV1 bytecode set' ].
+			(method primitive ~= 0 or: [ (headerOop bitAnd: 16r80000) ~= 0 ]) ifTrue: [
+				LLVMOrcUnsupportedMethod
+					signalFor: method
+					reason: 'Method has primitive ' , method primitive asString , ' (pure Smalltalk only)' ].
+			(method basicSize - method endPC) ~= 5 ifTrue: [
+				LLVMOrcUnsupportedMethod
+					signalFor: method
+					reason: 'Unexpected method trailer size ' , (method basicSize - method endPC) asString ].
 
-	bcStart := LLVMAOTFrameModel bcStartForHeaderOop: headerOop.
-	bcStart ~= (method initialPC + 7) ifTrue: [
-		LLVMOrcUnsupportedMethod signalFor: method reason: 'Method header bcStart mismatch' ].
+			bcStart := LLVMAOTFrameModel bcStartForHeaderOop: headerOop.
+			bcStart ~= (method initialPC + 7) ifTrue: [
+				LLVMOrcUnsupportedMethod signalFor: method reason: 'Method header bcStart mismatch' ].
 
-	start := method initialPC.
-	end := method endPC.
-	(end < start or: [ end - start + 1 > 1024 ]) ifTrue: [
-		LLVMOrcUnsupportedMethod signalFor: method reason: 'Bytecode length outside 1..1024' ].
-	bytecodes := ByteArray new: end - start + 1.
-	start to: end do: [ :i | bytecodes at: i - start + 1 put: (method at: i) ].
+			start := method initialPC.
+			end := method endPC.
+			(end < start or: [ end - start + 1 > 1024 ]) ifTrue: [
+				LLVMOrcUnsupportedMethod signalFor: method reason: 'Bytecode length outside 1..1024' ].
+			bytecodes := ByteArray new: end - start + 1.
+			start to: end do: [ :i | bytecodes at: i - start + 1 put: (method at: i) ].
 
-	fnv1a64 := LLVMAOTRuntimeABI fnv1a64ForHeaderOop: headerOop bytecodes: bytecodes.
-	fnv1a64Hex := LLVMAOTRuntimeABI hex64: fnv1a64.
-	numArgs := method numArgs.
-	numTemps := method numTemps.
+			fnv1a64 := LLVMAOTRuntimeABI fnv1a64ForHeaderOop: headerOop bytecodes: bytecodes.
+			fnv1a64Hex := LLVMAOTRuntimeABI hex64: fnv1a64.
+			numArgs := method numArgs.
+			numTemps := method numTemps ].
 
 	decoder := LLVMSistaDecoder decodeBytecodes: bytecodes.
 	supported := self class supportedSliceOpcodes.

@@ -185,8 +185,12 @@ LLVMInlineSelfPlugin class >> handleMethodChangeOn: aBehavior selector: aSelecto
 
 	| affected |
 	(aBehavior isNil or: [ aSelector isNil ]) ifTrue: [ ^ self ].
-	isRemoval ifTrue: [
-		self unregisterCaller: aSelector in: aBehavior ].
+	isRemoval
+		ifTrue: [ self unregisterCaller: aSelector in: aBehavior ]
+		ifFalse: [
+			(aBehavior includesSelector: aSelector) ifTrue: [
+				(self inlineSelfSpecForMethod: (aBehavior compiledMethodAt: aSelector))
+					ifNil: [ self unregisterCaller: aSelector in: aBehavior ] ] ].
 
 	affected := OrderedCollection new.
 	self registryMutex critical: [
@@ -1858,12 +1862,33 @@ LLVMInlineSelfPlugin >> stampSourceInterval: anInterval on: aNode preserving: pr
 		self stampSourceInterval: anInterval on: child preserving: preservedSet ]
 ]
 
+{ #category : 'testing' }
+LLVMInlineSelfPlugin >> isCompilingMethod [
+	"Answer true iff this AST transform is executing inside an active method compilation (OpalCompiler>>#compile / #compileOrFail / #doCompile / #generateMethod / #install), rather than a parse-only AST query such as CompiledMethod>>#parseTree, OCASTCache / RFReflectivityASTCacheStrategy class>>#handleMethodModified:, OpalCompiler>>#format, or live syntax highlighting.
+	Parse-only queries still receive the inlined AST (preserving bytecode-to-AST source mapping), but must never mutate the global helper-to-caller dependency registry."
+
+	| ctx frame |
+	ctx := ast compilationContext.
+	frame := thisContext sender.
+	[ frame notNil ] whileTrue: [
+		| recv |
+		recv := frame receiver.
+		((recv respondsTo: #compilationContext) and: [
+			 (ctx isNil or: [ recv compilationContext == ctx ]) and: [
+				 #( #compile #compile: #compileOrFail #doCompile #generateIR #generateMethod #install #install: )
+					 includes: frame method selector ] ])
+			ifTrue: [ ^ true ].
+		frame := frame sender ].
+	^ false
+]
+
 { #category : 'dependency tracking' }
 LLVMInlineSelfPlugin >> registerPendingDependenciesFor: aSelectorCollection [
 	"When a caller references a helper selector that is not yet defined (e.g. during alphabetical Monticello/Tonel package loading under permitFaulty: true), register a pending dependency while the plugin is active so MethodAdded automatically recompiles the caller once the helper loads.
-	Do not overwrite an existing installed method's dependency registration when a strict compile (permitFaulty = false) fails validation."
+	Do not overwrite an existing installed method's dependency registration when a strict compile (permitFaulty = false) fails validation or during a parse-only AST query."
 
 	| pending |
+	self isCompilingMethod ifFalse: [ ^ self ].
 	(missingHelperSelectors isNil or: [ missingHelperSelectors isEmpty ]) ifTrue: [ ^ self ].
 	(self isFaultyCompilationPermitted or: [ (definingClass includesSelector: ast selector) not ])
 		ifFalse: [ ^ self ].
@@ -1896,8 +1921,8 @@ LLVMInlineSelfPlugin >> transform [
 	spec := self parsePragmaSpecFrom: ast errorNode: nil.
 	hasError ifTrue: [ ^ self ].
 	spec ifNil: [
-		"Method no longer carries <llvmInlineSelf:>: prune any stale dependency registration"
-		definingClass ifNotNil: [
+		"Method no longer carries <llvmInlineSelf:>: prune any stale dependency registration during real compilation"
+		(definingClass notNil and: [ self isCompilingMethod ]) ifTrue: [
 			self class unregisterCaller: ast selector in: definingClass ].
 		^ self ].
 
@@ -1962,10 +1987,11 @@ LLVMInlineSelfPlugin >> transform [
 
 	self appendHoistedTemps: methodExtraTemps toSequence: ast body.
 
-	self class
-		registerCaller: ast selector
-		in: definingClass
-		helpers: recordedHelpers.
+	self isCompilingMethod ifTrue: [
+		self class
+			registerCaller: ast selector
+			in: definingClass
+			helpers: recordedHelpers ].
 
 	(inlinedCount > 0 and: [ wasAnalyzed ]) ifTrue: [
 		ast compilationContext semanticAnalyzerClass new

@@ -368,6 +368,13 @@ LLVMOrcEngine >> enableAutoCompileOnIdleWithBudget: budgetInteger delayMs: delay
 	delayMs := (delayMsInteger ifNil: [ 50 ]) max: 1.
 	self lock critical: [
 		| proc |
+		(autoCompileOnIdle ~~ true and: [
+			 tierUpProcess notNil and: [
+				 tierUpProcess isTerminated or: [ self installsInFlight = 0 ] ] ]) ifTrue: [
+			(tierUpProcess ~~ Processor activeProcess and: [ tierUpProcess isTerminated not ]) ifTrue: [
+				[ tierUpProcess terminate ] on: Error do: [ :ignore | ] ].
+			tierUpProcess := nil.
+			tierUpStopSemaphore := nil ].
 		autoTierUp := true.
 		autoCompileOnIdle := true.
 		tierUpBudget := budget.
@@ -429,18 +436,34 @@ LLVMOrcEngine >> clearPendingTierUpQueue [
 ]
 
 { #category : 'system startup' }
-LLVMOrcEngine >> handleSessionStartUp [
-	"Invalidate all handles, cached plugin availability, and cached VM layout from a previous VM session after image snapshot/restart."
+LLVMOrcEngine >> handleSessionStartUp: isSessionResuming [
+	"When resuming in a new VM session, reset stale worker/session state immediately without stalling startup."
 
-	self disableAutoCompileOnIdle.
+	isSessionResuming == true ifTrue: [ self handleSessionStartUp ]
+]
+
+{ #category : 'system startup' }
+LLVMOrcEngine >> handleSessionStartUp [
+	"Invalidate all handles, cached plugin availability, and cached VM layout from a previous VM session after image snapshot/restart without stalling startup on stale prior-session processes or a held prior-session Monitor."
+
+	| oldProc oldSem |
+	autoCompileOnIdle := false.
+	oldProc := tierUpProcess.
+	oldSem := tierUpStopSemaphore.
+	tierUpProcess := nil.
+	tierUpStopSemaphore := nil.
+	oldSem ifNotNil: [ [ oldSem signal ] on: Error do: [ :ignore | ] ].
+	(oldProc notNil and: [ oldProc ~~ Processor activeProcess and: [ oldProc isTerminated not ] ]) ifTrue: [
+		[ oldProc terminate ] on: Error do: [ :ignore | ] ].
+	lock := Monitor new.
 	self lock critical: [
+		installsInFlight := 0.
 		activeUnits values do: [ :u | u markRetired ].
 		installedBySlot values do: [ :m | m markRetired ].
 		activeUnits := Dictionary new.
 		installedBySlot := Dictionary new.
 		self pendingTierUpQueue removeAll.
 		self pendingTierUpSet removeAll.
-		installsInFlight := 0.
 		cachedLayout := nil.
 		cachedLayoutSession := nil.
 		cachedAvailable := nil.
@@ -1456,7 +1479,7 @@ LLVMOrcEngine >> slotStats: slotHandleOrRawIndex [
 { #category : 'system startup' }
 LLVMOrcEngine >> startUp: resuming [
 
-	resuming ifTrue: [ self handleSessionStartUp ]
+	self handleSessionStartUp: resuming
 ]
 
 { #category : 'diagnostics' }

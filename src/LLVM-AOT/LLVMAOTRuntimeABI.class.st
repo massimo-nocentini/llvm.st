@@ -13,10 +13,18 @@ Class {
 }
 
 { #category : 'declarations' }
+LLVMAOTRuntimeABI class >> coldHelperAttributesFor: anLLVMModule [
+
+	^ (self isWasmModule: anLLVMModule)
+		  ifTrue: [ 'cold noinline' ]
+		  ifFalse: [ 'cold noinline nounwind' ]
+]
+
+{ #category : 'declarations' }
 LLVMAOTRuntimeABI class >> declareAotEventsOn: anLLVMModule [
 
-	^ anLLVMModule
-		  declareFunction: 'llvmir_rt_aot_events'
+	^ self
+		  declareColdHelperNamed: 'llvmir_rt_aot_events'
 		  returnType: LLVMType i32
 		  paramTypes: {
 				  LLVMType ptr.
@@ -25,14 +33,14 @@ LLVMAOTRuntimeABI class >> declareAotEventsOn: anLLVMModule [
 				  LLVMType ptr.
 				  LLVMType i64.
 				  LLVMType i32 }
-		  attributes: 'cold noinline nounwind'
+		  on: anLLVMModule
 ]
 
 { #category : 'declarations' }
 LLVMAOTRuntimeABI class >> declareAotSendMissOn: anLLVMModule [
 
-	^ anLLVMModule
-		  declareFunction: 'llvmir_rt_aot_send_miss'
+	^ self
+		  declareColdHelperNamed: 'llvmir_rt_aot_send_miss'
 		  returnType: LLVMType i32
 		  paramTypes: {
 				  LLVMType ptr.
@@ -44,7 +52,7 @@ LLVMAOTRuntimeABI class >> declareAotSendMissOn: anLLVMModule [
 				  LLVMType i32.
 				  LLVMType i32.
 				  LLVMType i32 }
-		  attributes: 'cold noinline nounwind'
+		  on: anLLVMModule
 ]
 
 { #category : 'declarations' }
@@ -59,8 +67,8 @@ LLVMAOTRuntimeABI class >> declareForceBailGlobalOn: anLLVMModule [
 { #category : 'declarations' }
 LLVMAOTRuntimeABI class >> declareGenericOn: anLLVMModule [
 
-	^ anLLVMModule
-		  declareFunction: 'llvmir_rt_generic'
+	^ self
+		  declareColdHelperNamed: 'llvmir_rt_generic'
 		  returnType: LLVMType void
 		  paramTypes: {
 				  LLVMType ptr.
@@ -68,14 +76,14 @@ LLVMAOTRuntimeABI class >> declareGenericOn: anLLVMModule [
 				  LLVMType ptr.
 				  LLVMType ptr.
 				  LLVMType i64 }
-		  attributes: 'cold noinline nounwind'
+		  on: anLLVMModule
 ]
 
 { #category : 'declarations' }
 LLVMAOTRuntimeABI class >> declareReturnOn: anLLVMModule [
 
-	^ anLLVMModule
-		  declareFunction: 'llvmir_rt_return'
+	^ self
+		  declareColdHelperNamed: 'llvmir_rt_return'
 		  returnType: LLVMType void
 		  paramTypes: {
 				  LLVMType ptr.
@@ -85,7 +93,7 @@ LLVMAOTRuntimeABI class >> declareReturnOn: anLLVMModule [
 				  LLVMType i64.
 				  LLVMType i64.
 				  LLVMType i32 }
-		  attributes: 'cold noinline nounwind'
+		  on: anLLVMModule
 ]
 
 { #category : 'lowering' }
@@ -144,13 +152,22 @@ LLVMAOTRuntimeABI class >> hex64: anUnsigned64BitInteger [
 ]
 
 { #category : 'formatting' }
-LLVMAOTRuntimeABI class >> sanitizeFunctionNameFor: aCompiledMethod hashHex: aHashHexString [
+LLVMAOTRuntimeABI class >> sanitizeFunctionNameFor: aMethodOrSpec hashHex: aHashHexString [
 
-	| rawName sanitized shortHash |
-	rawName := (aCompiledMethod methodClass
-		            ifNil: [ 'anon' ]
-		            ifNotNil: [ :cls | cls name asString ]) , '_'
-	           , aCompiledMethod selector asString.
+	| rawClass rawName sanitized shortHash |
+	rawClass := (aMethodOrSpec isKindOf: LLVMAOTMethodSpec)
+		            ifTrue: [
+			            aMethodOrSpec className isEmpty
+				            ifTrue: [ 'anon' ]
+				            ifFalse: [
+					            aMethodOrSpec className , (aMethodOrSpec isClassSide
+						             ifTrue: [ ' class' ]
+						             ifFalse: [ '' ]) ] ]
+		            ifFalse: [
+			            aMethodOrSpec methodClass
+				            ifNil: [ 'anon' ]
+				            ifNotNil: [ :cls | cls name asString ] ].
+	rawName := rawClass , '_' , aMethodOrSpec selector asString.
 	sanitized := String streamContents: [ :s |
 		             rawName do: [ :ch |
 			             (ch isAlphaNumeric and: [ ch codePoint < 128 ])
@@ -256,7 +273,7 @@ LLVMAOTRuntimeABI class >> declareColdHelperNamed: aNameString returnType: aRetu
 		  declareFunction: aNameString
 		  returnType: aReturnType
 		  paramTypes: aParamTypesArray
-		  attributes: 'cold noinline nounwind'
+		  attributes: (self coldHelperAttributesFor: anLLVMModule)
 ]
 
 { #category : 'private' }
@@ -371,7 +388,9 @@ LLVMAOTRuntimeABI class >> declareExecE0On: anLLVMModule hasJit: hasJitBool e0CC
 				  LLVMType ptr.
 				  LLVMType i64.
 				  LLVMType i64 }
-		  attributes: 'nounwind'
+		  attributes: ((self isWasmModule: anLLVMModule)
+				   ifTrue: [ '' ]
+				   ifFalse: [ 'nounwind' ])
 ]
 
 { #category : 'declarations' }
@@ -514,6 +533,15 @@ LLVMAOTRuntimeABI class >> isAArch64Triple: aTripleStringOrNil [
 	aTripleStringOrNil ifNil: [ ^ false ].
 	lower := aTripleStringOrNil asString asLowercase.
 	^ (lower beginsWith: 'aarch64') or: [ lower beginsWith: 'arm64' ]
+]
+
+{ #category : 'testing' }
+LLVMAOTRuntimeABI class >> isWasmModule: anLLVMModule [
+
+	| tr |
+	anLLVMModule ifNil: [ ^ false ].
+	tr := anLLVMModule targetTriple.
+	^ tr notNil and: [ tr asString asLowercase includesSubstring: 'wasm' ]
 ]
 
 { #category : 'constants' }

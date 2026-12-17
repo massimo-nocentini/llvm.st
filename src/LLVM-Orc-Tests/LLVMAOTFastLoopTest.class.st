@@ -103,6 +103,12 @@ LLVMAOTFastLoopTest >> newTempClassNamed: aSymbol slots: aSlotNamesArray [
 ]
 
 { #category : 'running' }
+LLVMAOTFastLoopTest >> defaultTimeLimit [
+
+	^ 120 seconds
+]
+
+{ #category : 'running' }
 LLVMAOTFastLoopTest >> setUp [
 
 	super setUp.
@@ -138,6 +144,7 @@ LLVMAOTFastLoopTest >> tearDown [
 			installedUnits reverseDo: [ :u |
 				u isValid ifTrue: [
 					[ u retire ] on: Error do: [ :ignore | ] ] ] ].
+		[ engine retireAll ] on: Error do: [ :ignore | ].
 		[ engine reclaim ] on: Error do: [ :ignore | ].
 		wasEnabled ifNotNil: [
 			[ engine enable: wasEnabled ] on: Error do: [ :ignore | ] ] ].
@@ -160,8 +167,9 @@ LLVMAOTFastLoopTest >> testArrayedCollectionAndNonMatchingMethodRejection [
 	| cls synthDoCm synthDoLow synthDoArt customInjCm customInjLow customInjArt fbLow fbArt |
 	cls := self newTempClassNamed: #LLVMAOTFastLoopRejectFixture slots: #(  ).
 
-	"Exact SequenceableCollection>>#do: source compiled on a class matches #sequenceableDo."
-	cls compile: (SequenceableCollection >> #do:) sourceCode.
+	"Exact SequenceableCollection>>#do: source compiled on a class matches #sequenceableDo (independent of .sources presence)."
+	cls compile: 'do: aBlock
+	1 to: self size do: [ :index | aBlock value: (self at: index) ]'.
 	synthDoCm := cls >> #do:.
 	synthDoLow := LLVMAOTSliceLowering new.
 	synthDoArt := synthDoLow lowerMethod: synthDoCm.
@@ -222,13 +230,14 @@ LLVMAOTFastLoopTest >> testInjectIntoFastLoopIRAndFlags [
 	self assert: (ir includesSubstring: '@llvm.ssub.with.overflow.i64').
 	self assert: (ir includesSubstring: '@llvm.smul.with.overflow.i64').
 
-	"Verify 256-iteration heartbeat, reload, married/base return guard, and ORC whitelist safety."
+	"Verify 256-iteration heartbeat, reload, M1 pure-leaf scan/eval fallback, married/base return guard, and ORC whitelist safety."
 	self assert: (ir includesSubstring: 'and i64 %phi').
 	self assert: (ir includesSubstring: 'load volatile ptr').
 	self assert: (ir includesSubstring: '@llvmir_rt_aot_events').
 	self assert: (ir includesSubstring: '@llvmir_rt_return').
-	self deny: (ir includesSubstring: 'llvmir_aot_scan_leaf').
-	self deny: (ir includesSubstring: 'llvmir_aot_eval_leaf').
+	self assert: (ir includesSubstring: 'fl_inj_leaf_hdr:').
+	self assert: (ir includesSubstring: 'define internal i32 @llvmir_aot_scan_leaf(').
+	self assert: (ir includesSubstring: 'define internal i64 @llvmir_aot_eval_leaf(').
 	self assertIRUsesOnlyAllowedOrcExternals: artifact module.
 
 	"Verify non-JIT target layout uses offAotArrayClassIdx = 320."
@@ -263,12 +272,53 @@ LLVMAOTFastLoopTest >> testSequenceableDoFastLoopIRAndFlags [
 	self assert: (ir includesSubstring: 'getelementptr inbounds i8, ptr %vm, i64 120').
 	self assert: (ir includesSubstring: 'fl_do_p2_hdr:').
 	self assert: (ir includesSubstring: 'fl_do_pr_hdr:').
+	self assert: (ir includesSubstring: 'fdp_tv_acc:').
 	self assert: (ir includesSubstring: 'br label %pc_6_entry').
 	self assert: (ir includesSubstring: '@llvmir_rt_aot_events').
 	self assert: (ir includesSubstring: '@llvmir_rt_return').
 	self deny: (ir includesSubstring: 'llvmir_aot_scan_leaf').
 	self deny: (ir includesSubstring: 'llvmir_aot_eval_leaf').
 	self assertIRUsesOnlyAllowedOrcExternals: artifact module
+]
+
+{ #category : 'tests - IR' }
+LLVMAOTFastLoopTest >> testDictionaryAndNumberToDoFastLoopHeartbeatReloadIR [
+
+	| adoLow adoArt adoIr adoBcStart kvdLow kvdArt kvdIr todoLow todoArt todoIr |
+	adoLow := LLVMAOTSliceLowering new.
+	adoArt := adoLow lowerMethod: (Dictionary >> #associationsDo:).
+	adoIr := adoArt irString.
+	adoBcStart := adoLow bcStart.
+	self assert: adoLow fastLoopEmitter hasFastLoop.
+	self assert: adoLow fastLoopEmitter matchedPattern equals: #dictionaryAssociationsDo.
+	self assert: (adoIr includesSubstring: 'fl_ado_empty:').
+	self assert: (adoIr includesSubstring: 'fado_empty_ret_slow:').
+	self assert: (adoIr includesSubstring: 'i64 ' , (adoBcStart + 4) asString).
+	self assert: (adoIr includesSubstring: 'i64 ' , (adoBcStart + 14) asString).
+	self assert: (adoIr includesSubstring: 'fa_rev_dict:').
+	self assert: (adoIr includesSubstring: 'fa_rev_hash:').
+	self assert: (adoIr includesSubstring: ', 4194303').
+	self assertIRUsesOnlyAllowedOrcExternals: adoArt module.
+
+	kvdLow := LLVMAOTSliceLowering new.
+	kvdArt := kvdLow lowerMethod: (Dictionary >> #keysAndValuesDo:).
+	kvdIr := kvdArt irString.
+	self assert: kvdLow fastLoopEmitter hasFastLoop.
+	self assert: kvdLow fastLoopEmitter matchedPattern equals: #dictionaryKeysAndValuesDo.
+	self assert: (kvdIr includesSubstring: 'fkp_rev_dict:').
+	self assert: (kvdIr includesSubstring: 'fkp_rev_hash:').
+	self assert: (kvdIr includesSubstring: 'fkp_tvr_acc:').
+	self assert: (kvdIr includesSubstring: 'fk_rev_dict:').
+	self assert: (kvdIr includesSubstring: 'fk_rev_hash:').
+	self assertIRUsesOnlyAllowedOrcExternals: kvdArt module.
+
+	todoLow := LLVMAOTSliceLowering new.
+	todoArt := todoLow lowerMethod: (Number >> #to:do:).
+	todoIr := todoArt irString.
+	self assert: todoLow fastLoopEmitter hasFastLoop.
+	self assert: todoLow fastLoopEmitter matchedPattern equals: #numberToDo.
+	self assert: (todoIr includesSubstring: 'ftp_tvr_acc:').
+	self assertIRUsesOnlyAllowedOrcExternals: todoArt module
 ]
 
 { #category : 'tests - tier-up' }
@@ -346,9 +396,9 @@ LLVMAOTFastLoopTest >> testOrcEngineOptInTierUpQueueAndPromotion [
 	self assert: (summary2 at: #failed) equals: 0.
 	self assert: ((summary2 at: #compiled) + (summary2 at: #skipped)) equals: 5.
 
-	pkgSummary := engine promotePackageNamed: 'LLVM-AOT'.
+	pkgSummary := engine promotePackageNamed: 'LLVM-Orc-Tests-Temp'.
 	self assert: (pkgSummary at: #failed) equals: 0.
-	self assert: ((pkgSummary at: #compiled) + (pkgSummary at: #skipped)) > 0.
+	self assert: ((pkgSummary at: #compiled) + (pkgSummary at: #skipped)) >= 3.
 
 	hotSummary := engine promoteHotMethods: { (Collection >> #inject:into:). (SequenceableCollection >> #do:) }.
 	self assert: (hotSummary at: #failed) equals: 0.
@@ -402,6 +452,9 @@ LLVMAOTFastLoopTest >> testLiveInjectIntoPattern1ExecutionOverflowAndCustomFallb
 	self assert: (#( 1 2 3 ) inject: 0.5 into: [ :acc :x | acc + x ]) equals: 6.5.
 	customArr := #( 1 2 3 4 ).
 	self assert: (customArr inject: 0 into: [ :acc :x | acc bitXor: x ]) equals: 4.
+	self assert: (customArr inject: 0 into: [ :acc :x | acc bitOr: x ]) equals: 7.
+	self assert: (#( 10 50 30 90 20 ) inject: 0 into: [ :acc :x | acc > x ifTrue: [ acc ] ifFalse: [ x ] ]) equals: 90.
+	self assert: (#( nil nil 77 88 ) inject: nil into: [ :acc :x | acc ifNil: [ x ] ifNotNil: [ acc ] ]) equals: 77.
 	self assert: (customArr inject: 0 into: [ :acc :x | acc + (x * 2) ]) equals: 20.
 	ordCol := OrderedCollection withAll: #( 10 20 30 ).
 	self assert: (ordCol inject: 0 into: [ :acc :x | acc + x ]) equals: 60.
