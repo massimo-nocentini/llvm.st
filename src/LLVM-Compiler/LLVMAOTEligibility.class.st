@@ -1,5 +1,5 @@
 "
-I inspect a `CompiledMethod` and report whether it is eligible for Pass 3 Offline Whole-Method AOT compilation in `pharo-vm` (`src/llvmir/tools/extract_aot_profile.py` and `lower_pass3_aot.py`).
+I inspect a `CompiledMethod` and report whether it is eligible for Pass 3 Offline Whole-Method AOT compilation in `pharo-vm` (`src/llvmir/tools/lower_pass3_aot.py`).
 
 ```smalltalk
 LLVMCompiler aotEligibilityFor: Integer >> #gcd:.
@@ -39,9 +39,18 @@ LLVMAOTEligibility class >> check: aCompiledMethod [
 		  yourself
 ]
 
+{ #category : 'instance creation' }
+LLVMAOTEligibility class >> checkBytecodes: aByteArray [
+	"Validate a raw SistaV1 bytecode stream (length 1..1024, opcode/extension whitelist, CFG closure, stack depth 0..48) without requiring a live CompiledMethod"
+
+	^ self new
+		  analyzeBytecodes: aByteArray;
+		  yourself
+]
+
 { #category : 'constants' }
 LLVMAOTEligibility class >> fnv1a64ForHeaderOop: headerOop bytecodes: aByteArray [
-	"Exact 64-bit FNV-1a key used by pharo-vm Pass 3 AOT (extract_aot_profile.py>>fnv1a_64)"
+	"Exact 64-bit FNV-1a key used by pharo-vm Pass 3 AOT (lower_pass3_aot.py>>fnv1a_64)"
 
 	| h prime mask bcLen |
 	h := 16rCBF29CE484222325.
@@ -94,21 +103,21 @@ LLVMAOTEligibility class >> specialSelectorArgCounts [
 
 { #category : 'constants' }
 LLVMAOTEligibility class >> supportedExtAOpcodes [
-	"Opcodes that accept extA in extract_aot_profile.py / lower_pass3_aot.py"
+	"Opcodes that accept extA in lower_pass3_aot.py"
 
 	^ #( 226 227 228 233 234 240 243 )
 ]
 
 { #category : 'constants' }
 LLVMAOTEligibility class >> supportedExtBOpcodes [
-	"Opcodes that accept extB in extract_aot_profile.py / lower_pass3_aot.py (op 234 requires extB in 0..31)"
+	"Opcodes that accept extB in lower_pass3_aot.py (op 234 requires extB in 0..31)"
 
 	^ #( 232 234 237 238 239 )
 ]
 
 { #category : 'constants' }
 LLVMAOTEligibility class >> supportedOpcodes [
-	"SistaV1 opcodes supported natively by lower_pass3_aot.py (matches extract_aot_profile.py SUPPORTED_SIMPLE_OPS)"
+	"SistaV1 opcodes supported natively by lower_pass3_aot.py (matching the former Python reference SUPPORTED_SIMPLE_OPS)"
 
 	| set |
 	set := Set new.
@@ -180,6 +189,32 @@ LLVMAOTEligibility >> analyze: aCompiledMethod [
 		self verifyStackAndCFG: insns bytecodeLength: bytecodes size ]
 ]
 
+{ #category : 'analyzing' }
+LLVMAOTEligibility >> analyzeBytecodes: aByteArray [
+	"Validate a raw SistaV1 bytecode stream directly (matching the former Python reference decode_and_validate_sistav1)"
+
+	| insns |
+	method := nil.
+	reasons := OrderedCollection new.
+	warnings := OrderedCollection new.
+	unsupportedOpcodes := OrderedCollection new.
+	hasBackwardJump := false.
+	maxStackDepth := nil.
+	contentHash := nil.
+	bytecodeSize := aByteArray size.
+
+	(bytecodeSize < 1 or: [ bytecodeSize > self class maxBytecodeLength ]) ifTrue: [
+		reasons add:
+			'Bytecode length ' , bytecodeSize asString
+			, ' outside Pass 3 AOT limit 1..' , self class maxBytecodeLength asString.
+		^ self ].
+
+	insns := self decodeBytecodes: aByteArray.
+	insns ifNil: [ ^ self ].
+	reasons isEmpty ifTrue: [
+		self verifyStackAndCFG: insns bytecodeLength: bytecodeSize ]
+]
+
 { #category : 'accessing' }
 LLVMAOTEligibility >> bytecodeSize [
 
@@ -188,7 +223,7 @@ LLVMAOTEligibility >> bytecodeSize [
 
 { #category : 'private' }
 LLVMAOTEligibility >> computeFNV1a64ForHeaderOop: headerOop bytecodes: aByteArray [
-	"Exact 64-bit FNV-1a key used by pharo-vm Pass 3 AOT (extract_aot_profile.py>>fnv1a_64)"
+	"Exact 64-bit FNV-1a key used by pharo-vm Pass 3 AOT (lower_pass3_aot.py>>fnv1a_64)"
 
 	^ self class fnv1a64ForHeaderOop: headerOop bytecodes: aByteArray
 ]

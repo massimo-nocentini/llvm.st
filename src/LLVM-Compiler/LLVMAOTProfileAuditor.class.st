@@ -1,5 +1,5 @@
 "
-I audit Pass 3 Offline Whole-Method AOT profile JSON files (exported by `LLVMAOTProfileExporter` or `pharo-vm/src/llvmir/tools/extract_aot_profile.py`) against the live `<llvmAot>` methods in a Pharo image.
+I audit Pass 3 Offline Whole-Method AOT profile JSON files (exported by `LLVMAOTProfileExporter` for `pharo-vm/src/llvmir/tools/lower_pass3_aot.py`) against live curated and `<llvmAot>` methods in a Pharo image.
 
 I have zero external JSON library dependencies (embedding a strict RFC 8259 recursive-descent JSON parser for AOT profile JSON) and detect:
 - bytecode or method-header drift (including after `<llvmInlineSelf:>` helper edits trigger automatic recompilation);
@@ -27,11 +27,17 @@ Class {
 	#superclass : 'Object',
 	#instVars : [
 		'target',
+		'includeCurated',
 		'matched',
 		'drifted',
 		'ineligible',
 		'unreferenced',
 		'profileMethodCount',
+		'curatedCheckedCount',
+		'curatedMatchedCount',
+		'pragmaCheckedCount',
+		'pragmaMatchedCount',
+		'minMatchRate',
 		'jsonSource',
 		'jsonPos',
 		'jsonSize',
@@ -40,6 +46,58 @@ Class {
 	#category : 'LLVM-Compiler',
 	#package : 'LLVM-Compiler'
 }
+
+{ #category : 'auditing' }
+LLVMAOTProfileAuditor class >> auditCuratedAndPragmasFileNamed: aFilePath target: aTargetSymbol minMatchRate: aThresholdPercent [
+	"Audit all curated methods installed in the live image AND all <llvmAot*> pragma methods matching aTargetSymbol against the profile JSON file at aFilePath"
+
+	^ self new
+		  auditCuratedAndPragmasFileNamed: aFilePath
+		  target: aTargetSymbol
+		  minMatchRate: aThresholdPercent;
+		  yourself
+]
+
+{ #category : 'auditing' }
+LLVMAOTProfileAuditor class >> auditCuratedAndPragmasJSONString: aJSONString target: aTargetSymbol minMatchRate: aThresholdPercent [
+	"Audit all curated methods installed in the live image AND all <llvmAot*> pragma methods matching aTargetSymbol against aJSONString"
+
+	^ self new
+		  auditCuratedAndPragmasJSONString: aJSONString
+		  target: aTargetSymbol
+		  minMatchRate: aThresholdPercent;
+		  yourself
+]
+
+{ #category : 'auditing' }
+LLVMAOTProfileAuditor class >> auditCuratedFileNamed: aFilePath [
+
+	^ self auditCuratedFileNamed: aFilePath minMatchRate: 95.0
+]
+
+{ #category : 'auditing' }
+LLVMAOTProfileAuditor class >> auditCuratedFileNamed: aFilePath minMatchRate: aThresholdPercent [
+	"Audit all eligible curated methods (LLVMAOTProfileExporter curatedMethodSpecs) installed in the live image against the profile JSON file at aFilePath"
+
+	^ self new
+		  auditCuratedFileNamed: aFilePath minMatchRate: aThresholdPercent;
+		  yourself
+]
+
+{ #category : 'auditing' }
+LLVMAOTProfileAuditor class >> auditCuratedJSONString: aJSONString [
+
+	^ self auditCuratedJSONString: aJSONString minMatchRate: 95.0
+]
+
+{ #category : 'auditing' }
+LLVMAOTProfileAuditor class >> auditCuratedJSONString: aJSONString minMatchRate: aThresholdPercent [
+	"Audit all eligible curated methods (LLVMAOTProfileExporter curatedMethodSpecs) installed in the live image against aJSONString"
+
+	^ self new
+		  auditCuratedJSONString: aJSONString minMatchRate: aThresholdPercent;
+		  yourself
+]
 
 { #category : 'auditing' }
 LLVMAOTProfileAuditor class >> auditFileNamed: aFilePath [
@@ -107,6 +165,13 @@ LLVMAOTProfileAuditor class >> auditJSONString: aJSONString methods: aMethodColl
 		  yourself
 ]
 
+{ #category : 'workload' }
+LLVMAOTProfileAuditor class >> expectedWorkloadSum [
+	"Deterministic checksum produced by runWorkloadCheck (matching the former Python reference EXPECTED_WORKLOAD_SUM)"
+
+	^ 78174
+]
+
 { #category : 'constants' }
 LLVMAOTProfileAuditor class >> maxJSONNestingDepth [
 
@@ -118,6 +183,82 @@ LLVMAOTProfileAuditor class >> parseJSONString: aJSONString [
 	"Parse a strict RFC 8259 JSON string into Pharo objects (Dictionary, OrderedCollection, String, Integer/Float, Boolean, nil)"
 
 	^ self new parseJSONString: aJSONString
+]
+
+{ #category : 'workload' }
+LLVMAOTProfileAuditor class >> runWorkloadCheck [
+	"Execute the reproducible Collections, Streams, Geometry, Benchmark, and OpalCompiler workload and answer its checksum integer (expectedWorkloadSum = 78174)"
+
+	| dict set pts sum stream compiled |
+	dict := Dictionary new: 256.
+	1 to: 200 do: [ :i | dict at: i put: i * 3 + 1 ].
+	sum := 0.
+	1 to: 200 do: [ :i | sum := sum + (dict at: i ifAbsent: [ 0 ]) ].
+	set := Set new.
+	1 to: 100 do: [ :i | set add: i \\ 37 ].
+	pts := (1 to: 100) collect: [ :i | i @ (i * 2) + (3 @ 4) ].
+	pts do: [ :p | sum := sum + p x + p y ].
+	stream := WriteStream on: (String new: 256).
+	1 to: 40 do: [ :i |
+		stream
+			nextPutAll: 'item_';
+			print: i;
+			space ].
+	compiled := 0.
+	(Point methods first: (20 min: Point methods size)) do: [ :m |
+		m methodClass compiler
+			source: m sourceCode;
+			compile.
+		compiled := compiled + 1 ].
+	^ sum + 12 benchFib + 1 benchmark + stream contents size + compiled
+]
+
+{ #category : 'auditing' }
+LLVMAOTProfileAuditor >> auditCuratedAndPragmasFileNamed: aFilePath target: aTargetSymbol minMatchRate: aThresholdPercent [
+
+	| contents |
+	contents := self readProfileFileNamed: aFilePath.
+	^ self
+		  auditCuratedAndPragmasJSONString: contents
+		  target: aTargetSymbol
+		  minMatchRate: aThresholdPercent
+]
+
+{ #category : 'auditing' }
+LLVMAOTProfileAuditor >> auditCuratedAndPragmasJSONString: aJSONString target: aTargetSymbol minMatchRate: aThresholdPercent [
+
+	| profile |
+	self validateTarget: aTargetSymbol.
+	profile := self parseJSONString: aJSONString.
+	target := aTargetSymbol.
+	minMatchRate := aThresholdPercent.
+	^ self
+		  auditProfile: profile
+		  includeCurated: true
+		  includePragmas: true
+		  target: aTargetSymbol
+]
+
+{ #category : 'auditing' }
+LLVMAOTProfileAuditor >> auditCuratedFileNamed: aFilePath minMatchRate: aThresholdPercent [
+
+	| contents |
+	contents := self readProfileFileNamed: aFilePath.
+	^ self auditCuratedJSONString: contents minMatchRate: aThresholdPercent
+]
+
+{ #category : 'auditing' }
+LLVMAOTProfileAuditor >> auditCuratedJSONString: aJSONString minMatchRate: aThresholdPercent [
+
+	| profile |
+	profile := self parseJSONString: aJSONString.
+	target := #all.
+	minMatchRate := aThresholdPercent.
+	^ self
+		  auditProfile: profile
+		  includeCurated: true
+		  includePragmas: false
+		  target: #all
 ]
 
 { #category : 'auditing' }
@@ -192,14 +333,19 @@ LLVMAOTProfileAuditor >> auditProfile: aProfileDict againstExporter: anExporter 
 				, (aProfileDict at: 'format_version') printString ].
 	methods := aProfileDict at: 'methods' ifAbsent: [
 		           self error: 'AOT profile JSON missing "methods" array' ].
-	(methods isSequenceable and: [ methods isString not ]) ifFalse: [
+	(methods isCollection and: [ methods isSequenceable and: [ methods isString not ] ]) ifFalse: [
 		self error: 'AOT profile JSON "methods" field must be an array' ].
 
 	matched := OrderedCollection new.
 	drifted := OrderedCollection new.
 	ineligible := OrderedCollection new.
 	unreferenced := OrderedCollection new.
+	includeCurated := false.
 	profileMethodCount := methods size.
+	curatedCheckedCount := 0.
+	curatedMatchedCount := 0.
+	pragmaCheckedCount := anExporter entries size + anExporter skipped size.
+	pragmaMatchedCount := 0.
 
 	profileByKey := Dictionary new.
 	profileEntries := OrderedCollection new.
@@ -221,9 +367,13 @@ LLVMAOTProfileAuditor >> auditProfile: aProfileDict againstExporter: anExporter 
 				profileEntries add: key -> profEntry ] ].
 
 	anExporter skipped do: [ :assoc |
+		| skipName |
+		skipName := assoc key isCompiledMethod
+			            ifTrue: [ LLVMAOTProfileExporter methodDisplayNameFor: assoc key ]
+			            ifFalse: [ assoc key asString ].
 		ineligible add: (Dictionary new
 				 at: 'method' put: assoc key;
-				 at: 'name' put: (LLVMAOTProfileExporter methodDisplayNameFor: assoc key);
+				 at: 'name' put: skipName;
 				 at: 'reason' put: assoc value;
 				 yourself) ].
 
@@ -253,6 +403,7 @@ LLVMAOTProfileAuditor >> auditProfile: aProfileDict againstExporter: anExporter 
 					           headerInt: headerInt.
 				reasons isEmpty
 					ifTrue: [
+						pragmaMatchedCount := pragmaMatchedCount + 1.
 						matched add: (Dictionary new
 								 at: 'name' put: (expEntry at: 'name');
 								 at: 'header_oop' put: (expEntry at: 'header_oop');
@@ -269,6 +420,180 @@ LLVMAOTProfileAuditor >> auditProfile: aProfileDict againstExporter: anExporter 
 								 at: 'entry' put: expEntry;
 								 at: 'profile_entry' put: profEntry;
 								 yourself) ] ] ].
+
+	profileEntries do: [ :assoc |
+		(referencedKeys includes: assoc key) ifFalse: [
+			unreferenced add: assoc value ] ].
+	^ self
+]
+
+{ #category : 'auditing' }
+LLVMAOTProfileAuditor >> auditProfile: aProfileDict includeCurated: includeCuratedFlag includePragmas: includePragmas target: aTargetSymbol [
+
+	| methods profileByKey profileEntries referencedKeys |
+	aProfileDict isDictionary ifFalse: [
+		self error: 'AOT profile JSON root must be a JSON object' ].
+	(aProfileDict at: 'format_version' ifAbsent: [
+		 self error: 'AOT profile JSON missing "format_version"' ]) = 1
+		ifFalse: [
+			self error:
+				'Unsupported AOT profile format_version: '
+				, (aProfileDict at: 'format_version') printString ].
+	methods := aProfileDict at: 'methods' ifAbsent: [
+		           self error: 'AOT profile JSON missing "methods" array' ].
+	(methods isCollection and: [ methods isSequenceable and: [ methods isString not ] ]) ifFalse: [
+		self error: 'AOT profile JSON "methods" field must be an array' ].
+
+	matched := OrderedCollection new.
+	drifted := OrderedCollection new.
+	ineligible := OrderedCollection new.
+	unreferenced := OrderedCollection new.
+	includeCurated := includeCuratedFlag == true.
+	profileMethodCount := methods size.
+	curatedCheckedCount := 0.
+	curatedMatchedCount := 0.
+	pragmaCheckedCount := 0.
+	pragmaMatchedCount := 0.
+
+	profileByKey := Dictionary new.
+	profileEntries := OrderedCollection new.
+	methods do: [ :profEntry |
+		| key |
+		key := self profileEntryKeyFor: profEntry.
+		(profileByKey includesKey: key)
+			ifTrue: [
+				drifted add: (Dictionary new
+						 at: 'name' put: (profEntry at: 'name' ifAbsent: [ '<unnamed>' ]);
+						 at: 'header_oop' put: key key;
+						 at: 'fnv1a_64' put: (profEntry at: 'fnv1a_64' ifAbsent: [ nil ]);
+						 at: 'reason' put: 'duplicate entry in profile';
+						 at: 'entry' put: nil;
+						 at: 'profile_entry' put: profEntry;
+						 yourself) ]
+			ifFalse: [
+				profileByKey at: key put: profEntry.
+				profileEntries add: key -> profEntry ] ].
+
+	referencedKeys := Set new.
+
+	includeCurated ifTrue: [
+		LLVMAOTProfileExporter resolveCuratedMethods do: [ :cm |
+			| report |
+			report := LLVMAOTEligibility check: cm.
+			report isEligible ifTrue: [
+				| headerInt headerHex bytecodes key name expHashHex profEntry |
+				curatedCheckedCount := curatedCheckedCount + 1.
+				headerInt := ((cm header bitShift: 3) bitAnd: 16rFFFFFFFFFFFFFFFF) bitOr: 1.
+				headerHex := self formatHex64: headerInt.
+				bytecodes := ByteArray new: cm endPC - cm initialPC + 1.
+				cm initialPC to: cm endPC do: [ :i |
+					bytecodes at: i - cm initialPC + 1 put: (cm at: i) ].
+				key := headerHex -> bytecodes.
+				name := LLVMAOTProfileExporter methodDisplayNameFor: cm.
+				expHashHex := report contentHashHex.
+				profEntry := profileByKey at: key ifAbsent: [ nil ].
+				profEntry
+					ifNil: [
+						drifted add: (Dictionary new
+								 at: 'name' put: name;
+								 at: 'kind' put: 'curated';
+								 at: 'header_oop' put: headerHex;
+								 at: 'fnv1a_64' put: expHashHex;
+								 at: 'reason' put: 'missing from profile (curated bytecode/header drifted)';
+								 at: 'entry' put: nil;
+								 at: 'profile_entry' put: nil;
+								 yourself) ]
+					ifNotNil: [
+						| reasons |
+						referencedKeys add: key.
+						reasons := self
+							           compareCuratedBytecodes: bytecodes
+							           withProfileEntry: profEntry
+							           headerInt: headerInt
+							           knownSendLiterals: (LLVMAOTProfileExporter extractKnownSendLiteralsFrom: cm).
+						reasons isEmpty
+							ifTrue: [
+								curatedMatchedCount := curatedMatchedCount + 1.
+								matched add: (Dictionary new
+										 at: 'name' put: name;
+										 at: 'kind' put: 'curated';
+										 at: 'header_oop' put: headerHex;
+										 at: 'fnv1a_64' put: expHashHex;
+										 at: 'entry' put: nil;
+										 at: 'profile_entry' put: profEntry;
+										 yourself) ]
+							ifFalse: [
+								drifted add: (Dictionary new
+										 at: 'name' put: name;
+										 at: 'kind' put: 'curated';
+										 at: 'header_oop' put: headerHex;
+										 at: 'fnv1a_64' put: expHashHex;
+										 at: 'reason' put: ('; ' join: reasons);
+										 at: 'entry' put: nil;
+										 at: 'profile_entry' put: profEntry;
+										 yourself) ] ] ] ] ].
+
+	includePragmas ifTrue: [
+		| pragmaExporter |
+		pragmaExporter := LLVMAOTProfileExporter
+			                  forSystemTarget: aTargetSymbol
+			                  sourceTag: 'audit'.
+		pragmaCheckedCount := pragmaExporter entries size + pragmaExporter skipped size.
+		pragmaExporter skipped do: [ :assoc |
+			| skipName |
+			skipName := assoc key isCompiledMethod
+				            ifTrue: [ LLVMAOTProfileExporter methodDisplayNameFor: assoc key ]
+				            ifFalse: [ assoc key asString ].
+			ineligible add: (Dictionary new
+					 at: 'method' put: assoc key;
+					 at: 'name' put: skipName;
+					 at: 'reason' put: assoc value;
+					 yourself) ].
+		pragmaExporter entries do: [ :expEntry |
+			| headerInt headerHex key profEntry |
+			headerInt := self parseUint64: (expEntry at: 'header_oop').
+			headerHex := self formatHex64: headerInt.
+			key := headerHex -> (expEntry at: 'bytecodes').
+			profEntry := profileByKey at: key ifAbsent: [ nil ].
+			profEntry
+				ifNil: [
+					drifted add: (Dictionary new
+							 at: 'name' put: (expEntry at: 'name');
+							 at: 'kind' put: 'pragma';
+							 at: 'header_oop' put: (expEntry at: 'header_oop');
+							 at: 'fnv1a_64' put: (expEntry at: 'fnv1a_64');
+							 at: 'reason' put: 'missing from profile (bytecode/header drifted)';
+							 at: 'entry' put: expEntry;
+							 at: 'profile_entry' put: nil;
+							 yourself) ]
+				ifNotNil: [
+					| reasons |
+					referencedKeys add: key.
+					reasons := self
+						           compareExportedEntry: expEntry
+						           withProfileEntry: profEntry
+						           headerInt: headerInt.
+					reasons isEmpty
+						ifTrue: [
+							pragmaMatchedCount := pragmaMatchedCount + 1.
+							matched add: (Dictionary new
+									 at: 'name' put: (expEntry at: 'name');
+									 at: 'kind' put: 'pragma';
+									 at: 'header_oop' put: (expEntry at: 'header_oop');
+									 at: 'fnv1a_64' put: (expEntry at: 'fnv1a_64');
+									 at: 'entry' put: expEntry;
+									 at: 'profile_entry' put: profEntry;
+									 yourself) ]
+						ifFalse: [
+							drifted add: (Dictionary new
+									 at: 'name' put: (expEntry at: 'name');
+									 at: 'kind' put: 'pragma';
+									 at: 'header_oop' put: (expEntry at: 'header_oop');
+									 at: 'fnv1a_64' put: (expEntry at: 'fnv1a_64');
+									 at: 'reason' put: ('; ' join: reasons);
+									 at: 'entry' put: expEntry;
+									 at: 'profile_entry' put: profEntry;
+									 yourself) ] ] ] ].
 
 	profileEntries do: [ :assoc |
 		(referencedKeys includes: assoc key) ifFalse: [
@@ -297,9 +622,55 @@ LLVMAOTProfileAuditor >> canonicalSpecSortKeyFor: aNormSpec [
 ]
 
 { #category : 'private' }
+LLVMAOTProfileAuditor >> compareCuratedBytecodes: aByteArray withProfileEntry: profEntry headerInt: headerInt knownSendLiterals: liveKsels [
+	"Verify hash, derived header/bytecode fields, aot_target = 'all', and unified known_send_literals subset validity for a matched curated profile entry"
+
+	| reasons expectedHashInt expectedHash profHash profHashInt numLits profTarget |
+	reasons := OrderedCollection new.
+	expectedHashInt := LLVMAOTEligibility
+		                   fnv1a64ForHeaderOop: headerInt
+		                   bytecodes: aByteArray.
+	expectedHash := self formatHex64: expectedHashInt.
+	profHash := profEntry at: 'fnv1a_64' ifAbsent: [ nil ].
+	profHashInt := self parseUint64: profHash ifInvalid: [ nil ].
+	(profHashInt notNil and: [ profHashInt = expectedHashInt ]) ifFalse: [
+		reasons add:
+			'fnv1a_64 mismatch (expected ' , expectedHash , ', profile has '
+			, profHash printString , ')' ].
+
+	numLits := (headerInt bitShift: -3) bitAnd: 16r7FFF.
+	{
+		('num_args' -> ((headerInt bitShift: -27) bitAnd: 16rF)).
+		('num_temps' -> ((headerInt bitShift: -21) bitAnd: 16r3F)).
+		('num_literals' -> numLits).
+		('bc_start' -> ((headerInt bitAnd: 16r3FFF8) + 16)).
+		('bc_len' -> aByteArray size) } do: [ :pair |
+		(profEntry includesKey: pair key) ifTrue: [
+			| actual |
+			actual := profEntry at: pair key.
+			(actual isInteger and: [ actual = pair value ]) ifFalse: [
+				reasons add:
+					pair key , ' mismatch (expected ' , pair value asString
+					, ', profile has ' , actual printString , ')' ] ] ].
+
+	profTarget := self normalizedAotTargetFor: profEntry.
+	profTarget = 'all' ifFalse: [
+		reasons add:
+			'metadata/specialization mismatch: aot_target differs (image=all, profile='
+			, profTarget , ')' ].
+
+	self
+		validateProfileKnownSendLiterals: profEntry
+		againstLive: liveKsels
+		numLiterals: numLits
+		reasons: reasons.
+	^ reasons
+]
+
+{ #category : 'private' }
 LLVMAOTProfileAuditor >> compareExportedEntry: expEntry withProfileEntry: profEntry headerInt: headerInt [
 
-	| reasons expectedHashInt expectedHash expHashInt profHash profHashInt expTarget profTarget expUnroll profUnroll expVec rawProfVec expSpecs profSpecs |
+	| reasons expectedHashInt expectedHash expHashInt profHash profHashInt numLits expTarget profTarget expUnroll profUnroll expVec rawProfVec expSpecs profSpecs |
 	reasons := OrderedCollection new.
 
 	expectedHashInt := LLVMAOTEligibility
@@ -316,10 +687,11 @@ LLVMAOTProfileAuditor >> compareExportedEntry: expEntry withProfileEntry: profEn
 				'fnv1a_64 mismatch (expected ' , expectedHash , ', profile has '
 				, profHash printString , ')' ].
 
+	numLits := (headerInt bitShift: -3) bitAnd: 16r7FFF.
 	{
 		('num_args' -> ((headerInt bitShift: -27) bitAnd: 16rF)).
 		('num_temps' -> ((headerInt bitShift: -21) bitAnd: 16r3F)).
-		('num_literals' -> ((headerInt bitShift: -3) bitAnd: 16r7FFF)).
+		('num_literals' -> numLits).
 		('bc_start' -> ((headerInt bitAnd: 16r3FFF8) + 16)).
 		('bc_len' -> (expEntry at: 'bytecodes') size) } do: [ :pair |
 		(profEntry includesKey: pair key) ifTrue: [
@@ -368,7 +740,32 @@ LLVMAOTProfileAuditor >> compareExportedEntry: expEntry withProfileEntry: profEn
 	expSpecs = profSpecs ifFalse: [
 		reasons add: 'metadata/specialization mismatch: specializations differ' ].
 
+	self
+		validateProfileKnownSendLiterals: profEntry
+		againstLive: (expEntry at: 'known_send_literals' ifAbsent: [ #(  ) ])
+		numLiterals: numLits
+		reasons: reasons.
+
 	^ reasons
+]
+
+{ #category : 'accessing' }
+LLVMAOTProfileAuditor >> curatedCheckedCount [
+
+	^ curatedCheckedCount
+]
+
+{ #category : 'accessing' }
+LLVMAOTProfileAuditor >> curatedMatchRate [
+
+	curatedCheckedCount = 0 ifTrue: [ ^ 100.0 ].
+	^ (curatedMatchedCount * 100.0) / curatedCheckedCount
+]
+
+{ #category : 'accessing' }
+LLVMAOTProfileAuditor >> curatedMatchedCount [
+
+	^ curatedMatchedCount
 ]
 
 { #category : 'accessing' }
@@ -395,6 +792,12 @@ LLVMAOTProfileAuditor >> hexDigitValue: aCharacter [
 ]
 
 { #category : 'accessing' }
+LLVMAOTProfileAuditor >> includeCurated [
+
+	^ includeCurated
+]
+
+{ #category : 'accessing' }
 LLVMAOTProfileAuditor >> ineligible [
 
 	^ ineligible copy
@@ -405,11 +808,17 @@ LLVMAOTProfileAuditor >> initialize [
 
 	super initialize.
 	target := #all.
+	includeCurated := false.
 	matched := OrderedCollection new.
 	drifted := OrderedCollection new.
 	ineligible := OrderedCollection new.
 	unreferenced := OrderedCollection new.
 	profileMethodCount := 0.
+	curatedCheckedCount := 0.
+	curatedMatchedCount := 0.
+	pragmaCheckedCount := 0.
+	pragmaMatchedCount := 0.
+	minMatchRate := 100.0.
 	jsonPos := 0.
 	jsonSize := 0.
 	jsonDepth := 0
@@ -442,14 +851,42 @@ LLVMAOTProfileAuditor >> matched [
 	^ matched copy
 ]
 
+{ #category : 'accessing' }
+LLVMAOTProfileAuditor >> minMatchRate [
+
+	^ minMatchRate
+]
+
 { #category : 'private' }
 LLVMAOTProfileAuditor >> normalizedAotTargetFor: anEntryDict [
 
 	| raw |
-	raw := anEntryDict at: 'aot_target' ifAbsent: [ nil ].
-	raw ifNil: [ ^ 'all' ].
+	(anEntryDict includesKey: 'aot_target') ifFalse: [ ^ 'all' ].
+	raw := anEntryDict at: 'aot_target'.
 	raw isString ifFalse: [ ^ '<invalid:' , raw printString , '>' ].
 	^ raw asString
+]
+
+{ #category : 'private' }
+LLVMAOTProfileAuditor >> validateProfileKnownSendLiterals: profEntry againstLive: liveKsels numLiterals: numLits reasons: reasons [
+	"Unified M7 known_send_literals audit rule across pragma and curated paths:
+	- Key absent from profile entry -> compatible (pre-M7 profiles pass);
+	- Key present with nil or malformed shape -> drift ('malformed known_send_literals');
+	- Key present and valid -> every (idx, selector) pair in the profile entry must be present in liveKsels (subset check so multi-image intersections pass while stale/wrong selectors drift)."
+
+	| raw validated liveSet |
+	(profEntry includesKey: 'known_send_literals') ifFalse: [ ^ self ].
+	raw := profEntry at: 'known_send_literals'.
+	validated := raw ifNotNil: [
+		             LLVMAOTProfileExporter
+			             validateKnownSendLiterals: raw
+			             numLiterals: numLits ].
+	validated ifNil: [
+		reasons add: 'metadata/specialization mismatch: malformed known_send_literals'.
+		^ self ].
+	liveSet := ((liveKsels ifNil: [ #(  ) ]) collect: [ :pair | pair first -> pair second ]) asSet.
+	(validated allSatisfy: [ :pair | liveSet includes: pair first -> pair second ]) ifFalse: [
+		reasons add: 'metadata/specialization mismatch: known_send_literals drift' ]
 ]
 
 { #category : 'private' }
@@ -458,7 +895,7 @@ LLVMAOTProfileAuditor >> normalizedSpecializationsFor: anEntryDict [
 	| rawSpecs normalized |
 	rawSpecs := anEntryDict at: 'specializations' ifAbsent: [ nil ].
 	rawSpecs ifNil: [ ^ #(  ) ].
-	(rawSpecs isSequenceable and: [ rawSpecs isString not ]) ifFalse: [
+	(rawSpecs isCollection and: [ rawSpecs isSequenceable and: [ rawSpecs isString not ] ]) ifFalse: [
 		^ #invalidSpecializations ].
 	normalized := OrderedCollection new: rawSpecs size.
 	rawSpecs do: [ :spec |
@@ -893,6 +1330,47 @@ LLVMAOTProfileAuditor >> parseJSONValue [
 		, jsonPos asString
 ]
 
+{ #category : 'testing' }
+LLVMAOTProfileAuditor >> passesMinMatchRate [
+
+	^ self passesMinMatchRate: (minMatchRate ifNil: [ 100.0 ])
+]
+
+{ #category : 'testing' }
+LLVMAOTProfileAuditor >> passesMinMatchRate: aThresholdPercent [
+	"Answer true when there are 0 ineligible pragma methods, 0 duplicate profile entries, all checked pragma methods match (pragmaMatchedCount = pragmaCheckedCount), and when curated auditing was requested, at least one curated method was checked and curatedMatchRate >= aThresholdPercent."
+
+	| hasDupEntries |
+	ineligible isEmpty ifFalse: [ ^ false ].
+	hasDupEntries := drifted anySatisfy: [ :d |
+		                 (d at: 'reason' ifAbsent: [ '' ]) = 'duplicate entry in profile' ].
+	hasDupEntries ifTrue: [ ^ false ].
+	pragmaMatchedCount = pragmaCheckedCount ifFalse: [ ^ false ].
+	includeCurated == true ifTrue: [
+		curatedCheckedCount = 0 ifTrue: [ ^ false ].
+		^ self curatedMatchRate >= aThresholdPercent ].
+	^ self matchRate >= aThresholdPercent
+]
+
+{ #category : 'accessing' }
+LLVMAOTProfileAuditor >> pragmaCheckedCount [
+
+	^ pragmaCheckedCount
+]
+
+{ #category : 'accessing' }
+LLVMAOTProfileAuditor >> pragmaMatchRate [
+
+	pragmaCheckedCount = 0 ifTrue: [ ^ 100.0 ].
+	^ (pragmaMatchedCount * 100.0) / pragmaCheckedCount
+]
+
+{ #category : 'accessing' }
+LLVMAOTProfileAuditor >> pragmaMatchedCount [
+
+	^ pragmaMatchedCount
+]
+
 { #category : 'printing' }
 LLVMAOTProfileAuditor >> printOn: aStream [
 
@@ -929,7 +1407,7 @@ LLVMAOTProfileAuditor >> profileEntryKeyFor: profEntry [
 	headerHex := self formatHex64: headerInt.
 	rawBC := profEntry at: 'bytecodes' ifAbsent: [
 		         self error: 'AOT profile JSON method entry missing "bytecodes"' ].
-	(rawBC isSequenceable and: [ rawBC isString not ]) ifFalse: [
+	(rawBC isCollection and: [ rawBC isSequenceable and: [ rawBC isString not ] ]) ifFalse: [
 		self error: 'AOT profile JSON method entry "bytecodes" must be an array' ].
 	bcBytes := ByteArray new: rawBC size.
 	1 to: rawBC size do: [ :i |

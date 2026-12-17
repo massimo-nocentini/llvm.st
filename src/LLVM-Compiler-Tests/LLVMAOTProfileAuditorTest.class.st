@@ -220,6 +220,16 @@ LLVMAOTProfileAuditorTest >> testDuplicateEntriesStrictTypesAndDerivedFields [
 		self assert: auditor drifted size equals: 1.
 		self assert: ((auditor drifted first at: 'reason') includesSubstring: 'aot_vectorize must be a boolean') ].
 
+	"Reject explicit null for aot_target instead of treating it as 'all'"
+	auditor := LLVMAOTProfileAuditor
+		           auditJSONString: (json copyReplaceAll: '"aot_unroll":' with: '"aot_target": null, "aot_unroll":')
+		           methods: { cm }
+		           target: #all.
+	self deny: auditor isClean.
+	self assert: auditor drifted size equals: 1.
+	self assert: ((auditor drifted first at: 'reason') includesSubstring: 'aot_target differs').
+	self assert: ((auditor drifted first at: 'reason') includesSubstring: '<invalid:nil>').
+
 	"Also reject float unroll and non-boolean vectorize inside specializations"
 	exporter := LLVMAOTProfileExporter
 		            forMethods: { cls >> #typedLoop: }
@@ -449,7 +459,7 @@ LLVMAOTProfileAuditorTest >> testJSONParserAndMalformedInputErrors [
 	self should: [ LLVMAOTProfileAuditor auditJSONString: '{"format_version": 1, "methods": [{"header_oop": "0x0000000000000001", "bytecodes": [999]}]}' methods: #(  ) target: #all ] raise: Error.
 
 	"Missing file and invalid target"
-	self should: [ LLVMAOTProfileAuditor auditFileNamed: '/tmp/nonexistent_llvm_aot_profile_999999.json' ] raise: Error.
+	self should: [ LLVMAOTProfileAuditor auditFileNamed: (FileLocator temp / 'nonexistent_llvm_aot_profile_999999.json') fullName ] raise: Error.
 	self should: [ LLVMAOTProfileAuditor auditJSONString: '{"format_version": 1, "methods": []}' methods: #(  ) target: #gpu ] raise: Error
 ]
 
@@ -699,4 +709,342 @@ LLVMAOTProfileAuditorTest >> testSpecializationLoopHintAndHashDrift [
 	self deny: auditor isClean.
 	self assert: auditor drifted size equals: 1.
 	self assert: ((auditor drifted first at: 'reason') includesSubstring: 'fnv1a_64 mismatch')
+]
+
+{ #category : 'tests' }
+LLVMAOTProfileAuditorTest >> testKnownSendLiteralsDriftAndMalformedShapes [
+	"Unified M7 known_send_literals audit rule across pragma and curated paths:
+	- absent key -> compatible (pre-M7 backward compatibility);
+	- strict subset (including []) -> compatible (multi-image intersections);
+	- non-subset stale pair -> drifted ('known_send_literals drift');
+	- null or malformed shape -> drifted ('malformed known_send_literals')."
+
+	| cls cm exporter json auditor strippedJSON subsetJSON emptyKselJSON alteredJSON badKselSnippets curatedExp curatedEntry targetLitIdx staleSel staleCuratedJSON malformedCuratedJSON subsetCuratedJSON |
+	LLVMCompiler install.
+	cls := self newNamedSubclassOf: Object named: #LLVMAOTAuditKselFixture.
+	cls compile: 'xorClamp: a with: b
+	<llvmAot>
+	<llvmAotType: #a as: #SmallInteger>
+	<llvmAotType: #b as: #SmallInteger>
+	^ ((a bitXor: b) min: 100) max: 0'.
+	cm := cls >> #xorClamp:with:.
+
+	exporter := LLVMAOTProfileExporter
+		            forMethods: { cm }
+		            target: #all
+		            sourceTag: 'ksel-audit'.
+	self assert: (exporter entries first includesKey: 'known_send_literals').
+	self assert: (exporter entries first at: 'known_send_literals') size >= 2.
+	json := exporter toJSONString.
+
+	"1. Clean round-trip passes 100%"
+	auditor := LLVMAOTProfileAuditor
+		           auditJSONString: json
+		           methods: { cm }
+		           target: #all.
+	self assert: auditor isClean.
+	self assert: auditor matched size equals: 1.
+
+	"2. Pre-M7 backward compatibility: absent known_send_literals key is clean"
+	strippedJSON := String streamContents: [ :s |
+		                | entryCopy |
+		                entryCopy := exporter entries first copy.
+		                entryCopy removeKey: 'known_send_literals'.
+		                s nextPutAll: '{"format_version": 1, "methods": ['.
+		                s nextPutAll: (self jsonEntryStringFrom: entryCopy).
+		                s nextPutAll: ']}' ].
+	auditor := LLVMAOTProfileAuditor
+		           auditJSONString: strippedJSON
+		           methods: { cm }
+		           target: #all.
+	self assert: auditor isClean.
+	self assert: auditor matched size equals: 1.
+	self assert: auditor drifted isEmpty.
+
+	"3. Strict subset (multi-image intersection) and sticky empty [] both pass cleanly"
+	subsetJSON := String streamContents: [ :s |
+		              | entryCopy |
+		              entryCopy := exporter entries first copy.
+		              entryCopy
+			              at: 'known_send_literals'
+			              put: { (entryCopy at: 'known_send_literals') first }.
+		              s nextPutAll: '{"format_version": 1, "methods": ['.
+		              s nextPutAll: (self jsonEntryStringFrom: entryCopy).
+		              s nextPutAll: ']}' ].
+	auditor := LLVMAOTProfileAuditor
+		           auditJSONString: subsetJSON
+		           methods: { cm }
+		           target: #all.
+	self assert: auditor isClean.
+	self assert: auditor matched size equals: 1.
+
+	emptyKselJSON := String streamContents: [ :s |
+		                 | entryCopy |
+		                 entryCopy := exporter entries first copy.
+		                 entryCopy at: 'known_send_literals' put: #(  ).
+		                 s nextPutAll: '{"format_version": 1, "methods": ['.
+		                 s nextPutAll: (self jsonEntryStringFrom: entryCopy).
+		                 s nextPutAll: ']}' ].
+	auditor := LLVMAOTProfileAuditor
+		           auditJSONString: emptyKselJSON
+		           methods: { cm }
+		           target: #all.
+	self assert: auditor isClean.
+	self assert: auditor matched size equals: 1.
+
+	"4. Non-subset stale known_send_literals on a pragma method flags drift"
+	alteredJSON := json copyReplaceAll: '"bitXor:"' with: '"byteAt:"'.
+	auditor := LLVMAOTProfileAuditor
+		           auditJSONString: alteredJSON
+		           methods: { cm }
+		           target: #all.
+	self deny: auditor isClean.
+	self assert: auditor drifted size equals: 1.
+	self assert: ((auditor drifted first at: 'reason') includesSubstring: 'known_send_literals drift').
+
+	"5. Malformed known_send_literals shapes (including null and selector/class-binding literal slots) are rejected as malformed drift"
+	badKselSnippets := {
+		                   'null'.
+		                   '"not-a-list"'.
+		                   '[[0]]'.
+		                   '[[true, "bitXor:"]]'.
+		                   '[[-1, "bitXor:"]]'.
+		                   ('[[' , (cm numLiterals - 2) asString , ', "bitXor:"]]').
+		                   ('[[' , (cm numLiterals - 1) asString , ', "bitXor:"]]').
+		                   '[[999, "bitXor:"]]'.
+		                   '[[0, "notWhitelisted:"]]'.
+		                   '[[0, "bitXor:"], [0, "min:"]]' }.
+	badKselSnippets do: [ :badSnippet |
+		| badJSON |
+		badJSON := String streamContents: [ :s |
+			           | entryCopy entryStr |
+			           entryCopy := exporter entries first copy.
+			           entryCopy removeKey: 'known_send_literals'.
+			           entryStr := self jsonEntryStringFrom: entryCopy.
+			           entryStr := entryStr copyReplaceAll: '"id":' with: '"known_send_literals": ' , badSnippet , ', "id":'.
+			           s nextPutAll: '{"format_version": 1, "methods": ['; nextPutAll: entryStr; nextPutAll: ']}' ].
+		auditor := LLVMAOTProfileAuditor
+			           auditJSONString: badJSON
+			           methods: { cm }
+			           target: #all.
+		self deny: auditor isClean.
+		self assert: auditor drifted size equals: 1.
+		self assert: ((auditor drifted first at: 'reason') includesSubstring: 'malformed known_send_literals') ].
+
+	"6. Curated path enforces the exact same rule: stale non-subset drifts, null/malformed drifts, strict subset [] is clean"
+	curatedExp := LLVMAOTProfileExporter forCuratedSystemSourceTag: 'curated-ksel'.
+	curatedEntry := curatedExp entries detect: [ :e | (e at: 'num_literals') >= 3 ].
+	targetLitIdx := 0.
+	staleSel := ((curatedEntry at: 'known_send_literals') anySatisfy: [ :p | p first = targetLitIdx and: [ p second = 'min:' ] ])
+		            ifTrue: [ 'max:' ]
+		            ifFalse: [ 'min:' ].
+
+	staleCuratedJSON := String streamContents: [ :s |
+		                    s nextPutAll: '{"format_version": 1, "methods": ['.
+		                    curatedExp entries withIndexDo: [ :e :i |
+			                    | copy |
+			                    i > 1 ifTrue: [ s nextPutAll: ', ' ].
+			                    copy := e copy.
+			                    e == curatedEntry ifTrue: [
+				                    copy at: 'known_send_literals' put: { { targetLitIdx. staleSel } } ].
+			                    s nextPutAll: (self jsonEntryStringFrom: copy) ].
+		                    s nextPutAll: ']}' ].
+	auditor := LLVMAOTProfileAuditor
+		           auditCuratedJSONString: staleCuratedJSON
+		           minMatchRate: 100.0.
+	self deny: auditor isClean.
+	self assert: auditor drifted size equals: 1.
+	self assert: ((auditor drifted first at: 'reason') includesSubstring: 'known_send_literals drift').
+
+	malformedCuratedJSON := String streamContents: [ :s |
+		                        s nextPutAll: '{"format_version": 1, "methods": ['.
+		                        curatedExp entries withIndexDo: [ :e :i |
+			                        | copy entryStr |
+			                        i > 1 ifTrue: [ s nextPutAll: ', ' ].
+			                        copy := e copy.
+			                        e == curatedEntry
+				                        ifTrue: [
+					                        copy removeKey: 'known_send_literals' ifAbsent: [  ].
+					                        entryStr := (self jsonEntryStringFrom: copy)
+						                                    copyReplaceAll: '"id":'
+						                                    with: '"known_send_literals": null, "id":'.
+					                        s nextPutAll: entryStr ]
+				                        ifFalse: [ s nextPutAll: (self jsonEntryStringFrom: copy) ] ].
+		                        s nextPutAll: ']}' ].
+	auditor := LLVMAOTProfileAuditor
+		           auditCuratedJSONString: malformedCuratedJSON
+		           minMatchRate: 100.0.
+	self deny: auditor isClean.
+	self assert: auditor drifted size equals: 1.
+	self assert: ((auditor drifted first at: 'reason') includesSubstring: 'malformed known_send_literals').
+
+	subsetCuratedJSON := String streamContents: [ :s |
+		                     s nextPutAll: '{"format_version": 1, "methods": ['.
+		                     curatedExp entries withIndexDo: [ :e :i |
+			                     | copy |
+			                     i > 1 ifTrue: [ s nextPutAll: ', ' ].
+			                     copy := e copy.
+			                     copy at: 'known_send_literals' put: #(  ).
+			                     s nextPutAll: (self jsonEntryStringFrom: copy) ].
+		                     s nextPutAll: ']}' ].
+	auditor := LLVMAOTProfileAuditor
+		           auditCuratedJSONString: subsetCuratedJSON
+		           minMatchRate: 100.0.
+	self assert: auditor isClean.
+	self assert: auditor curatedMatchRate equals: 100.0
+]
+
+{ #category : 'tests' }
+LLVMAOTProfileAuditorTest >> testCuratedAndPragmaAuditGateAndThresholds [
+	"Verify self-contained curated-only and curated+pragma audit gates, threshold checks, legacy no-ksel compatibility, and pragma drift/ineligibility failure"
+
+	| curatedExp curatedJSON fileRef auditor legacyCuratedJSON droppedCuratedJSON cls combinedExp combinedJSON driftedPragmaJSON |
+	LLVMCompiler install.
+	curatedExp := LLVMAOTProfileExporter forCuratedSystemSourceTag: 'self-test'.
+	self assert: curatedExp entries size > 50.
+	curatedJSON := curatedExp toJSONString.
+
+	"1. Curated audit against freshly exported curated profile passes 100%"
+	auditor := LLVMAOTProfileAuditor
+		           auditCuratedJSONString: curatedJSON
+		           minMatchRate: 95.0.
+	self assert: auditor isClean.
+	self assert: auditor curatedCheckedCount > 50.
+	self assert: auditor curatedMatchedCount equals: auditor curatedCheckedCount.
+	self assert: auditor curatedMatchRate equals: 100.0.
+	self assert: auditor pragmaCheckedCount equals: 0.
+	self assert: auditor pragmaMatchedCount equals: 0.
+	self assert: (auditor passesMinMatchRate: 95.0).
+	self assert: (auditor passesMinMatchRate: 100.0).
+	self assert: auditor passesMinMatchRate.
+
+	"File variant matches JSON variant"
+	fileRef := FileLocator temp / ('llvm_aot_curated_audit_' , 100000 atRandom asString , '.json').
+	temporaryFiles add: fileRef.
+	curatedExp writeToFileNamed: fileRef fullName.
+	auditor := LLVMAOTProfileAuditor
+		           auditCuratedFileNamed: fileRef fullName
+		           minMatchRate: 95.0.
+	self assert: auditor isClean.
+	self assert: auditor curatedMatchRate equals: 100.0.
+
+	"2. Backward compatibility: curated profile entries WITHOUT known_send_literals still match 100%"
+	legacyCuratedJSON := String streamContents: [ :s |
+		                     s nextPutAll: '{"format_version": 1, "methods": ['.
+		                     curatedExp entries withIndexDo: [ :e :i |
+			                     | copy |
+			                     i > 1 ifTrue: [ s nextPutAll: ', ' ].
+			                     copy := e copy.
+			                     copy removeKey: 'known_send_literals' ifAbsent: [  ].
+			                     s nextPutAll: (self jsonEntryStringFrom: copy) ].
+		                     s nextPutAll: ']}' ].
+	auditor := LLVMAOTProfileAuditor
+		           auditCuratedJSONString: legacyCuratedJSON
+		           minMatchRate: 95.0.
+	self assert: auditor isClean.
+	self assert: auditor curatedMatchRate equals: 100.0.
+
+	"3. Dropping 1 curated entry yields <100% but >=95% match rate"
+	droppedCuratedJSON := String streamContents: [ :s |
+		                      | kept |
+		                      kept := curatedExp entries allButFirst.
+		                      s nextPutAll: '{"format_version": 1, "methods": ['.
+		                      kept withIndexDo: [ :e :i |
+			                      i > 1 ifTrue: [ s nextPutAll: ', ' ].
+			                      s nextPutAll: (self jsonEntryStringFrom: e) ].
+		                      s nextPutAll: ']}' ].
+	auditor := LLVMAOTProfileAuditor
+		           auditCuratedJSONString: droppedCuratedJSON
+		           minMatchRate: 95.0.
+	self deny: auditor isClean.
+	self assert: auditor curatedMatchedCount < auditor curatedCheckedCount.
+	self assert: auditor drifted notEmpty.
+	self assert: (auditor passesMinMatchRate: 95.0).
+	self deny: (auditor passesMinMatchRate: 100.0).
+
+	"4. Curated + pragma combined audit"
+	cls := self newNamedSubclassOf: Object named: #LLVMAOTAuditCuratedPragmaFixture.
+	cls compile: 'hotKernel: x
+	<llvmAot>
+	<llvmAotType: #x as: #SmallInteger>
+	<llvmAotUnroll: 4>
+	^ x * 3 + 7'.
+
+	combinedExp := LLVMAOTProfileExporter
+		               forCuratedAndPragmaSystemTarget: #all
+		               sourceTag: 'combined-audit'.
+	combinedJSON := combinedExp toJSONString.
+	combinedExp writeToFileNamed: fileRef fullName.
+
+	auditor := LLVMAOTProfileAuditor
+		           auditCuratedAndPragmasFileNamed: fileRef fullName
+		           target: #all
+		           minMatchRate: 95.0.
+	self assert: auditor isClean.
+	self assert: auditor curatedMatchRate equals: 100.0.
+	self assert: auditor pragmaCheckedCount >= 1.
+	self assert: auditor pragmaMatchedCount equals: auditor pragmaCheckedCount.
+	self assert: (auditor passesMinMatchRate: 95.0).
+
+	"5. Drifted pragma fails passesMinMatchRate: even when curated match rate is 100%"
+	driftedPragmaJSON := combinedJSON copyReplaceAll: '"unroll": 4' with: '"unroll": 2'.
+	auditor := LLVMAOTProfileAuditor
+		           auditCuratedAndPragmasJSONString: driftedPragmaJSON
+		           target: #all
+		           minMatchRate: 95.0.
+	self assert: auditor curatedMatchRate equals: 100.0.
+	self assert: auditor pragmaMatchedCount < auditor pragmaCheckedCount.
+	self deny: (auditor passesMinMatchRate: 95.0).
+
+	"6. Ineligible pragma fails passesMinMatchRate: even when curated match rate is 100%"
+	LLVMCompiler uninstall.
+	cls compile: 'badPrim: x
+	<primitive: 1>
+	<llvmAot>
+	^ x + 1'.
+	auditor := LLVMAOTProfileAuditor
+		           auditCuratedAndPragmasJSONString: combinedJSON
+		           target: #all
+		           minMatchRate: 95.0.
+	self assert: auditor curatedMatchRate equals: 100.0.
+	self assert: auditor ineligible size >= 1.
+	self deny: (auditor passesMinMatchRate: 95.0).
+
+	"7. Curated entry narrowed to aot_target 'wasm' or 'native' drifts"
+	#( 'wasm' 'native' ) do: [ :narrowTarget |
+		| narrowedJSON |
+		narrowedJSON := String streamContents: [ :s |
+			                s nextPutAll: '{"format_version": 1, "methods": ['.
+			                curatedExp entries withIndexDo: [ :e :i |
+				                | copy |
+				                i > 1 ifTrue: [ s nextPutAll: ', ' ].
+				                copy := e copy.
+				                i = 1 ifTrue: [ copy at: 'aot_target' put: narrowTarget ].
+				                s nextPutAll: (self jsonEntryStringFrom: copy) ].
+			                s nextPutAll: ']}' ].
+		auditor := LLVMAOTProfileAuditor
+			           auditCuratedJSONString: narrowedJSON
+			           minMatchRate: 100.0.
+		self deny: auditor isClean.
+		self assert: auditor drifted size equals: 1.
+		self assert: ((auditor drifted first at: 'reason') includesSubstring: 'aot_target differs') ].
+
+	"8. passesMinMatchRate: fails when includeCurated is true but 0 curated methods were checked"
+	auditor := LLVMAOTProfileAuditor
+		           auditCuratedJSONString: '{"format_version": 1, "methods": []}'
+		           minMatchRate: 95.0.
+	self assert: auditor includeCurated.
+	auditor instVarNamed: #curatedCheckedCount put: 0.
+	auditor instVarNamed: #curatedMatchedCount put: 0.
+	auditor instVarNamed: #drifted put: OrderedCollection new.
+	self deny: (auditor passesMinMatchRate: 95.0).
+	self deny: (auditor passesMinMatchRate: 0.0)
+]
+
+{ #category : 'tests' }
+LLVMAOTProfileAuditorTest >> testWorkloadCheckReturnsExpectedChecksum [
+	"LLVMAOTProfileAuditor runWorkloadCheck reproduces the exact former Python reference workload checksum (78174)"
+
+	self assert: LLVMAOTProfileAuditor expectedWorkloadSum equals: 78174.
+	self assert: LLVMAOTProfileAuditor runWorkloadCheck equals: 78174
 ]
