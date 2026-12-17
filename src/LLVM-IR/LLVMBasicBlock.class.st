@@ -1,0 +1,95 @@
+"
+I represent a single basic block inside an `LLVMFunction`, holding its label name, ordered IR instruction strings, and termination state.
+"
+Class {
+	#name : 'LLVMBasicBlock',
+	#superclass : 'Object',
+	#instVars : [
+		'function',
+		'name',
+		'instructions',
+		'isTerminated'
+	],
+	#category : 'LLVM-IR',
+	#package : 'LLVM-IR'
+}
+
+{ #category : 'instance creation' }
+LLVMBasicBlock class >> named: aLabelString in: anLLVMFunction [
+
+	^ self new
+		  initializeNamed: aLabelString in: anLLVMFunction;
+		  yourself
+]
+
+{ #category : 'building' }
+LLVMBasicBlock >> addInstruction: anIRLineString [
+
+	isTerminated ifTrue: [
+		self error: 'Cannot append instruction to already-terminated block %' , name ].
+	instructions add: anIRLineString
+]
+
+{ #category : 'building' }
+LLVMBasicBlock >> addTerminator: anIRLineString [
+
+	isTerminated ifTrue: [
+		self error: 'Cannot append terminator to already-terminated block %' , name ].
+	instructions add: anIRLineString.
+	isTerminated := true
+]
+
+{ #category : 'accessing' }
+LLVMBasicBlock >> function [
+
+	^ function
+]
+
+{ #category : 'initialization' }
+LLVMBasicBlock >> initializeNamed: aLabelString in: anLLVMFunction [
+
+	name := aLabelString.
+	function := anLLVMFunction.
+	instructions := OrderedCollection new.
+	isTerminated := false
+]
+
+{ #category : 'accessing' }
+LLVMBasicBlock >> instructions [
+
+	^ instructions
+]
+
+{ #category : 'testing' }
+LLVMBasicBlock >> isEmpty [
+
+	^ instructions isEmpty
+]
+
+{ #category : 'testing' }
+LLVMBasicBlock >> isTerminated [
+
+	^ isTerminated
+]
+
+{ #category : 'accessing' }
+LLVMBasicBlock >> labelOperand [
+
+	^ '%' , name
+]
+
+{ #category : 'accessing' }
+LLVMBasicBlock >> name [
+
+	^ name
+]
+
+{ #category : 'printing' }
+LLVMBasicBlock >> printOn: aStream [
+
+	super printOn: aStream.
+	aStream
+		nextPut: $(;
+		nextPutAll: name;
+		nextPut: $)
+]

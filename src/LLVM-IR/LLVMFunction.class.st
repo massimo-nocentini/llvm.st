@@ -1,0 +1,156 @@
+"
+I represent an LLVM IR function definition inside an `LLVMModule`, holding its signature, parameter `LLVMValue`s, function attributes, and ordered `LLVMBasicBlock` list.
+"
+Class {
+	#name : 'LLVMFunction',
+	#superclass : 'Object',
+	#instVars : [
+		'module',
+		'context',
+		'name',
+		'linkage',
+		'returnType',
+		'paramTypes',
+		'paramNames',
+		'attributes',
+		'arguments',
+		'blocks'
+	],
+	#category : 'LLVM-IR',
+	#package : 'LLVM-IR'
+}
+
+{ #category : 'instance creation' }
+LLVMFunction class >> named: aName returnType: aRetType paramTypes: aParamTypes paramNames: aParamNames in: anLLVMModule [
+
+	^ self new
+		  initializeNamed: aName
+		  returnType: aRetType
+		  paramTypes: aParamTypes
+		  paramNames: aParamNames
+		  in: anLLVMModule;
+		  yourself
+]
+
+{ #category : 'blocks' }
+LLVMFunction >> appendBlock: aLabelString [
+
+	| uniqueName bb |
+	uniqueName := context uniqueLabel: aLabelString.
+	bb := LLVMBasicBlock named: uniqueName in: self.
+	blocks add: bb.
+	^ bb
+]
+
+{ #category : 'accessing' }
+LLVMFunction >> argumentAt: oneBasedIndex [
+
+	^ arguments at: oneBasedIndex
+]
+
+{ #category : 'accessing' }
+LLVMFunction >> argumentNamed: aNameString [
+
+	^ arguments detect: [ :arg | arg name = aNameString ]
+]
+
+{ #category : 'accessing' }
+LLVMFunction >> arguments [
+
+	^ arguments
+]
+
+{ #category : 'accessing' }
+LLVMFunction >> attributes [
+
+	^ attributes
+]
+
+{ #category : 'accessing' }
+LLVMFunction >> attributes: anAttributesString [
+
+	attributes := anAttributesString
+]
+
+{ #category : 'accessing' }
+LLVMFunction >> blocks [
+
+	^ blocks
+]
+
+{ #category : 'accessing' }
+LLVMFunction >> context [
+
+	^ context
+]
+
+{ #category : 'initialization' }
+LLVMFunction >> initializeNamed: aName returnType: aRetType paramTypes: aParamTypes paramNames: aParamNames in: anLLVMModule [
+
+	module := anLLVMModule.
+	context := LLVMContext new.
+	name := aName.
+	linkage := nil.
+	returnType := aRetType.
+	paramTypes := aParamTypes asArray.
+	paramNames := aParamNames asArray.
+	attributes := 'nounwind'.
+	blocks := OrderedCollection new.
+	arguments := (1 to: paramTypes size) collect: [ :i |
+		             LLVMValue
+			             argument: (paramNames at: i)
+			             type: (paramTypes at: i) ]
+]
+
+{ #category : 'accessing' }
+LLVMFunction >> linkage [
+
+	^ linkage
+]
+
+{ #category : 'accessing' }
+LLVMFunction >> linkage: aLinkageStringOrNil [
+
+	linkage := aLinkageStringOrNil
+]
+
+{ #category : 'accessing' }
+LLVMFunction >> module [
+
+	^ module
+]
+
+{ #category : 'accessing' }
+LLVMFunction >> name [
+
+	^ name
+]
+
+{ #category : 'accessing' }
+LLVMFunction >> paramNames [
+
+	^ paramNames
+]
+
+{ #category : 'accessing' }
+LLVMFunction >> paramTypes [
+
+	^ paramTypes
+]
+
+{ #category : 'printing' }
+LLVMFunction >> printOn: aStream [
+
+	super printOn: aStream.
+	aStream
+		nextPut: $(;
+		nextPut: $@;
+		nextPutAll: name;
+		nextPut: $)
+]
+
+{ #category : 'accessing' }
+LLVMFunction >> returnType [
+
+	^ returnType
+]
