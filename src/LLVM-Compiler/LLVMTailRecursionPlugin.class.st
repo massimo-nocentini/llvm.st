@@ -73,6 +73,40 @@ LLVMTailRecursionPlugin class >> pragmaSelectors [
 	^ #( #llvmTailRecursive #llvmTailRecursive: )
 ]
 
+{ #category : 'inspecting' }
+LLVMTailRecursionPlugin class >> tailRecursiveModeForMethod: aCompiledMethod [
+	"Answer #checked, #unchecked, or nil if aCompiledMethod has no valid <llvmTailRecursive> or <llvmTailRecursive:> pragma"
+
+	^ self tailRecursiveModeForMethod: aCompiledMethod ifInvalid: [ :msg | nil ]
+]
+
+{ #category : 'inspecting' }
+LLVMTailRecursionPlugin class >> tailRecursiveModeForMethod: aCompiledMethod ifInvalid: invalidBlock [
+	"Answer #checked or #unchecked for a valid <llvmTailRecursive> / <llvmTailRecursive:> pragma on aCompiledMethod, nil if absent, or the value of invalidBlock with a diagnostic message if duplicated or malformed"
+
+	| selectors matching pragma arg |
+	selectors := self pragmaSelectors.
+	matching := aCompiledMethod pragmas select: [ :p | selectors includes: p selector ].
+	matching isEmpty ifTrue: [ ^ nil ].
+	matching size > 1 ifTrue: [
+		^ invalidBlock value: 'Duplicate <llvmTailRecursive> pragma' ].
+	pragma := matching first.
+	pragma selector == #llvmTailRecursive ifTrue: [ ^ #checked ].
+	pragma arguments isEmpty ifTrue: [
+		^ invalidBlock value: 'Missing <llvmTailRecursive:> mode' ].
+	arg := pragma arguments first.
+	(self validModes identityIncludes: arg) ifTrue: [ ^ arg ].
+	^ invalidBlock value:
+		  'Invalid <llvmTailRecursive:> mode: expected #checked or #unchecked, got '
+		  , arg printString
+]
+
+{ #category : 'constants' }
+LLVMTailRecursionPlugin class >> validModes [
+
+	^ #( #checked #unchecked )
+]
+
 { #category : 'ast building' }
 LLVMTailRecursionPlugin >> buildCanLoopInitStatement [
 	"__tr_canLoop := self class == DefiningClass or: [ (self class lookupSelector: #sel) == (DefiningClass lookupSelector: #sel) ]"

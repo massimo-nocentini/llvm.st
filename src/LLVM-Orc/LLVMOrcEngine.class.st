@@ -25,7 +25,11 @@ Class {
 		'tierUpBudget',
 		'tierUpIdleDelayMs',
 		'tierUpOptLevel',
-		'tierUpStopSemaphore'
+		'tierUpStopSemaphore',
+		'tierUpWakeSemaphore',
+		'idleWorkerWasRunningBeforeShutDown',
+		'autoStartOnResume',
+		'autoStartIdleOnResume'
 	],
 	#classVars : [
 		'Default'
@@ -63,10 +67,15 @@ LLVMOrcEngine class >> resetDefault [
 ]
 
 { #category : 'system startup' }
+LLVMOrcEngine class >> shutDown: quitting [
+
+	Default ifNotNil: [ :eng | eng handleSessionShutDown: quitting ]
+]
+
+{ #category : 'system startup' }
 LLVMOrcEngine class >> startUp: resuming [
 
-	resuming ifTrue: [
-		Default ifNotNil: [ :eng | eng startUp: resuming ] ]
+	Default ifNotNil: [ :eng | eng startUp: resuming ]
 ]
 
 { #category : 'class initialization' }
@@ -124,6 +133,18 @@ LLVMOrcEngine >> autoCompilePragmas [
 LLVMOrcEngine >> autoCompilePragmas: aBoolean [
 
 	autoCompilePragmas := aBoolean == true
+]
+
+{ #category : 'accessing' }
+LLVMOrcEngine >> autoStartIdleOnResume [
+
+	^ autoStartIdleOnResume == true
+]
+
+{ #category : 'accessing' }
+LLVMOrcEngine >> autoStartOnResume [
+
+	^ autoStartOnResume == true
 ]
 
 { #category : 'accessing' }
@@ -300,6 +321,20 @@ LLVMOrcEngine >> compileIR: anIRString name: aNameString optLevel: optLevel [
 ]
 
 { #category : 'controlling' }
+LLVMOrcEngine >> configureCoBootstrappedDefaults [
+	"Configure this engine for co-bootstrapped LLVM-native images: enable automatic ORC activation, idle tier-up (in interactive sessions or when PHARO_LLVM_ORC_IDLE=1), and <llvmAot> auto-compilation on future session startups, while remaining side-effect-free (no background threads or primitive failures) during headless image builds."
+
+	autoStartOnResume := true.
+	autoStartIdleOnResume := true.
+	autoCompilePragmas := true.
+	self installSystemHooks.
+	(self isInteractiveSession and: [
+		 self isOrcDisabledByEnvironment not and: [ self isAvailable ] ]) ifTrue: [
+		[ self enable ] on: LLVMOrcError do: [ :ignore | ] ].
+	^ self
+]
+
+{ #category : 'controlling' }
 LLVMOrcEngine >> disable [
 
 	^ self enable: false
@@ -309,12 +344,14 @@ LLVMOrcEngine >> disable [
 LLVMOrcEngine >> disableAutoCompileOnIdle [
 	"Cooperatively stop any opt-in background idle tier-up worker without interrupting in-flight installs."
 
-	| proc stopSem deadline |
+	| proc stopSem wakeSem deadline |
 	self lock critical: [
 		autoCompileOnIdle := false.
 		proc := tierUpProcess.
-		stopSem := tierUpStopSemaphore ].
+		stopSem := tierUpStopSemaphore.
+		wakeSem := tierUpWakeSemaphore ].
 	stopSem ifNotNil: [ stopSem signal ].
+	wakeSem ifNotNil: [ wakeSem signal ].
 	(proc notNil and: [ proc ~~ Processor activeProcess ]) ifTrue: [
 		deadline := Time millisecondClockValue + 2000.
 		[ (proc isTerminated not or: [ self lock critical: [ installsInFlight > 0 ] ])
@@ -322,13 +359,22 @@ LLVMOrcEngine >> disableAutoCompileOnIdle [
 			(Delay forMilliseconds: 5) wait ] ].
 	self lock critical: [
 		(tierUpProcess == proc and: [ proc isNil or: [ proc isTerminated ] ]) ifTrue: [
-			tierUpProcess := nil ] ]
+			tierUpProcess := nil.
+			tierUpStopSemaphore := nil.
+			tierUpWakeSemaphore := nil ] ]
 ]
 
 { #category : 'controlling' }
 LLVMOrcEngine >> disableAutoCompilePragmas [
 
 	self autoCompilePragmas: false
+]
+
+{ #category : 'controlling' }
+LLVMOrcEngine >> disableAutoStartOnResume [
+
+	autoStartOnResume := false.
+	autoStartIdleOnResume := false
 ]
 
 { #category : 'controlling' }
@@ -374,13 +420,15 @@ LLVMOrcEngine >> enableAutoCompileOnIdleWithBudget: budgetInteger delayMs: delay
 			(tierUpProcess ~~ Processor activeProcess and: [ tierUpProcess isTerminated not ]) ifTrue: [
 				[ tierUpProcess terminate ] on: Error do: [ :ignore | ] ].
 			tierUpProcess := nil.
-			tierUpStopSemaphore := nil ].
+			tierUpStopSemaphore := nil.
+			tierUpWakeSemaphore := nil ].
 		autoTierUp := true.
 		autoCompileOnIdle := true.
 		tierUpBudget := budget.
 		tierUpIdleDelayMs := delayMs.
 		(tierUpProcess notNil and: [ tierUpProcess isTerminated not ]) ifTrue: [ ^ self ].
 		tierUpStopSemaphore := Semaphore new.
+		tierUpWakeSemaphore := Semaphore new.
 		proc := [ self tierUpWorkerLoop ] newProcess.
 		proc priority: Processor userBackgroundPriority.
 		proc name: 'LLVMOrcEngine Idle TierUp'.
@@ -395,6 +443,19 @@ LLVMOrcEngine >> enableAutoCompilePragmas [
 ]
 
 { #category : 'controlling' }
+LLVMOrcEngine >> enableAutoStartOnResume [
+
+	autoStartOnResume := true
+]
+
+{ #category : 'controlling' }
+LLVMOrcEngine >> enableAutoStartOnResumeWithIdle: aBoolean [
+
+	autoStartOnResume := true.
+	autoStartIdleOnResume := aBoolean == true
+]
+
+{ #category : 'controlling' }
 LLVMOrcEngine >> enableAutoTierUp [
 
 	autoTierUp := true
@@ -404,16 +465,20 @@ LLVMOrcEngine >> enableAutoTierUp [
 LLVMOrcEngine >> enqueueForTierUp: aCompiledMethod [
 	"Thread-safely enqueue a valid, not-yet-installed method for deferred tier-up. Returns true if newly enqueued."
 
-	^ self lock critical: [
-		  | queue set |
-		  (self isMethodValidForTierUp: aCompiledMethod) ifFalse: [ ^ false ].
-		  (self isMethodAlreadyInstalled: aCompiledMethod) ifTrue: [ ^ false ].
-		  set := self pendingTierUpSet.
-		  (set includes: aCompiledMethod) ifTrue: [ ^ false ].
-		  queue := self pendingTierUpQueue.
-		  set add: aCompiledMethod.
-		  queue addLast: aCompiledMethod.
-		  true ]
+	| wakeSem |
+	wakeSem := nil.
+	self lock critical: [
+		| queue set |
+		(self isMethodValidForTierUp: aCompiledMethod) ifFalse: [ ^ false ].
+		(self isMethodAlreadyInstalled: aCompiledMethod) ifTrue: [ ^ false ].
+		set := self pendingTierUpSet.
+		(set includes: aCompiledMethod) ifTrue: [ ^ false ].
+		queue := self pendingTierUpQueue.
+		set add: aCompiledMethod.
+		queue addLast: aCompiledMethod.
+		queue size = 1 ifTrue: [ wakeSem := tierUpWakeSemaphore ] ].
+	wakeSem ifNotNil: [ wakeSem signal ].
+	^ true
 ]
 
 { #category : 'tier-up' }
@@ -436,23 +501,43 @@ LLVMOrcEngine >> clearPendingTierUpQueue [
 ]
 
 { #category : 'system startup' }
-LLVMOrcEngine >> handleSessionStartUp: isSessionResuming [
-	"When resuming in a new VM session, reset stale worker/session state immediately without stalling startup."
+LLVMOrcEngine >> handleSessionShutDown: quitting [
+	"Cooperatively stop any running background idle tier-up worker before image snapshot/quit while preserving autoStartOnResume, autoStartIdleOnResume, and autoCompilePragmas preferences for the next session, and remember whether the idle worker was active so save-without-quit can resume it."
 
-	isSessionResuming == true ifTrue: [ self handleSessionStartUp ]
+	idleWorkerWasRunningBeforeShutDown := autoCompileOnIdle == true.
+	[ self disableAutoCompileOnIdle ]
+		on: Error
+		do: [ :ignore | ]
+]
+
+{ #category : 'system startup' }
+LLVMOrcEngine >> handleSessionStartUp: isSessionResuming [
+	"When resuming in a new VM session, reset stale worker/session state immediately without stalling startup and optionally auto-start ORC. When continuing in the same VM session after save-without-quit, restart the idle tier-up worker if it was running before snapshot."
+
+	isSessionResuming == true ifTrue: [
+		idleWorkerWasRunningBeforeShutDown := false.
+		^ self handleSessionStartUp ].
+	idleWorkerWasRunningBeforeShutDown == true ifTrue: [
+		idleWorkerWasRunningBeforeShutDown := false.
+		(self isOrcDisabledByEnvironment not and: [ self isAvailable ]) ifTrue: [
+			[ self enableAutoCompileOnIdle ] on: Error do: [ :ignore | ] ] ]
 ]
 
 { #category : 'system startup' }
 LLVMOrcEngine >> handleSessionStartUp [
 	"Invalidate all handles, cached plugin availability, and cached VM layout from a previous VM session after image snapshot/restart without stalling startup on stale prior-session processes or a held prior-session Monitor."
 
-	| oldProc oldSem |
+	| oldProc oldSem oldWakeSem |
+	idleWorkerWasRunningBeforeShutDown := false.
 	autoCompileOnIdle := false.
 	oldProc := tierUpProcess.
 	oldSem := tierUpStopSemaphore.
+	oldWakeSem := tierUpWakeSemaphore.
 	tierUpProcess := nil.
 	tierUpStopSemaphore := nil.
+	tierUpWakeSemaphore := nil.
 	oldSem ifNotNil: [ [ oldSem signal ] on: Error do: [ :ignore | ] ].
+	oldWakeSem ifNotNil: [ [ oldWakeSem signal ] on: Error do: [ :ignore | ] ].
 	(oldProc notNil and: [ oldProc ~~ Processor activeProcess and: [ oldProc isTerminated not ] ]) ifTrue: [
 		[ oldProc terminate ] on: Error do: [ :ignore | ] ].
 	lock := Monitor new.
@@ -468,7 +553,8 @@ LLVMOrcEngine >> handleSessionStartUp [
 		cachedLayoutSession := nil.
 		cachedAvailable := nil.
 		cachedSession := nil ].
-	self installSystemHooks
+	self installSystemHooks.
+	self maybeAutoStartOnResume
 ]
 
 { #category : 'querying' }
@@ -502,10 +588,14 @@ LLVMOrcEngine >> initialize [
 	autoCompilePragmas := false.
 	autoTierUp := false.
 	autoCompileOnIdle := false.
+	autoStartOnResume := false.
+	autoStartIdleOnResume := false.
 	pendingTierUpQueue := OrderedCollection new.
 	pendingTierUpSet := IdentitySet new.
 	tierUpProcess := nil.
 	tierUpStopSemaphore := nil.
+	tierUpWakeSemaphore := nil.
+	idleWorkerWasRunningBeforeShutDown := false.
 	tierUpBudget := 4.
 	tierUpIdleDelayMs := 50.
 	tierUpOptLevel := 2.
@@ -517,6 +607,18 @@ LLVMOrcEngine >> initialize [
 LLVMOrcEngine >> isAutoCompileOnIdleEnabled [
 
 	^ autoCompileOnIdle == true
+]
+
+{ #category : 'testing' }
+LLVMOrcEngine >> isAutoStartIdleOnResumeEnabled [
+
+	^ autoStartIdleOnResume == true
+]
+
+{ #category : 'testing' }
+LLVMOrcEngine >> isAutoStartOnResumeEnabled [
+
+	^ autoStartOnResume == true
 ]
 
 { #category : 'system hooks' }
@@ -597,6 +699,57 @@ LLVMOrcEngine >> isEnabled [
 
 	self isAvailable ifFalse: [ ^ false ].
 	^ self info at: #enabled
+]
+
+{ #category : 'testing' }
+LLVMOrcEngine >> isInteractiveSession [
+
+	^ [ Smalltalk isInteractive ]
+		  on: Error
+		  do: [ false ]
+]
+
+{ #category : 'private' }
+LLVMOrcEngine >> environmentVariableNamed: aNameString [
+
+	^ [ (OSEnvironment current at: aNameString ifAbsent: [ '' ]) asString trimBoth ]
+		  on: Error
+		  do: [ '' ]
+]
+
+{ #category : 'private' }
+LLVMOrcEngine >> isOrcDisabledByEnvironment [
+
+	^ #( '0' 'false' 'off' 'no' ) includes:
+		  (self environmentVariableNamed: 'PHARO_LLVM_ORC') asLowercase
+]
+
+{ #category : 'private' }
+LLVMOrcEngine >> isOrcIdleForcedByEnvironment [
+
+	^ (self environmentVariableNamed: 'PHARO_LLVM_ORC_IDLE') = '1'
+]
+
+{ #category : 'system startup' }
+LLVMOrcEngine >> maybeAutoStartOnResume [
+	"Optionally activate LLVMOrcPlugin (and, in interactive sessions or when PHARO_LLVM_ORC_IDLE=1, enqueue existing native <llvmAot> methods and start the background idle tier-up worker) on session startup when autoStartOnResume is enabled and not suppressed by PHARO_LLVM_ORC."
+
+	autoStartOnResume == true ifFalse: [ ^ self ].
+	self isOrcDisabledByEnvironment ifTrue: [ ^ self ].
+	self isAvailable ifFalse: [ ^ self ].
+	[ self enable ] on: LLVMOrcError do: [ :ignore | ^ self ].
+	self shouldStartIdleWorkerOnResume ifTrue: [
+		[ self enqueueMethodsForTierUp: self discoveredNativePragmaMethods ]
+			on: Error
+			do: [ :ignore | ].
+		[ self enableAutoCompileOnIdle ] on: Error do: [ :ignore | ] ]
+]
+
+{ #category : 'private' }
+LLVMOrcEngine >> shouldStartIdleWorkerOnResume [
+
+	^ autoStartIdleOnResume == true and: [
+		  self isInteractiveSession or: [ self isOrcIdleForcedByEnvironment ] ]
 ]
 
 { #category : 'private' }
@@ -695,48 +848,72 @@ LLVMOrcEngine >> onClassRemoved: anAnnouncement [
 { #category : 'system hooks' }
 LLVMOrcEngine >> onMethodChanged: anAnnouncement [
 
+	| annClass methodRemovedClass |
 	(self installsInFlight = 0 and: [
 		 installedBySlot isEmpty and: [
 			 autoCompilePragmas ~= true and: [
 				 autoTierUp ~= true and: [
 					 pendingTierUpQueue isNil or: [ pendingTierUpQueue isEmpty ] ] ] ] ]) ifTrue: [ ^ self ].
+	anAnnouncement ifNil: [ ^ self ].
+	annClass := anAnnouncement class.
+	methodRemovedClass := Smalltalk globals at: #MethodRemoved ifAbsent: [ nil ].
+	(annClass == methodRemovedClass and: [
+		 self installsInFlight = 0 and: [
+			 installedBySlot isEmpty and: [
+				 pendingTierUpQueue isNil or: [ pendingTierUpQueue isEmpty ] ] ] ]) ifTrue: [ ^ self ].
 	self lock critical: [
 		| oldMethod newMethod |
 		(installedBySlot isEmpty and: [
 			 autoCompilePragmas ~= true and: [
 				 autoTierUp ~= true and: [ self pendingTierUpQueue isEmpty ] ] ]) ifTrue: [ ^ self ].
-		anAnnouncement ifNil: [ ^ self ].
 		oldMethod := nil.
 		newMethod := nil.
-		(anAnnouncement respondsTo: #oldMethod)
-			ifTrue: [
-				oldMethod := anAnnouncement oldMethod.
-				newMethod := (anAnnouncement respondsTo: #newMethod)
-					             ifTrue: [ anAnnouncement newMethod ]
-					             ifFalse: [
-						             (anAnnouncement respondsTo: #method)
-							             ifTrue: [ anAnnouncement method ]
-							             ifFalse: [ nil ] ] ]
+		annClass == methodRemovedClass
+			ifTrue: [ oldMethod := anAnnouncement methodRemoved ]
 			ifFalse: [
-				(anAnnouncement respondsTo: #methodRemoved)
-					ifTrue: [ oldMethod := anAnnouncement methodRemoved ]
+				annClass == (Smalltalk globals at: #MethodAdded ifAbsent: [ nil ])
+					ifTrue: [ newMethod := anAnnouncement methodAdded ]
 					ifFalse: [
-						(anAnnouncement respondsTo: #methodAdded)
-							ifTrue: [ newMethod := anAnnouncement methodAdded ]
+						annClass == (Smalltalk globals at: #MethodModified ifAbsent: [ nil ])
+							ifTrue: [
+								oldMethod := anAnnouncement oldMethod.
+								newMethod := anAnnouncement newMethod ]
 							ifFalse: [
-								(anAnnouncement respondsTo: #method)
-									ifTrue: [ oldMethod := anAnnouncement method ] ] ] ].
+								(anAnnouncement respondsTo: #oldMethod)
+									ifTrue: [
+										oldMethod := anAnnouncement oldMethod.
+										newMethod := (anAnnouncement respondsTo: #newMethod)
+											             ifTrue: [ anAnnouncement newMethod ]
+											             ifFalse: [
+												             (anAnnouncement respondsTo: #method)
+													             ifTrue: [ anAnnouncement method ]
+													             ifFalse: [ nil ] ] ]
+									ifFalse: [
+										(anAnnouncement respondsTo: #methodRemoved)
+											ifTrue: [ oldMethod := anAnnouncement methodRemoved ]
+											ifFalse: [
+												(anAnnouncement respondsTo: #methodAdded)
+													ifTrue: [ newMethod := anAnnouncement methodAdded ]
+													ifFalse: [
+														(anAnnouncement respondsTo: #method)
+															ifTrue: [ oldMethod := anAnnouncement method ] ] ] ] ] ] ].
 		oldMethod ifNotNil: [
 			self removePendingMethod: oldMethod.
 			installedBySlot isEmpty ifFalse: [
 				self retireMethodIfInstalled: oldMethod ] ].
 		autoCompilePragmas == true
 			ifTrue: [
-				(self isNativeAotPragmaMethod: newMethod) ifTrue: [
-					(self isAvailable and: [ self isEnabled ]) ifTrue: [
-						[ self compileAndInstall: newMethod ]
-							on: Error
-							do: [ :ignore | ] ] ] ]
+				autoCompileOnIdle == true
+					ifTrue: [
+						(newMethod notNil and: [ self isNativeAotPragmaMethod: newMethod ]) ifTrue: [
+							self enqueueForTierUp: newMethod ] ]
+					ifFalse: [
+						(newMethod notNil and: [
+							 self isAvailable and: [
+								 self isEnabled and: [ self isNativeAotPragmaMethod: newMethod ] ] ]) ifTrue: [
+							[ self compileAndInstall: newMethod ]
+								on: Error
+								do: [ :ignore | ] ] ] ]
 			ifFalse: [
 				(autoTierUp == true and: [ self shouldAutoEnqueueMethod: newMethod ]) ifTrue: [
 					self enqueueForTierUp: newMethod ] ] ]
@@ -1052,19 +1229,29 @@ LLVMOrcEngine >> tierUpOptLevel [
 { #category : 'private - tier-up' }
 LLVMOrcEngine >> tierUpWorkerLoop [
 
-	| startSession stopSem |
+	| startSession stopSem wakeSem |
 	startSession := Smalltalk session.
-	stopSem := self lock critical: [ tierUpStopSemaphore ].
+	self lock critical: [
+		stopSem := tierUpStopSemaphore.
+		wakeSem := tierUpWakeSemaphore ].
 	[ autoCompileOnIdle == true and: [ Smalltalk session == startSession ] ] whileTrue: [
-		stopSem
-			ifNotNil: [ stopSem waitTimeoutMilliseconds: self tierUpIdleDelayMs ]
-			ifNil: [ (Delay forMilliseconds: self tierUpIdleDelayMs) wait ].
-		1 to: self tierUpBudget do: [ :ignored |
-			(autoCompileOnIdle == true and: [
-				 Smalltalk session == startSession and: [ self pendingTierUpCount > 0 ] ]) ifTrue: [
-				[ self processPendingTierUps: 1 ]
-					on: Error
-					do: [ :ignore | ] ] ] ].
+		self pendingTierUpCount = 0
+			ifTrue: [
+				wakeSem
+					ifNotNil: [ wakeSem wait ]
+					ifNil: [ (Delay forMilliseconds: self tierUpIdleDelayMs) wait ] ]
+			ifFalse: [
+				1 to: self tierUpBudget do: [ :ignored |
+					(autoCompileOnIdle == true and: [
+						 Smalltalk session == startSession and: [ self pendingTierUpCount > 0 ] ]) ifTrue: [
+						[ self processPendingTierUps: 1 ]
+							on: Error
+							do: [ :ignore | ] ] ].
+				(autoCompileOnIdle == true and: [
+					 Smalltalk session == startSession and: [ self pendingTierUpCount > 0 ] ]) ifTrue: [
+					stopSem
+						ifNotNil: [ stopSem waitTimeoutMilliseconds: self tierUpIdleDelayMs ]
+						ifNil: [ (Delay forMilliseconds: self tierUpIdleDelayMs) wait ] ] ] ].
 	self lock critical: [
 		tierUpProcess == Processor activeProcess ifTrue: [ tierUpProcess := nil ] ]
 ]
@@ -1477,6 +1664,12 @@ LLVMOrcEngine >> slotStats: slotHandleOrRawIndex [
 ]
 
 { #category : 'system startup' }
+LLVMOrcEngine >> shutDown: quitting [
+
+	self handleSessionShutDown: quitting
+]
+
+{ #category : 'system startup' }
 LLVMOrcEngine >> startUp: resuming [
 
 	self handleSessionStartUp: resuming
@@ -1492,7 +1685,9 @@ LLVMOrcEngine >> statusReport [
 			  s
 				  nextPutAll: 'LLVMOrcEngine: unavailable (LLVMOrcPlugin not loaded)'; lf;
 				  nextPutAll: '  enabled: false'; lf;
-				  nextPutAll: '  autoCompilePragmas: '; print: self autoCompilePragmas; lf;
+				  nextPutAll: '  autoCompilePragmas: '; print: self autoCompilePragmas;
+				  nextPutAll: ', autoStartOnResume: '; print: self autoStartOnResume;
+				  nextPutAll: ', autoStartIdleOnResume: '; print: self autoStartIdleOnResume; lf;
 				  nextPutAll: '  activeUnits: '; print: self activeUnits size;
 				  nextPutAll: ', trackedSlots: '; print: self installedMethods size ] ].
 	info := [ self info ] on: LLVMOrcError do: [ :ignore | nil ].
@@ -1506,7 +1701,9 @@ LLVMOrcEngine >> statusReport [
 			  print: (info ifNotNil: [ info at: #abiVersion ifAbsent: [ '?' ] ] ifNil: [ '?' ]);
 			  nextPut: $); lf;
 			  nextPutAll: '  enabled: '; print: (info ifNotNil: [ info at: #enabled ifAbsent: [ false ] ] ifNil: [ false ]);
-			  nextPutAll: ', autoCompilePragmas: '; print: self autoCompilePragmas; lf.
+			  nextPutAll: ', autoCompilePragmas: '; print: self autoCompilePragmas;
+			  nextPutAll: ', autoStartOnResume: '; print: self autoStartOnResume;
+			  nextPutAll: ', autoStartIdleOnResume: '; print: self autoStartIdleOnResume; lf.
 		  info ifNotNil: [
 			  s
 				  nextPutAll: '  host: ';

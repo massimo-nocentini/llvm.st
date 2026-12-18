@@ -441,6 +441,7 @@ LLVMAOTProfileCompilerTest >> testPinPoliciesAndErrorHandling [
 	| cls loopCm plainCm irAuto irM6 irNone compilerWithSkip irSkipped |
 	cls := self newTempClassNamed: #LLVMAOTPolicyFixture slots: #(  ).
 	cls compile: 'loopKernel: n
+	<llvmAot>
 	<llvmAotType: #n as: #SmallInteger>
 	<llvmAotUnroll: 4>
 	| s i |

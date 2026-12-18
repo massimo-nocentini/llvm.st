@@ -11,7 +11,11 @@ Class {
 		'temporaryClasses',
 		'installedUnits',
 		'wasEnabled',
-		'wasAutoCompile'
+		'wasAutoCompile',
+		'wasAutoTierUp',
+		'wasAutoCompileOnIdle',
+		'wasAutoStartOnResume',
+		'wasAutoStartIdleOnResume'
 	],
 	#category : 'LLVM-Orc-Tests',
 	#package : 'LLVM-Orc-Tests'
@@ -226,7 +230,14 @@ LLVMOrcLiveTest >> setUp [
 	installedUnits := OrderedCollection new.
 	engine := LLVMOrcEngine default.
 	wasEnabled := engine isEnabled.
-	wasAutoCompile := engine autoCompilePragmas
+	wasAutoCompile := engine autoCompilePragmas.
+	wasAutoTierUp := engine autoTierUp.
+	wasAutoCompileOnIdle := engine isAutoCompileOnIdleEnabled.
+	wasAutoStartOnResume := engine autoStartOnResume.
+	wasAutoStartIdleOnResume := engine autoStartIdleOnResume.
+	[ engine disableAutoCompileOnIdle ] on: Error do: [ :ignore | ].
+	engine autoCompilePragmas: false.
+	engine autoTierUp: false
 ]
 
 { #category : 'helpers' }
@@ -239,11 +250,7 @@ LLVMOrcLiveTest >> skipUnlessPluginAvailable [
 { #category : 'running' }
 LLVMOrcLiveTest >> tearDown [
 
-	[
-		wasAutoCompile ifNotNil: [
-			engine autoCompilePragmas: wasAutoCompile ] ]
-		on: Error
-		do: [ :ignore | ].
+	[ engine disableAutoCompileOnIdle ] on: Error do: [ :ignore | ].
 	LLVMOrcEngine isAvailable ifTrue: [
 		[ engine setOption: 'forceBailEveryPc' value: false ] on: Error do: [ :ignore | ].
 		installedUnits ifNotNil: [
@@ -257,10 +264,32 @@ LLVMOrcLiveTest >> tearDown [
 		temporaryClasses reverseDo: [ :cls |
 			(Smalltalk globals at: cls name ifAbsent: [ nil ]) == cls ifTrue: [
 				cls removeFromSystem ] ] ].
+	[
+		wasAutoStartOnResume == true
+			ifTrue: [ engine enableAutoStartOnResumeWithIdle: wasAutoStartIdleOnResume == true ]
+			ifFalse: [ engine disableAutoStartOnResume ] ]
+		on: Error
+		do: [ :ignore | ].
+	[
+		wasAutoCompile ifNotNil: [
+			engine autoCompilePragmas: wasAutoCompile == true ] ]
+		on: Error
+		do: [ :ignore | ].
+	[
+		wasAutoTierUp ifNotNil: [
+			engine autoTierUp: wasAutoTierUp == true ] ]
+		on: Error
+		do: [ :ignore | ].
+	wasAutoCompileOnIdle == true ifTrue: [
+		[ engine enableAutoCompileOnIdle ] on: Error do: [ :ignore | ] ].
 	installedUnits := nil.
 	temporaryClasses := nil.
 	wasEnabled := nil.
 	wasAutoCompile := nil.
+	wasAutoTierUp := nil.
+	wasAutoCompileOnIdle := nil.
+	wasAutoStartOnResume := nil.
+	wasAutoStartIdleOnResume := nil.
 	super tearDown
 ]
 
@@ -1676,6 +1705,7 @@ LLVMOrcLiveTest >> verifyM5SwapAndPinExclusionOn: cls obj: obj [
 	^ a'.
 	cls compile: 'sendHelper: x ^ x + 10'.
 	cls compile: 'sendHeavyLoop: n
+	<llvmAot>
 	<llvmAotType: #n as: #SmallInteger>
 	| s i |
 	s := 0.
