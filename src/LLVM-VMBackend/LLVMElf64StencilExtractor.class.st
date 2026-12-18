@@ -224,7 +224,7 @@ LLVMElf64StencilExtractor class >> a64GprAndSpForWord: w [
 			(w bitAnd: 16r00000800) = 0 ifTrue: [
 				addGpr value: ((w bitShift: -16) bitAnd: 16r1F) ].
 			^ { gprs. false } ].
-		(w bitAnd: 16r5FE00800) = 16r1A800000 ifTrue: [
+		(w bitAnd: 16r1FE00800) = 16r1A800000 ifTrue: [
 			addGpr value: (w bitAnd: 16r1F).
 			addGpr value: ((w bitShift: -5) bitAnd: 16r1F).
 			addGpr value: ((w bitShift: -16) bitAnd: 16r1F).
@@ -258,7 +258,9 @@ LLVMElf64StencilExtractor class >> a64GprAndSpForWord: w [
 				^ { gprs. false } ].
 			self error:
 				'Unhandled AArch64 instruction word ' , (self formatHexWord: w) ].
-		(w bitAnd: 16r9FE08400) = 16r0E000400 ifTrue: [
+		(w bitAnd: 16rFFE00400) = 16r6E000400 ifTrue: [
+			^ { gprs. false } ].
+		(w bitAnd: 16rBFE08400) = 16r0E000400 ifTrue: [
 			| imm4 |
 			imm4 := (w bitShift: -11) bitAnd: 16rF.
 			(imm4 = 1 or: [ imm4 = 3 ]) ifTrue: [
@@ -1113,10 +1115,12 @@ LLVMElf64StencilExtractor >> decodeX64InsnIn: code at: start [
 	"Decode one x86-64 instruction at 0-based offset `start` in `code`.
 	 Returns { byteLength . categorySymbol . rspViolationBoolean }."
 
-	| p n has66 rex scanning rexW rexR rexX rexB op modrmInfo mod reg rm memRsp isByteOp immSz regTouchesRsp rmTouchesRsp hasRegField rspBad cat |
+	| p n has66 hasF2 hasF3 rex scanning rexW rexR rexX rexB op modrmInfo mod reg rm memRsp isByteOp immSz regTouchesRsp rmTouchesRsp hasRegField rspBad cat |
 	p := start.
 	n := code size.
 	has66 := false.
+	hasF2 := false.
+	hasF3 := false.
 	rex := 0.
 	scanning := true.
 	[ scanning and: [ p < n ] ] whileTrue: [
@@ -1128,17 +1132,29 @@ LLVMElf64StencilExtractor >> decodeX64InsnIn: code at: start [
 				rex := 0.
 				p := p + 1 ]
 			ifFalse: [
-				(#( 16rF0 16rF2 16rF3 16r2E 16r36 16r3E 16r26 16r64 16r65 16r67 )
-					 includes: b)
+				b = 16rF2
 					ifTrue: [
+						hasF2 := true.
 						rex := 0.
 						p := p + 1 ]
 					ifFalse: [
-						(b between: 16r40 and: 16r4F)
+						b = 16rF3
 							ifTrue: [
-								rex := b.
+								hasF3 := true.
+								rex := 0.
 								p := p + 1 ]
-							ifFalse: [ scanning := false ] ] ] ].
+							ifFalse: [
+								(#( 16rF0 16r2E 16r36 16r3E 16r26 16r64 16r65 16r67 )
+									 includes: b)
+									ifTrue: [
+										rex := 0.
+										p := p + 1 ]
+									ifFalse: [
+										(b between: 16r40 and: 16r4F)
+											ifTrue: [
+												rex := b.
+												p := p + 1 ]
+											ifFalse: [ scanning := false ] ] ] ] ] ].
 	p >= n ifTrue: [
 		self error: 'Truncated x86-64 instruction prefix at +' , start printString ].
 	rexW := (rex bitAnd: 8) ~= 0.
@@ -1149,114 +1165,13 @@ LLVMElf64StencilExtractor >> decodeX64InsnIn: code at: start [
 	p := p + 1.
 
 	op = 16r0F ifTrue: [
-		| op2 regFull rmFull |
-		p >= n ifTrue: [
-			self error: 'Truncated x86-64 0x0F opcode at +' , start printString ].
-		op2 := code at: p + 1.
-		p := p + 1.
-		(op2 between: 16r80 and: 16r8F) ifTrue: [
-			p + 4 > n ifTrue: [
-				self error: 'Truncated x86-64 0x0F Jcc rel32 at +' , start printString ].
-			^ { (p + 4 - start). #jccOrJmpInd. false } ].
-		(#( 16r05 16r0B 16r31 16rA2 ) includes: op2) ifTrue: [
-			^ { (p - start). #other. false } ].
-		(op2 between: 16rC8 and: 16rCF) ifTrue: [
-			^ {
-				  (p - start).
-				  #other.
-				  ((op2 bitAnd: 7) bitOr: (rexB ifTrue: [ 8 ] ifFalse: [ 0 ])) = 4 } ].
-		op2 = 16r38 ifTrue: [
-			| op3 |
-			p >= n ifTrue: [
-				self error: 'Truncated x86-64 0x0F 0x38 opcode at +' , start printString ].
-			op3 := code at: p + 1.
-			p := p + 1.
-			(self class x64ModRMThreeByte0F38Opcodes includes: op3) ifFalse: [
-				self error:
-					'Unhandled x86-64 three-byte opcode 0x0f 0x38 '
-					, (self formatHexByte: op3) , ' at +' , start printString ].
-			modrmInfo := self
-				             decodeX64ModRMIn: code
-				             at: p
-				             rexB: rexB
-				             rexX: rexX.
-			^ { (modrmInfo first - start). #other. (modrmInfo at: 5) } ].
-		op2 = 16r3A ifTrue: [
-			| op3 nextPos gprTouch |
-			p >= n ifTrue: [
-				self error: 'Truncated x86-64 0x0F 0x3A opcode at +' , start printString ].
-			op3 := code at: p + 1.
-			p := p + 1.
-			(self class x64ModRMThreeByte0F3AOpcodes includes: op3) ifFalse: [
-				self error:
-					'Unhandled x86-64 three-byte opcode 0x0f 0x3a '
-					, (self formatHexByte: op3) , ' at +' , start printString ].
-			modrmInfo := self
-				             decodeX64ModRMIn: code
-				             at: p
-				             rexB: rexB
-				             rexX: rexX.
-			nextPos := modrmInfo first + 1.
-			nextPos > n ifTrue: [
-				self error:
-					'Truncated x86-64 0x0F 0x3A immediate at +' , start printString ].
-			gprTouch := ((op3 between: 16r14 and: 16r17) or: [
-				             op3 between: 16r20 and: 16r22 ])
-				            and: [
-					            modrmInfo second = 3 and: [
-						            ((modrmInfo fourth) bitOr:
-							             (rexB ifTrue: [ 8 ] ifFalse: [ 0 ])) = 4 ] ].
-			^ { (nextPos - start). #other. ((modrmInfo at: 5) or: [ gprTouch ]) } ].
-		(self class x64ModRMTwoByteOpcodes includes: op2) ifFalse: [
-			self error:
-				'Unhandled x86-64 two-byte opcode 0x0f '
-				, (self formatHexByte: op2) , ' at +' , start printString ].
-		modrmInfo := self
-			             decodeX64ModRMIn: code
-			             at: p
-			             rexB: rexB
-			             rexX: rexX.
-		p := modrmInfo first.
-		mod := modrmInfo second.
-		reg := modrmInfo third.
-		rm := modrmInfo fourth.
-		memRsp := modrmInfo at: 5.
-		(#( 16r70 16r71 16r72 16r73 16rA4 16rAC 16rBA 16rC2 16rC4 16rC5 16rC6 )
-			 includes: op2) ifTrue: [
-			p := p + 1.
-			p > n ifTrue: [
-				self error:
-					'Truncated x86-64 0x0F immediate at +' , start printString ] ].
-		cat := (#( 16r58 16r5C 16rC2 ) includes: op2)
-			       ifTrue: [ #fusible ]
-			       ifFalse: [ #other ].
-		regFull := reg bitOr: (rexR ifTrue: [ 8 ] ifFalse: [ 0 ]).
-		rmFull := rm bitOr: (rexB ifTrue: [ 8 ] ifFalse: [ 0 ]).
-		rspBad := memRsp.
-		((op2 between: 16r40 and: 16r4F) or: [
-			 #( 16rA3 16rA4 16rA5 16rAB 16rAC 16rAD 16rAF 16rB3 16rB7 16rB8
-			    16rBB 16rBC 16rBD 16rBF 16rC1 ) includes: op2 ]) ifTrue: [
-			(regFull = 4 or: [ mod = 3 and: [ rmFull = 4 ] ]) ifTrue: [
-				rspBad := true ] ].
-		(op2 = 16rB6 or: [ op2 = 16rBE ]) ifTrue: [
-			(regFull = 4 or: [ mod = 3 and: [ rex ~= 0 and: [ rmFull = 4 ] ] ])
-				ifTrue: [ rspBad := true ] ].
-		op2 = 16rC0 ifTrue: [
-			(rex ~= 0 and: [ regFull = 4 or: [ mod = 3 and: [ rmFull = 4 ] ] ])
-				ifTrue: [ rspBad := true ] ].
-		op2 = 16rB0 ifTrue: [
-			(mod = 3 and: [ rex ~= 0 and: [ rmFull = 4 ] ]) ifTrue: [
-				rspBad := true ] ].
-		op2 = 16rB1 ifTrue: [
-			(mod = 3 and: [ rmFull = 4 ]) ifTrue: [ rspBad := true ] ].
-		(op2 between: 16r90 and: 16r9F) ifTrue: [
-			(mod = 3 and: [ rex ~= 0 and: [ rmFull = 4 ] ]) ifTrue: [
-				rspBad := true ] ].
-		(#( 16r2A 16r6E 16r7E 16rBA 16rC4 ) includes: op2) ifTrue: [
-			(mod = 3 and: [ rmFull = 4 ]) ifTrue: [ rspBad := true ] ].
-		(#( 16r2C 16r2D 16r50 16rC5 16rD7 ) includes: op2) ifTrue: [
-			regFull = 4 ifTrue: [ rspBad := true ] ].
-		^ { (p - start). cat. rspBad } ].
+		^ self
+			  decodeX64TwoByteInsnIn: code
+			  start: start
+			  at: p
+			  hasF2: hasF2
+			  hasF3: hasF3
+			  rex: rex ].
 
 	(op between: 16r50 and: 16r5F) ifTrue: [
 		^ { (p - start). #other. true } ].
@@ -1389,6 +1304,146 @@ LLVMElf64StencilExtractor >> decodeX64InsnIn: code at: start [
 								(reg = 2 or: [ reg = 3 ]) ifTrue: [ cat := #callOrRet ].
 								(reg = 4 or: [ reg = 5 ]) ifTrue: [
 									cat := #jccOrJmpInd ] ] ] ] ].
+	^ { (p - start). cat. rspBad }
+]
+
+{ #category : 'x86-64 decoding' }
+LLVMElf64StencilExtractor >> decodeX64TwoByteInsnIn: code start: start at: pos0 hasF2: hasF2 hasF3: hasF3 rex: rex [
+	"Decode a 0x0F two-byte or 0x0F 0x38 / 0x0F 0x3A three-byte x86-64 instruction."
+
+	| p n rexR rexX rexB op2 modrmInfo mod reg rm memRsp regFull rmFull rspBad cat |
+	p := pos0.
+	n := code size.
+	p >= n ifTrue: [
+		self error: 'Truncated x86-64 0x0F opcode at +' , start printString ].
+	rexR := (rex bitAnd: 4) ~= 0.
+	rexX := (rex bitAnd: 2) ~= 0.
+	rexB := (rex bitAnd: 1) ~= 0.
+	op2 := code at: p + 1.
+	p := p + 1.
+	(op2 between: 16r80 and: 16r8F) ifTrue: [
+		p + 4 > n ifTrue: [
+			self error: 'Truncated x86-64 0x0F Jcc rel32 at +' , start printString ].
+		^ { (p + 4 - start). #jccOrJmpInd. false } ].
+	(#( 16r05 16r0B 16r31 16rA2 ) includes: op2) ifTrue: [
+		^ { (p - start). #other. false } ].
+	(op2 between: 16rC8 and: 16rCF) ifTrue: [
+		^ {
+			  (p - start).
+			  #other.
+			  ((op2 bitAnd: 7) bitOr: (rexB ifTrue: [ 8 ] ifFalse: [ 0 ])) = 4 } ].
+	op2 = 16r38 ifTrue: [
+		| op3 |
+		p >= n ifTrue: [
+			self error: 'Truncated x86-64 0x0F 0x38 opcode at +' , start printString ].
+		op3 := code at: p + 1.
+		p := p + 1.
+		(self class x64ModRMThreeByte0F38Opcodes includes: op3) ifFalse: [
+			self error:
+				'Unhandled x86-64 three-byte opcode 0x0f 0x38 '
+				, (self formatHexByte: op3) , ' at +' , start printString ].
+		modrmInfo := self
+			             decodeX64ModRMIn: code
+			             at: p
+			             rexB: rexB
+			             rexX: rexX.
+		^ { (modrmInfo first - start). #other. (modrmInfo at: 5) } ].
+	op2 = 16r3A ifTrue: [
+		| op3 nextPos gprTouch |
+		p >= n ifTrue: [
+			self error: 'Truncated x86-64 0x0F 0x3A opcode at +' , start printString ].
+		op3 := code at: p + 1.
+		p := p + 1.
+		(self class x64ModRMThreeByte0F3AOpcodes includes: op3) ifFalse: [
+			self error:
+				'Unhandled x86-64 three-byte opcode 0x0f 0x3a '
+				, (self formatHexByte: op3) , ' at +' , start printString ].
+		modrmInfo := self
+			             decodeX64ModRMIn: code
+			             at: p
+			             rexB: rexB
+			             rexX: rexX.
+		nextPos := modrmInfo first + 1.
+		nextPos > n ifTrue: [
+			self error:
+				'Truncated x86-64 0x0F 0x3A immediate at +' , start printString ].
+		"0F 3A 14..17 (pextrb/w/d/q, extractps) and 20/22 (pinsrb, pinsrd/q) touch GPR r/m when mod=3;
+		 0F 3A 21 (insertps xmm, xmm/m32, imm8) and 08..0F have XMM register operands only."
+		gprTouch := ((op3 between: 16r14 and: 16r17) or: [
+			             op3 = 16r20 or: [ op3 = 16r22 ] ])
+			            and: [
+				            modrmInfo second = 3 and: [
+					            ((modrmInfo fourth) bitOr:
+						             (rexB ifTrue: [ 8 ] ifFalse: [ 0 ])) = 4 ] ].
+		^ { (nextPos - start). #other. ((modrmInfo at: 5) or: [ gprTouch ]) } ].
+	(self class x64ModRMTwoByteOpcodes includes: op2) ifFalse: [
+		self error:
+			'Unhandled x86-64 two-byte opcode 0x0f '
+			, (self formatHexByte: op2) , ' at +' , start printString ].
+	modrmInfo := self
+		             decodeX64ModRMIn: code
+		             at: p
+		             rexB: rexB
+		             rexX: rexX.
+	p := modrmInfo first.
+	mod := modrmInfo second.
+	reg := modrmInfo third.
+	rm := modrmInfo fourth.
+	memRsp := modrmInfo at: 5.
+	(#( 16r70 16r71 16r72 16r73 16rA4 16rAC 16rBA 16rC2 16rC4 16rC5 16rC6 )
+		 includes: op2) ifTrue: [
+		p := p + 1.
+		p > n ifTrue: [
+			self error:
+				'Truncated x86-64 0x0F immediate at +' , start printString ] ].
+	cat := (#( 16r58 16r5C 16rC2 ) includes: op2)
+		       ifTrue: [ #fusible ]
+		       ifFalse: [ #other ].
+	regFull := reg bitOr: (rexR ifTrue: [ 8 ] ifFalse: [ 0 ]).
+	rmFull := rm bitOr: (rexB ifTrue: [ 8 ] ifFalse: [ 0 ]).
+	rspBad := memRsp.
+	((op2 between: 16r40 and: 16r4F) or: [
+		 #( 16rA3 16rA4 16rA5 16rAB 16rAC 16rAD 16rAF 16rB3 16rB7 16rB8
+		    16rBB 16rBC 16rBD 16rBF 16rC1 ) includes: op2 ]) ifTrue: [
+		(regFull = 4 or: [ mod = 3 and: [ rmFull = 4 ] ]) ifTrue: [
+			rspBad := true ] ].
+	(op2 = 16rB6 or: [ op2 = 16rBE ]) ifTrue: [
+		(regFull = 4 or: [ mod = 3 and: [ rex ~= 0 and: [ rmFull = 4 ] ] ])
+			ifTrue: [ rspBad := true ] ].
+	op2 = 16rC0 ifTrue: [
+		(rex ~= 0 and: [ regFull = 4 or: [ mod = 3 and: [ rmFull = 4 ] ] ])
+			ifTrue: [ rspBad := true ] ].
+	op2 = 16rB0 ifTrue: [
+		(mod = 3 and: [ rex ~= 0 and: [ rmFull = 4 ] ]) ifTrue: [
+			rspBad := true ] ].
+	op2 = 16rB1 ifTrue: [
+		(mod = 3 and: [ rmFull = 4 ]) ifTrue: [ rspBad := true ] ].
+	(op2 between: 16r90 and: 16r9F) ifTrue: [
+		(mod = 3 and: [ rex ~= 0 and: [ rmFull = 4 ] ]) ifTrue: [
+			rspBad := true ] ].
+	op2 = 16rBA ifTrue: [
+		"Group 8: bt (/4, read-only), bts (/5), btr (/6), btc (/7) r/m, imm8.
+		 reg is an opcode extension, NOT a GPR operand."
+		reg < 4 ifTrue: [
+			self error:
+				'Unhandled x86-64 0x0f 0xba /' , reg printString , ' at +'
+				, start printString ].
+		(reg >= 5 and: [ mod = 3 and: [ rmFull = 4 ] ]) ifTrue: [
+			rspBad := true ] ].
+	op2 = 16r7E ifTrue: [
+		"F3 0F 7E is movq xmm, xmm/m64 (XMM operands only); 0F 7E / 66 0F 7E writes GPR r/m."
+		(hasF3 not and: [ hasF2 not and: [ mod = 3 and: [ rmFull = 4 ] ] ])
+			ifTrue: [ rspBad := true ] ].
+	op2 = 16r2A ifTrue: [
+		"F2/F3 0F 2A is cvtsi2sd/ss xmm, r/m32/64; unprefixed/66 uses MMX."
+		((hasF2 or: [ hasF3 ]) and: [ mod = 3 and: [ rmFull = 4 ] ]) ifTrue: [
+			rspBad := true ] ].
+	(op2 = 16r6E or: [ op2 = 16rC4 ]) ifTrue: [
+		(mod = 3 and: [ rmFull = 4 ]) ifTrue: [ rspBad := true ] ].
+	(op2 = 16r2C or: [ op2 = 16r2D ]) ifTrue: [
+		((hasF2 or: [ hasF3 ]) and: [ regFull = 4 ]) ifTrue: [ rspBad := true ] ].
+	(#( 16r50 16rC5 16rD7 ) includes: op2) ifTrue: [
+		regFull = 4 ifTrue: [ rspBad := true ] ].
 	^ { (p - start). cat. rspBad }
 ]
 

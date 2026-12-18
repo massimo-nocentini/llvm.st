@@ -1421,3 +1421,155 @@ LLVMElf64StencilExtractorTest >> testX8664TwoByteDecoderHardeningAndReadOnlyMovR
 					extractFromObjectBytes: (buildX64 value: 'stencil_bad_mov_rsp' value: badMovRsp)
 					annotateMachineCode: true ] ]
 ]
+
+{ #category : 'tests' }
+LLVMElf64StencilExtractorTest >> testAArch64ConditionalSelectCsinvCsnegCsetmDecoding [
+	"Verify bit-30 op=1 conditional selects (csinv/csneg/csetm/cneg) decode cleanly
+	 while still flagging x18 and x30 operands."
+
+	| okElf hdr |
+	"csinv x0, x1, x2, eq (0xDA820020); csneg w3, w4, w5, ne (0x5A851483);
+	 csetm x6, eq (0xDA9F13E6); cneg x7, x8, gt (0xDA88D507)"
+	okElf := self
+		         buildA64ElfNamed: 'stencil_ok_csinv_csneg'
+		         words: #( 16rDA820020 16r5A851483 16rDA9F13E6 16rDA88D507 ).
+	hdr := LLVMElf64StencilExtractor
+		       extractFromObjectBytes: okElf
+		       annotateMachineCode: true.
+	self assert: (hdr includesSubstring: 'llvmir_aarch64_stencil_ok_csinv_csneg_code').
+
+	"csinv x18, x0, x1, eq (0xDA810012) and csneg x0, x18, x1, eq (0xDA810640) -> Darwin x18 violation"
+	#( 16rDA810012 16rDA810640 ) do: [ :badX18 |
+		self
+			assertErrorSubstring: 'Darwin x18 safety violation'
+			in: [
+				LLVMElf64StencilExtractor
+					extractFromObjectBytes:
+						(self buildA64ElfNamed: 'stencil_bad_csinv_x18' words: { badX18 })
+					annotateMachineCode: true ] ].
+
+	"csinv x30, x0, x1, eq (0xDA81001E) -> RSB x30 violation"
+	self
+		assertErrorSubstring: 'touches x30'
+		in: [
+			LLVMElf64StencilExtractor
+				extractFromObjectBytes:
+					(self buildA64ElfNamed: 'stencil_bad_csinv_x30' words: #( 16rDA81001E ))
+				annotateMachineCode: true ]
+]
+
+{ #category : 'tests' }
+LLVMElf64StencilExtractorTest >> testAArch64InsElementSimdToSimdDoesNotTreatRnAsGpr [
+	"Verify AArch64 INS (element) (`mov v0.b[1], v18.b[1]` = 0x6E030E40, bit 29 = 1)
+	 transfers SIMD element to SIMD element with zero GPR operands (not mistaking v18/v30 for x18/x30),
+	 while INS (general) (`mov v0.b[1], w18` = 0x4E031E40, bit 29 = 0) still rejects x18."
+
+	| regInfo18 regInfo30 okElf hdr |
+	regInfo18 := LLVMElf64StencilExtractor a64GprAndSpForWord: 16r6E030E40.
+	self assert: regInfo18 first isEmpty.
+	self deny: regInfo18 second.
+	regInfo30 := LLVMElf64StencilExtractor a64GprAndSpForWord: 16r6E1427C0.
+	self assert: regInfo30 first isEmpty.
+	self deny: regInfo30 second.
+
+	okElf := self
+		         buildA64ElfNamed: 'stencil_ok_ins_elem'
+		         words: #( 16r6E030E40 16r6E1427C0 ).
+	hdr := LLVMElf64StencilExtractor
+		       extractFromObjectBytes: okElf
+		       annotateMachineCode: true.
+	self assert: (hdr includesSubstring: 'llvmir_aarch64_stencil_ok_ins_elem_code').
+
+	"INS (general) mov v0.b[1], w18 (0x4E031E40) still catches GPR x18"
+	self
+		assertErrorSubstring: 'Darwin x18 safety violation'
+		in: [
+			LLVMElf64StencilExtractor
+				extractFromObjectBytes:
+					(self buildA64ElfNamed: 'stencil_bad_ins_gpr_x18' words: #( 16r4E031E40 ))
+				annotateMachineCode: true ]
+]
+
+{ #category : 'tests' }
+LLVMElf64StencilExtractorTest >> testX8664BtBtsBtrBtcImmediateOpcodeExtensionDecoding [
+	"Verify x86-64 0F BA (bt/bts/btr/btc r/m, imm8) treats ModR/M reg (/4..7) as an opcode extension
+	 rather than a GPR operand, allows read-only `bt /4` on %rax and %rsp, and rejects `/5..7` modifying %rsp."
+
+	| buildX64 okHdr |
+	buildX64 := [ :stName :codeBytes |
+		self
+			buildElf64Machine: 62
+			stencils: { (Dictionary new
+					 at: #name put: stName;
+					 at: #code put: codeBytes;
+					 yourself) } ].
+
+	"bt $1, %rax (48 0F BA E0 01, reg=/4); bt $7, %rsp (48 0F BA E4 07, read-only /4);
+	 bts $1, %rax (48 0F BA E8 01); btr $1, %rcx (48 0F BA F1 01); btc $1, %rdx (48 0F BA FA 01)"
+	okHdr := LLVMElf64StencilExtractor
+		         extractFromObjectBytes: (buildX64
+				          value: 'stencil_ok_bt_imm'
+				          value: #[
+						          16r48 16r0F 16rBA 16rE0 16r01
+						          16r48 16r0F 16rBA 16rE4 16r07
+						          16r48 16r0F 16rBA 16rE8 16r01
+						          16r48 16r0F 16rBA 16rF1 16r01
+						          16r48 16r0F 16rBA 16rFA 16r01 ])
+		         annotateMachineCode: true.
+	self assert: (okHdr includesSubstring: 'llvmir_x86_64_stencil_ok_bt_imm_code').
+
+	"bts/btr/btc (/5..7) modifying %rsp or memory [%rsp] btl must be rejected"
+	{
+		#[ 16r48 16r0F 16rBA 16rEC 16r01 ].
+		#[ 16r48 16r0F 16rBA 16rF4 16r01 ].
+		#[ 16r48 16r0F 16rBA 16rFC 16r01 ].
+		#[ 16r0F 16rBA 16r24 16r24 16r01 ] } do: [ :badBt |
+		self
+			assertErrorSubstring: 'RSB safety violation in x86-64 stencil'
+			in: [
+				LLVMElf64StencilExtractor
+					extractFromObjectBytes: (buildX64 value: 'stencil_bad_bt_rsp' value: badBt)
+					annotateMachineCode: true ] ]
+]
+
+{ #category : 'tests' }
+LLVMElf64StencilExtractorTest >> testX8664SseXmmRegisterFourNotConfusedWithRsp [
+	"Verify x86-64 SSE/SIMD 0F / 0F 38 / 0F 3A opcodes with XMM register operands
+	 (e.g. 66 0F 3A 21 insertps and F3 0F 7E movq) do NOT treat XMM4 (reg=4 or mod=3 rm=4) as %rsp,
+	 while memory [%rsp] operands (mod != 3) and GPR-writing 66 0F 7E movd/movq are still rejected."
+
+	| buildX64 okHdr |
+	buildX64 := [ :stName :codeBytes |
+		self
+			buildElf64Machine: 62
+			stencils: { (Dictionary new
+					 at: #name put: stName;
+					 at: #code put: codeBytes;
+					 yourself) } ].
+
+	"insertps $0, %xmm4, %xmm0 (66 0F 3A 21 C4 00); insertps $0, %xmm0, %xmm4 (66 0F 3A 21 E0 00);
+	 movq %xmm4, %xmm0 (F3 0F 7E C4); movq %xmm0, %xmm4 (F3 0F 7E E0); pshufb %xmm4, %xmm4 (66 0F 38 00 E4)"
+	okHdr := LLVMElf64StencilExtractor
+		         extractFromObjectBytes: (buildX64
+				          value: 'stencil_ok_xmm4_simd'
+				          value: #[
+						          16r66 16r0F 16r3A 16r21 16rC4 16r00
+						          16r66 16r0F 16r3A 16r21 16rE0 16r00
+						          16rF3 16r0F 16r7E 16rC4
+						          16rF3 16r0F 16r7E 16rE0
+						          16r66 16r0F 16r38 16r00 16rE4 ])
+		         annotateMachineCode: true.
+	self assert: (okHdr includesSubstring: 'llvmir_x86_64_stencil_ok_xmm4_simd_code').
+
+	"Memory [%rsp] operands on insertps / F3 0F 7E movq and GPR destination on 66 48 0F 7E movq %xmm0, %rsp must fail"
+	{
+		#[ 16r66 16r0F 16r3A 16r21 16r04 16r24 16r00 ].
+		#[ 16rF3 16r0F 16r7E 16r04 16r24 ].
+		#[ 16r66 16r48 16r0F 16r7E 16rC4 ] } do: [ :badSimdRsp |
+		self
+			assertErrorSubstring: 'RSB safety violation in x86-64 stencil'
+			in: [
+				LLVMElf64StencilExtractor
+					extractFromObjectBytes: (buildX64 value: 'stencil_bad_simd_rsp' value: badSimdRsp)
+					annotateMachineCode: true ] ]
+]

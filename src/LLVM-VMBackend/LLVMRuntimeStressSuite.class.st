@@ -1,0 +1,824 @@
+"
+Adversarial runtime hardening stress suite for Pharo's Unified LLVM-IR VM
+(Pass 1 Interpreter + Pass 2 Copy-and-Patch JIT + Pass 3 Offline AOT +
+Stage 3 SIMD primitives), replacing `src/llvmir/tools/stress_runtime.py`
+with zero Python dependency.
+
+Covers all 9 release-VM adversarial stress cases (`s1`..`s9`):
+  1. `s1_fork_memfd_atfork_isolation`: real OS `fork()` from inside a hot
+     JIT-compiled method + grandchild fork-of-fork + concurrent parent/child
+     arena flush and dynamic recompilation.
+  2. `s2_mega_pic_super_invalidation`: 16-way polymorphic/megamorphic &
+     super-send PIC invalidation across dynamic recompilation, `removeSelector:`,
+     and `becomeForward:`.
+  3. `s3_retmap_unwind_exceptions_nlr_terminate`: deep `ReturnMap` GC +
+     `flushCache`, non-local returns (`ensure:` & `ifCurtailed:`), resumable
+     exceptions (`resume:` / `return:`), `thisContext` marriage, and
+     `Process>>terminate`.
+  4. `s4_gc_become_scavenge_storm`: `elementsExchangeIdentityWith:`, FullGC,
+     scavenge, and `becomeForward:` storm on live JIT receivers.
+  5. `s5_ffi_callback_reentrant_jit`: LibC `qsort` re-entrant `FFICallback`
+     into JIT Smalltalk comparator with mid-callback scavenge and exception
+     handling.
+  6. `s6_simd_immutability_and_tails`: Stage 3 SIMD primitives across all
+     alignment/tail lengths, overlapping forward copy semantics, `Float32Array`,
+     and `ModificationForbidden` read-only guards.
+  7. `s7_rsb_self_mutating_method_inval`: hot JIT method mutating its own next
+     SistaV1 bytecode via primitive 61 (`CompiledMethod>>at:put:`) mid-frame.
+  8. `s8_bytesymbol_pin_and_mega_cache`: `ByteSymbol>>pinInMemory`
+     (`postBecomeAction(0)`) + megamorphic cache invalidation without arena flush.
+  9. `s9_bulk_become_method_and_class`: bulk `elementsForwardIdentityTo:copyHash:`
+     on live class and `CompiledMethod` verified immediately before and after GC.
+"
+Class {
+	#name : 'LLVMRuntimeStressSuite',
+	#superclass : 'Object',
+	#category : 'LLVM-VMBackend',
+	#package : 'LLVM-VMBackend'
+}
+
+{ #category : 'accessing' }
+LLVMRuntimeStressSuite class >> caseNames [
+
+	^ self new caseNames
+]
+
+{ #category : 'accessing' }
+LLVMRuntimeStressSuite class >> caseSpecs [
+
+	^ self new caseSpecs
+]
+
+{ #category : 'constants' }
+LLVMRuntimeStressSuite class >> sentinelPrefix [
+
+	^ 'STRESS_OK:'
+]
+
+{ #category : 'private - specs' }
+LLVMRuntimeStressSuite >> buildExactSpecNamed: nameString passToken: passTokenString body: bodyString [
+
+	| sentinel fullCode spec |
+	sentinel := self class sentinelPrefix , passTokenString.
+	fullCode := String streamContents: [ :ws |
+		ws
+			nextPutAll: bodyString trimRight;
+			lf;
+			nextPutAll: 'Stdio stdout nextPutAll: ''';
+			nextPutAll: sentinel;
+			nextPutAll: '''; lf; flush.';
+			lf;
+			nextPut: $';
+			nextPutAll: sentinel;
+			nextPut: $';
+			lf ].
+	spec := Dictionary new.
+	spec at: 'name' put: nameString.
+	spec at: 'sentinel' put: sentinel.
+	spec at: 'sentinelMode' put: #exact.
+	spec at: 'env' put: self defaultCaseEnv.
+	spec at: 'code' put: fullCode.
+	^ spec
+]
+
+{ #category : 'accessing' }
+LLVMRuntimeStressSuite >> caseNames [
+
+	^ self caseSpecs collect: [ :spec | spec at: 'name' ]
+]
+
+{ #category : 'specs - cases' }
+LLVMRuntimeStressSuite >> caseS1ForkMemfdAtforkIsolationSpec [
+
+	^ self
+		  buildExactSpecNamed: 's1_fork_memfd_atfork_isolation'
+		  passToken: 'PASS_S1_FORK_4_ROUNDS'
+		  body: '| forkCls libcCls libc ok |
+"Compile a hot helper class whose methods get JIT-compiled before fork()"
+forkCls := (Object << #LLVMIRForkProbe
+	slots: { #acc };
+	package: ''Unclassified'') install.
+forkCls compile: ''init acc := 0''.
+forkCls compile: ''hotLoop: n
+	| s |
+	s := 0.
+	1 to: n do: [ :i | s := s + (i * 3 - 1) ].
+	acc := acc + s.
+	^ s''.
+forkCls compile: ''forkFromJit: libcObj doFork: doFork
+	| p st csum |
+	csum := self hotLoop: 50.
+	doFork ifFalse: [ ^ csum ].
+	csum := self hotLoop: 200.
+	p := libcObj primFork.
+	p < 0 ifTrue: [ self error: ''''fork() failed'''' ].
+	p = 0 ifTrue: [
+		| grandP grandSt cls |
+		(self hotLoop: 200) = csum ifFalse: [ libcObj primExit: 11 ].
+		Smalltalk garbageCollect.
+		Object flushCache.
+		cls := (Object << #LLVMIRChildDyn slots: #(); package: ''''Unclassified'''') install.
+		cls compile: ''''compute: k | x | x := 0. 1 to: k do: [:j | x := x + (j * 7)]. ^ x''''.
+		((cls new compute: 300) = (7 * 300 * 301 // 2)) ifFalse: [ libcObj primExit: 12 ].
+		grandP := libcObj primFork.
+		grandP < 0 ifTrue: [ libcObj primExit: 16 ].
+		grandP = 0 ifTrue: [
+			Smalltalk garbageCollect.
+			Object flushCache.
+			((cls new compute: 250) = (7 * 250 * 251 // 2)) ifFalse: [ libcObj primExit: 13 ].
+			((self hotLoop: 200) = csum) ifFalse: [ libcObj primExit: 14 ].
+			libcObj primExit: 77 ].
+		grandSt := ByteArray new: 4.
+		[ (libcObj primWaitPid: grandP status: grandSt options: 0) < 0 ] whileTrue: [ ].
+		((grandSt unsignedLongAt: 1) bitAnd: 16rFFFF) = (77 bitShift: 8)
+			ifFalse: [ libcObj primExit: 15 ].
+		libcObj primExit: 42 ].
+	Smalltalk garbageCollect.
+	Object flushCache.
+	(self hotLoop: 200) = csum ifFalse: [ self error: ''''parent hotLoop mismatch'''' ].
+	st := ByteArray new: 4.
+	[ (libcObj primWaitPid: p status: st options: 0) < 0 ] whileTrue: [ ].
+	^ (st unsignedLongAt: 1) bitAnd: 16rFFFF''.
+
+libcCls := (Object << #LLVMIRLibCProbe
+	slots: #();
+	package: ''Unclassified'') install.
+libcCls compile: ''primFork ^ self ffiCall: #(int fork()) library: LibC''.
+libcCls compile: ''primExit: code ^ self ffiCall: #(void _exit(int code)) library: LibC''.
+libcCls compile: ''primWaitPid: pid status: buf options: opts ^ self ffiCall: #(int waitpid(int pid, void *buf, int opts)) library: LibC''.
+
+libc := libcCls new.
+ok := true.
+1 to: 4 do: [ :round |
+	| probe st |
+	probe := forkCls new init.
+	1 to: 200 do: [ :k | probe forkFromJit: libc doFork: false ].
+	st := probe forkFromJit: libc doFork: true.
+	st = (42 bitShift: 8) ifFalse: [
+		self error: ''fork round '' , round printString , '' bad child status: '' , st printString ] ].'
+]
+
+{ #category : 'specs - cases' }
+LLVMRuntimeStressSuite >> caseS2MegaPicSuperInvalidationSpec [
+
+	^ self
+		  buildExactSpecNamed: 's2_mega_pic_super_invalidation'
+		  passToken: 'PASS_S2_MEGA_PIC_SUPER'
+		  body: '| base subs objs sum1 sum2 sum3 |
+base := (Object << #LLVMIRMegaBase slots: { #v }; package: ''Unclassified'') install.
+base compile: ''v: x v := x''.
+base compile: ''poly ^ v + 1''.
+base compile: ''superCall ^ self poly * 2''.
+base compile: ''dispatchAll: arr
+	| s |
+	s := 0.
+	1 to: arr size do: [ :i | s := s + (arr at: i) superCall ].
+	^ s''.
+
+subs := (1 to: 16) collect: [ :k |
+	| c |
+	c := (base << (#LLVMIRMegaSub , k printString) asSymbol slots: #(); package: ''Unclassified'') install.
+	c compile: ''poly ^ v + '' , k printString.
+	c compile: ''superCall ^ super superCall + '' , (k * 10) printString.
+	c ].
+
+objs := (1 to: 16) collect: [ :k | (subs at: k) new v: k; yourself ].
+1 to: 300 do: [ :i | sum1 := base new dispatchAll: objs ].
+sum1 = 1904 ifFalse: [ self error: ''sum1='' , sum1 printString ].
+
+base compile: ''poly ^ v + 100''.
+1 to: 16 by: 2 do: [ :k |
+	(subs at: k) compile: ''poly ^ super poly + '' , k printString ].
+1 to: 200 do: [ :i | sum2 := base new dispatchAll: objs ].
+sum2 = 3504 ifFalse: [ self error: ''sum2='' , sum2 printString ].
+
+2 to: 16 by: 2 do: [ :k |
+	(subs at: k) removeSelector: #poly ].
+Smalltalk garbageCollect.
+1 to: 200 do: [ :i | sum3 := base new dispatchAll: objs ].
+sum3 = 4960 ifFalse: [ self error: ''sum3='' , sum3 printString ].
+
+(objs at: 2) becomeForward: ((subs at: 1) new v: 2; yourself).
+(objs at: 4) becomeForward: ((subs at: 3) new v: 4; yourself).
+Smalltalk garbageCollectMost.
+sum3 := base new dispatchAll: objs.
+sum3 = 4948 ifFalse: [ self error: ''sum3_after_become='' , sum3 printString ].'
+]
+
+{ #category : 'specs - cases' }
+LLVMRuntimeStressSuite >> caseS3RetmapUnwindExceptionsNlrTerminateSpec [
+
+	^ self
+		  buildExactSpecNamed: 's3_retmap_unwind_exceptions_nlr_terminate'
+		  passToken: 'PASS_S3_RETMAP_UNWIND'
+		  body: '| cls inst nlrRes curtailRes exRes termOk |
+cls := (Object << #LLVMIRRetMapProbe slots: { #ensures }; package: ''Unclassified'') install.
+cls compile: ''init ensures := 0''.
+cls compile: ''ensures ^ ensures''.
+cls compile: ''deepFlush: n
+	n <= 0 ifTrue: [
+		Smalltalk garbageCollect.
+		Object flushCache.
+		^ 1 ].
+	^ (self deepFlush: n - 1) + 1''.
+cls compile: ''deepNlr: n block: blk
+	| res |
+	[ n <= 0
+		ifTrue: [ blk value: 999 ]
+		ifFalse: [ res := self deepNlr: n - 1 block: blk ] ]
+	  ensure: [ ensures := ensures + 1 ].
+	^ res''.
+cls compile: ''runNlr: depth
+	^ self deepNlr: depth block: [ :v | ^ v + depth ]''.
+cls compile: ''deepCurtail: n block: blk
+	| res |
+	[ n <= 0
+		ifTrue: [ res := blk value: 500 ]
+		ifFalse: [ res := (self deepCurtail: n - 1 block: blk) + 1 ] ]
+	  ifCurtailed: [ ensures := ensures + 1 ].
+	^ res''.
+cls compile: ''runCurtailNormal: depth
+	^ self deepCurtail: depth block: [ :v | v ]''.
+cls compile: ''runCurtailNlr: depth
+	^ self deepCurtail: depth block: [ :v | ^ v + depth ]''.
+cls compile: ''deepEx: n
+	| v |
+	[ n <= 0
+		ifTrue: [ v := (Notification new messageText: ''''ping''''; signal) ]
+		ifFalse: [ v := (self deepEx: n - 1) + 1 ] ]
+	  ensure: [ ensures := ensures + 1 ].
+	^ v''.
+cls compile: ''marryDeep: n
+	n <= 0 ifTrue: [ ^ thisContext sender sender selector ].
+	^ self marryDeep: n - 1''.
+cls compile: ''deepSignalAndSpin: n sem: sem
+	[ n <= 0
+		ifTrue: [ sem signal. [ true ] whileTrue: [ Processor yield ] ]
+		ifFalse: [ ^ self deepSignalAndSpin: n - 1 sem: sem ] ]
+	  ensure: [ ensures := ensures + 1 ]''.
+
+inst := cls new init.
+1 to: 200 do: [ :i |
+	(inst deepFlush: 5) = 6 ifFalse: [ self error: ''warmup deepFlush'' ] ].
+
+(inst deepFlush: 80) = 81 ifFalse: [ self error: ''deepFlush 80 failed'' ].
+
+inst init.
+1 to: 120 do: [ :i |
+	nlrRes := inst runNlr: 25.
+	nlrRes = 1024 ifFalse: [ self error: ''nlr mismatch: '' , nlrRes printString ] ].
+inst ensures = (120 * 26) ifFalse: [ self error: ''nlr ensures mismatch: '' , inst ensures printString ].
+
+inst init.
+1 to: 150 do: [ :i |
+	curtailRes := inst runCurtailNormal: 10.
+	curtailRes = 510 ifFalse: [ self error: ''curtail normal mismatch: '' , curtailRes printString ] ].
+inst ensures = 0 ifFalse: [ self error: ''ifCurtailed fired on normal return: '' , inst ensures printString ].
+1 to: 40 do: [ :i |
+	curtailRes := inst runCurtailNlr: 20.
+	curtailRes = 520 ifFalse: [ self error: ''curtail nlr mismatch: '' , curtailRes printString ] ].
+inst ensures = (40 * 21) ifFalse: [ self error: ''ifCurtailed ensures mismatch: '' , inst ensures printString ].
+
+inst init.
+1 to: 120 do: [ :i |
+	exRes := [ inst deepEx: 25 ]
+		on: Notification
+		do: [ :ex |
+			i even ifTrue: [ ex resume: 10 ] ifFalse: [ ex return: 777 ] ].
+	(i even ifTrue: [ exRes = 35 ] ifFalse: [ exRes = 777 ])
+		ifFalse: [ self error: ''ex mismatch at '' , i printString , '': '' , exRes printString ] ].
+inst ensures = (120 * 26) ifFalse: [ self error: ''ex ensures mismatch: '' , inst ensures printString ].
+
+1 to: 150 do: [ :i |
+	(inst marryDeep: 30) = #marryDeep: ifFalse: [ self error: ''marryDeep mismatch'' ] ].
+
+inst init.
+termOk := false.
+1 to: 20 do: [ :k |
+	| s p |
+	s := Semaphore new.
+	p := [ inst deepSignalAndSpin: 15 sem: s ] forkAt: Processor activePriority - 1.
+	s wait.
+	p terminate ].
+inst init.
+[ | sem proc |
+  sem := Semaphore new.
+  proc := [
+	  [ inst deepSignalAndSpin: 20 sem: sem ]
+		  ensure: [ termOk := true ] ] forkAt: Processor activePriority - 1.
+  sem wait.
+  proc terminate ] value.
+termOk ifFalse: [ self error: ''Process>>terminate ensure: did not run'' ].
+inst ensures = 21 ifFalse: [ self error: ''Process>>terminate deep ensures='' , inst ensures printString ].'
+]
+
+{ #category : 'specs - cases' }
+LLVMRuntimeStressSuite >> caseS4GcBecomeScavengeStormSpec [
+
+	^ self
+		  buildExactSpecNamed: 's4_gc_become_scavenge_storm'
+		  passToken: 'PASS_S4_GC_BECOME_STORM'
+		  body: '| cls arr1 arr2 total |
+cls := (Object << #LLVMIRBecomeProbe slots: { #x. #y }; package: ''Unclassified'') install.
+cls compile: ''x: a y: b x := a. y := b''.
+cls compile: ''sum ^ x + y''.
+cls compile: ''churn: list
+	| acc |
+	acc := 0.
+	1 to: list size do: [ :i |
+		| o tmp |
+		o := list at: i.
+		tmp := Array new: 16 withAll: i.
+		acc := acc + o sum + (tmp at: 1) ].
+	^ acc''.
+
+arr1 := (1 to: 200) collect: [ :i | cls new x: i y: i * 2; yourself ].
+arr2 := (1 to: 200) collect: [ :i | cls new x: i * 3 y: i * 4; yourself ].
+
+1 to: 150 do: [ :r | total := cls new churn: arr1 ].
+total = 80400 ifFalse: [ self error: ''pre-become total='' , total printString ].
+
+1 to: 10 do: [ :r |
+	arr1 elementsExchangeIdentityWith: arr2.
+	r odd ifTrue: [ Smalltalk garbageCollect ] ifFalse: [ Smalltalk garbageCollectMost ].
+	total := cls new churn: arr1.
+	r odd
+		ifTrue: [ total = 160800 ifFalse: [ self error: ''odd swap total='' , total printString ] ]
+		ifFalse: [ total = 80400 ifFalse: [ self error: ''even swap total='' , total printString ] ] ].
+
+(1 to: 100) do: [ :i |
+	(arr1 at: i) becomeForward: (cls new x: 10 y: 20; yourself) ].
+total := cls new churn: arr1.
+total = 68250 ifFalse: [ self error: ''post-becomeForward total='' , total printString ].'
+]
+
+{ #category : 'specs - cases' }
+LLVMRuntimeStressSuite >> caseS5FfiCallbackReentrantJitSpec [
+
+	| prefix fullCode spec |
+	prefix := self class sentinelPrefix , 'PASS_S5_FFI_CALLBACK_'.
+	fullCode := String streamContents: [ :ws |
+		ws
+			nextPutAll: '| cls cbCalls buf cmpCb sentinelOut |
+cls := (Object << #LLVMIRQSortProbe slots: #(); package: ''Unclassified'') install.
+cls compile: ''qsort: base count: n size: sz compare: cb
+	^ self ffiCall: #(void qsort(void *base, size_t n, size_t sz, FFICallback cb)) library: LibC''.
+cls compile: ''cmpInt32: a with: b
+	| va vb diff |
+	va := a signedLongAt: 1.
+	vb := b signedLongAt: 1.
+	diff := [ va - vb ] on: Error do: [ :e | 0 ].
+	^ diff < 0 ifTrue: [ -1 ] ifFalse: [ diff > 0 ifTrue: [ 1 ] ifFalse: [ 0 ] ]''.
+
+cbCalls := 0.
+cmpCb := FFICallback
+	signature: #(int (void *a, void *b))
+	block: [ :a :b |
+		cbCalls := cbCalls + 1.
+		(cbCalls \\ 150) = 0 ifTrue: [ Smalltalk garbageCollectMost ].
+		cls new cmpInt32: a with: b ].
+
+buf := ByteArray new: 200 * 4.
+1 to: 200 do: [ :i |
+	buf signedLongAt: (i - 1) * 4 + 1 put: ((201 - i) * 17 \\ 199) - 99 ].
+cls new qsort: buf count: 200 size: 4 compare: cmpCb.
+
+2 to: 200 do: [ :i |
+	| prev cur |
+	prev := buf signedLongAt: (i - 2) * 4 + 1.
+	cur := buf signedLongAt: (i - 1) * 4 + 1.
+	prev <= cur ifFalse: [ self error: ''qsort output not sorted at '' , i printString ] ].
+cbCalls > 500 ifFalse: [ self error: ''too few callback calls: '' , cbCalls printString ].
+sentinelOut := ''';
+			nextPutAll: prefix;
+			nextPutAll: ''' , cbCalls printString.
+Stdio stdout nextPutAll: sentinelOut; lf; flush.
+sentinelOut';
+			lf ].
+	spec := Dictionary new.
+	spec at: 'name' put: 's5_ffi_callback_reentrant_jit'.
+	spec at: 'sentinel' put: prefix.
+	spec at: 'sentinelMode' put: #prefixPositiveInt.
+	spec at: 'minIntValue' put: 501.
+	spec at: 'env' put: self defaultCaseEnv.
+	spec at: 'code' put: fullCode.
+	^ spec
+]
+
+{ #category : 'specs - cases' }
+LLVMRuntimeStressSuite >> caseS6SimdImmutabilityAndTailsSpec [
+
+	^ self
+		  buildExactSpecNamed: 's6_simd_immutability_and_tails'
+		  passToken: 'PASS_S6_SIMD_IMMUTABILITY'
+		  body: '| sizes immStr immBa caught |
+sizes := #(0 1 2 7 8 15 16 17 31 32 33 63 64 65 127 128 129 257 1025).
+sizes do: [ :n |
+	| s1 s2 b1 b2 f1 f2 f3 dst |
+	s1 := ByteString new: n withAll: $a.
+	s2 := ByteString new: n withAll: $a.
+	(s1 = s2) ifFalse: [ self error: ''eq fail n='' , n printString ].
+	n > 0 ifTrue: [
+		s2 at: n put: $b.
+		(s1 < s2) ifFalse: [ self error: ''lt fail n='' , n printString ].
+		(s2 indexOf: $b) = n ifFalse: [ self error: ''indexOf fail n='' , n printString ].
+		(s2 findAnySubstring: #(''b'') startingAt: 1) = n ifFalse: [ self error: ''find fail n='' , n printString ] ].
+
+	b1 := ByteArray new: n withAll: 42.
+	b2 := ByteArray new: n withAll: 42.
+	(b1 = b2) ifFalse: [ self error: ''ba eq fail n='' , n printString ].
+	n > 0 ifTrue: [
+		b2 at: n put: 43.
+		(b1 = b2) ifTrue: [ self error: ''ba neq fail n='' , n printString ] ].
+
+	n >= 5 ifTrue: [
+		| src |
+		dst := (1 to: n) collect: [ :i | i bitAnd: 255 ] as: ByteArray.
+		dst replaceFrom: 3 to: n with: dst startingAt: 1.
+		(dst at: 3) = 1 ifFalse: [ self error: ''overlap fwd fail n='' , n printString ].
+		(dst at: n) = (n odd ifTrue: [ 1 ] ifFalse: [ 2 ])
+			ifFalse: [ self error: ''overlap tail fail n='' , n printString ].
+		src := (1 to: n) collect: [ :i | (i * 7) bitAnd: 255 ] as: ByteArray.
+		dst := ByteArray new: n.
+		dst replaceFrom: 1 to: n with: src startingAt: 1.
+		(dst = src) ifFalse: [ self error: ''non-overlap copy fail n='' , n printString ] ].
+
+	f1 := Float32Array new: n.
+	f2 := Float32Array new: n.
+	1 to: n do: [ :i | f1 at: i put: i asFloat. f2 at: i put: 2.0 ].
+	f3 := f1 + f2.
+	1 to: n do: [ :i |
+		((f3 at: i) - (i asFloat + 2.0)) abs < 1.0e-4 ifFalse: [ self error: ''f32 add fail'' ] ].
+	((f1 dot: f2) - (n * (n + 1)) asFloat) abs < 1.0e-1 ifFalse: [ self error: ''f32 dot fail'' ] ].
+
+immStr := (ByteString new: 64 withAll: $x) beReadOnlyObject; yourself.
+caught := false.
+[ immStr at: 10 put: $y ] on: ModificationForbidden do: [ :e | caught := true ].
+caught ifFalse: [ self error: ''immutable ByteString at:put: did not fail'' ].
+
+caught := false.
+[ immStr replaceFrom: 1 to: 64 with: (ByteString new: 64 withAll: $z) startingAt: 1 ]
+	on: ModificationForbidden do: [ :e | caught := true ].
+caught ifFalse: [ self error: ''immutable ByteString replaceFrom: did not fail'' ].
+
+immBa := (ByteArray new: 64 withAll: 1) beReadOnlyObject; yourself.
+caught := false.
+[ immBa replaceFrom: 1 to: 64 with: (ByteArray new: 64 withAll: 2) startingAt: 1 ]
+	on: ModificationForbidden do: [ :e | caught := true ].
+caught ifFalse: [ self error: ''immutable ByteArray replaceFrom: did not fail'' ].'
+]
+
+{ #category : 'specs - cases' }
+LLVMRuntimeStressSuite >> caseS7RsbSelfMutatingMethodInvalSpec [
+
+	^ self
+		  buildExactSpecNamed: 's7_rsb_self_mutating_method_inval'
+		  passToken: 'PASS_S7_RSB_SELF_MUTATE'
+		  body: '| cls inst m idx origByte newByte res1 res2 |
+cls := (Object << #LLVMIRSelfMutProbe slots: #(); package: ''Unclassified'') install.
+cls compile: ''mutateSelf: targetMethod at: bcIdx put: byteVal
+	targetMethod at: bcIdx put: byteVal.
+	^ true''.
+
+inst := cls new.
+m := cls >> #mutateSelf:at:put:.
+idx := (m initialPC to: m size) detect: [ :pc | (m at: pc) = 89 ].
+origByte := 89.
+newByte := 90.
+
+1 to: 250 do: [ :i |
+	res1 := inst mutateSelf: m at: idx put: origByte.
+	res1 == true ifFalse: [ self error: ''warmup mismatch: '' , res1 printString ] ].
+
+res2 := inst mutateSelf: m at: idx put: newByte.
+res2 == false ifFalse: [
+	self error: ''RSB returned into stale JIT code! got='' , res2 printString , '' expected=false'' ].'
+]
+
+{ #category : 'specs - cases' }
+LLVMRuntimeStressSuite >> caseS8BytesymbolPinAndMegaCacheSpec [
+
+	^ self
+		  buildExactSpecNamed: 's8_bytesymbol_pin_and_mega_cache'
+		  passToken: 'PASS_S8_BYTESYMBOL_PIN_MEGA'
+		  body: '| base subs objs sym1 r1 r2 r3 |
+base := (Object << #LLVMIRSymPinBase slots: #(); package: ''Unclassified'') install.
+subs := (1 to: 8) collect: [ :k |
+	| c |
+	c := (base << (#LLVMIRSymPinSub , k printString) asSymbol slots: #(); package: ''Unclassified'') install.
+	c compile: ''megaPinSel ^ '' , k printString.
+	c ].
+base compile: ''sendDirectMega: list
+	| acc |
+	acc := 0.
+	1 to: list size do: [ :i | acc := acc + (list at: i) megaPinSel ].
+	^ acc''.
+
+objs := subs collect: #new.
+Smalltalk garbageCollect.
+
+1 to: 300 do: [ :i | r1 := base new sendDirectMega: objs ].
+r1 = 36 ifFalse: [ self error: ''pre-pin mega sum='' , r1 printString ].
+
+sym1 := #megaPinSel.
+sym1 pinInMemory.
+sym1 isPinnedInMemory ifFalse: [ self error: ''pinInMemory failed'' ].
+
+r2 := base new sendDirectMega: objs.
+r2 = 36 ifFalse: [ self error: ''post-pin mega sum='' , r2 printString ].
+
+6 to: 8 do: [ :k |
+	(subs at: k) compile: ''megaPinSel ^ '' , (k + 100) printString ].
+r3 := base new sendDirectMega: objs.
+r3 = 336 ifFalse: [ self error: ''post-pin recompile mega sum='' , r3 printString ].'
+]
+
+{ #category : 'specs - cases' }
+LLVMRuntimeStressSuite >> caseS9BulkBecomeMethodAndClassSpec [
+
+	^ self
+		  buildExactSpecNamed: 's9_bulk_become_method_and_class'
+		  passToken: 'PASS_S9_BULK_BECOME'
+		  body: '| c1 c2 m1 m2 inst r1 r2 r3 |
+c1 := (Object << #LLVMIRBulkClsA slots: { #v }; package: ''Unclassified'') install.
+c1 compile: ''v: x v := x''.
+c1 compile: ''tag ^ v + 10''.
+c2 := c1 shallowCopy.
+c2 methodDict: c1 methodDict copy.
+m1 := c1 >> #tag.
+m2 := c1 compiler compile: ''tag ^ v + 200''.
+c2 methodDict at: #tag put: m2.
+
+inst := c1 new v: 5; yourself.
+1 to: 200 do: [ :i | r1 := inst tag ].
+r1 = 15 ifFalse: [ self error: ''pre-bulk r1='' , r1 printString ].
+
+{ c1. m1 } elementsForwardIdentityTo: { c2. m2 } copyHash: true.
+r2 := inst tag.
+r2 = 205 ifFalse: [ self error: ''immediate post-bulk become r2='' , r2 printString ].
+Smalltalk garbageCollect.
+r3 := inst tag.
+r3 = 205 ifFalse: [ self error: ''post-GC bulk become r3='' , r3 printString ].'
+]
+
+{ #category : 'accessing' }
+LLVMRuntimeStressSuite >> caseSpecNamed: aString [
+
+	^ self caseSpecs
+		  detect: [ :spec | (spec at: 'name') = aString ]
+		  ifNone: [ self error: 'Unknown stress case: ' , aString asString ]
+]
+
+{ #category : 'accessing' }
+LLVMRuntimeStressSuite >> caseSpecs [
+
+	^ Array streamContents: [ :s |
+		  s
+			  nextPut: self caseS1ForkMemfdAtforkIsolationSpec;
+			  nextPut: self caseS2MegaPicSuperInvalidationSpec;
+			  nextPut: self caseS3RetmapUnwindExceptionsNlrTerminateSpec;
+			  nextPut: self caseS4GcBecomeScavengeStormSpec;
+			  nextPut: self caseS5FfiCallbackReentrantJitSpec;
+			  nextPut: self caseS6SimdImmutabilityAndTailsSpec;
+			  nextPut: self caseS7RsbSelfMutatingMethodInvalSpec;
+			  nextPut: self caseS8BytesymbolPinAndMegaCacheSpec;
+			  nextPut: self caseS9BulkBecomeMethodAndClassSpec ]
+]
+
+{ #category : 'private - specs' }
+LLVMRuntimeStressSuite >> defaultCaseEnv [
+
+	| env |
+	env := Dictionary new.
+	env at: 'LLVMIR_JIT_STATS' put: '1'.
+	^ env
+]
+
+{ #category : 'emitting' }
+LLVMRuntimeStressSuite >> emitCasesMatching: filterCollection intoDirectory: dirPathString [
+
+	| dir selected |
+	dir := dirPathString asFileReference.
+	dir ensureCreateDirectory.
+	selected := self selectCasesMatching: filterCollection.
+	selected isEmpty ifTrue: [
+		self error: 'No runtime stress cases matched filter: ' , filterCollection asArray printString ].
+	(dir / 'manifest.tsv') ensureDelete; writeStreamDo: [ :manifest |
+		selected doWithIndex: [ :spec :idx |
+			| name stName envName envDict |
+			name := spec at: 'name'.
+			stName := name , '.st'.
+			envName := name , '.env'.
+			envDict := spec at: 'env'.
+			self validateEnvDictionary: envDict.
+			(dir / stName) ensureDelete; writeStreamDo: [ :ws |
+				ws nextPutAll: (spec at: 'code') ].
+			(dir / envName) ensureDelete; writeStreamDo: [ :ws |
+				envDict keys sorted do: [ :k |
+					ws
+						nextPutAll: k;
+						nextPut: $=;
+						nextPutAll: (envDict at: k);
+						lf ] ].
+			manifest
+				nextPutAll: idx printString;
+				tab;
+				nextPutAll: name;
+				tab;
+				nextPutAll: stName;
+				tab;
+				nextPutAll: envName;
+				tab;
+				nextPutAll: (spec at: 'sentinel');
+				lf ] ].
+	^ selected
+]
+
+{ #category : 'private - parsing' }
+LLVMRuntimeStressSuite >> extractJitStatsLineFromStderr: stderrString [
+
+	| hit |
+	hit := ''.
+	stderrString ifNil: [ ^ hit ].
+	stderrString linesDo: [ :line |
+		| trimmed lower |
+		trimmed := line trimBoth.
+		lower := trimmed asLowercase.
+		((trimmed includesSubstring: 'compiled=') or: [ lower includesSubstring: 'jit' ])
+			ifTrue: [ hit := trimmed ] ].
+	^ hit
+]
+
+{ #category : 'private - parsing' }
+LLVMRuntimeStressSuite >> lineMatchesSpec: specDict line: rawLine [
+
+	| line mode sentinel suffix val minVal |
+	line := self stripSingleQuotes: rawLine trimBoth.
+	line isEmpty ifTrue: [ ^ false ].
+	mode := specDict at: 'sentinelMode' ifAbsent: [ #exact ].
+	sentinel := specDict at: 'sentinel'.
+	mode = #exact ifTrue: [ ^ line = sentinel ].
+	mode = #prefixPositiveInt ifTrue: [
+		(line beginsWith: sentinel) ifFalse: [ ^ false ].
+		suffix := line copyFrom: sentinel size + 1 to: line size.
+		suffix isEmpty ifTrue: [ ^ false ].
+		(suffix allSatisfy: [ :ch | ch between: $0 and: $9 ]) ifFalse: [ ^ false ].
+		val := suffix asInteger.
+		minVal := specDict at: 'minIntValue' ifAbsent: [ 1 ].
+		^ val >= minVal ].
+	self error: 'Unsupported sentinelMode: ' , mode asString
+]
+
+{ #category : 'private - formatting' }
+LLVMRuntimeStressSuite >> padRight: aString to: widthInteger [
+
+	aString size >= widthInteger ifTrue: [ ^ aString ].
+	^ aString , (String new: widthInteger - aString size withAll: Character space)
+]
+
+{ #category : 'filtering' }
+LLVMRuntimeStressSuite >> selectCasesMatching: filterCollection [
+
+	| cleanFilters |
+	filterCollection ifNil: [ ^ self caseSpecs ].
+	cleanFilters := (filterCollection collect: [ :f | f asString trimBoth ])
+		                reject: [ :f | f isEmpty ].
+	cleanFilters isEmpty ifTrue: [ ^ self caseSpecs ].
+	^ self caseSpecs select: [ :spec |
+		  | name |
+		  name := spec at: 'name'.
+		  cleanFilters anySatisfy: [ :sub | name includesSubstring: sub ] ]
+]
+
+{ #category : 'private - parsing' }
+LLVMRuntimeStressSuite >> stripSingleQuotes: aString [
+
+	| s |
+	s := aString.
+	(s size >= 2 and: [ s first = $' and: [ s last = $' ] ])
+		ifTrue: [ ^ s copyFrom: 2 to: s size - 1 ].
+	^ s
+]
+
+{ #category : 'validation' }
+LLVMRuntimeStressSuite >> validateCaseNamed: nameString exitCode: exitCodeInteger stdout: stdoutString stderr: stderrString [
+
+	^ self
+		  validateCaseSpec: (self caseSpecNamed: nameString)
+		  exitCode: exitCodeInteger
+		  stdout: stdoutString
+		  stderr: stderrString
+]
+
+{ #category : 'validation' }
+LLVMRuntimeStressSuite >> validateCaseSpec: specDict exitCode: exitCodeInteger stdout: stdoutString stderr: stderrString [
+
+	| matchedLine jitLine ok reason res |
+	matchedLine := ''.
+	(stdoutString ifNil: [ '' ]) linesDo: [ :ln |
+		(self lineMatchesSpec: specDict line: ln) ifTrue: [
+			matchedLine := self stripSingleQuotes: ln trimBoth ] ].
+	jitLine := self extractJitStatsLineFromStderr: stderrString.
+	ok := exitCodeInteger = 0 and: [ matchedLine notEmpty ].
+	reason := nil.
+	ok ifFalse: [
+		exitCodeInteger ~= 0
+			ifTrue: [ reason := 'non-zero exit code ' , exitCodeInteger printString ]
+			ifFalse: [
+				reason := 'missing valid STRESS_OK sentinel matching ' , (specDict at: 'sentinel') ] ].
+	res := Dictionary new.
+	res at: 'name' put: (specDict at: 'name').
+	res at: 'ok' put: ok.
+	res at: 'exitCode' put: exitCodeInteger.
+	res at: 'matchedSentinel' put: matchedLine.
+	res at: 'jitStatsLine' put: jitLine.
+	res at: 'reason' put: reason.
+	^ res
+]
+
+{ #category : 'validation' }
+LLVMRuntimeStressSuite >> validateEnvDictionary: envDict [
+
+	envDict isDictionary ifFalse: [
+		self error: 'Case env must be a Dictionary' ].
+	envDict keysAndValuesDo: [ :k :v |
+		(k isString and: [ k notEmpty ]) ifFalse: [
+			self error: 'Invalid empty env variable key' ].
+		((k beginsWith: 'LLVMIR_JIT_') or: [ k beginsWith: 'LLVMIR_AOT_' ]) ifFalse: [
+			self error: 'Unexpected stress env key outside LLVMIR_JIT_*/LLVMIR_AOT_*: ' , k ].
+		(k allSatisfy: [ :ch |
+			 (ch between: $A and: $Z) or: [ (ch between: $0 and: $9) or: [ ch = $_ ] ] ])
+			ifFalse: [ self error: 'Malformed env variable key: ' , k ].
+		v isString ifFalse: [
+			self error: 'Env value for ' , k , ' must be a String' ] ].
+	^ true
+]
+
+{ #category : 'verification' }
+LLVMRuntimeStressSuite >> verifyRunDirectory: runDirPath vmPath: vmPathString imagePath: imagePathString [
+
+	| dir manifestFile lines failures total summaryLines |
+	dir := runDirPath asFileReference.
+	manifestFile := dir / 'manifest.tsv'.
+	manifestFile exists ifFalse: [
+		self error: 'Missing stress manifest.tsv in ' , dir pathString ].
+	lines := manifestFile contents lines reject: [ :ln | ln trimBoth isEmpty ].
+	lines isEmpty ifTrue: [
+		self error: 'Empty stress manifest.tsv in ' , dir pathString ].
+	failures := 0.
+	total := lines size.
+	summaryLines := OrderedCollection new.
+	summaryLines add: 'stress_runtime: vm=' , vmPathString.
+	summaryLines add: 'stress_runtime: image=' , imagePathString.
+	summaryLines add: (String new: 88 withAll: $-).
+	lines do: [ :row |
+		| fields name rc outText errText elapsedStr check statusStr tailLine |
+		fields := row splitOn: Character tab.
+		name := fields second.
+		rc := ((dir / (name , '.rc')) contents trimBoth) asInteger.
+		elapsedStr := (dir / (name , '.time')) exists
+			              ifTrue: [ (dir / (name , '.time')) contents trimBoth ]
+			              ifFalse: [ '0.00' ].
+		outText := (dir / (name , '.out')) exists
+			           ifTrue: [ (dir / (name , '.out')) contents ]
+			           ifFalse: [ '' ].
+		errText := (dir / (name , '.err')) exists
+			           ifTrue: [ (dir / (name , '.err')) contents ]
+			           ifFalse: [ '' ].
+		check := self
+			         validateCaseNamed: name
+			         exitCode: rc
+			         stdout: outText
+			         stderr: errText.
+		statusStr := (check at: 'ok')
+			             ifTrue: [ 'PASS' ]
+			             ifFalse: [ 'FAIL(rc=' , rc printString , ')' ].
+		tailLine := (check at: 'matchedSentinel') notEmpty
+			            ifTrue: [ check at: 'matchedSentinel' ]
+			            ifFalse: [
+				            | outLines |
+				            outLines := outText trimBoth lines.
+				            outLines isEmpty
+					            ifTrue: [ '' ]
+					            ifFalse: [ outLines last ] ].
+		summaryLines add:
+			'  ' , (self padRight: name to: 42) , ' '
+			, (self padRight: statusStr to: 12) , ' (' , elapsedStr , 's)  ' , tailLine.
+		(check at: 'jitStatsLine') notEmpty ifTrue: [
+			summaryLines add: '     stats: ' , (check at: 'jitStatsLine') ].
+		(check at: 'ok') ifFalse: [
+			failures := failures + 1.
+			summaryLines add: '     REASON: ' , ((check at: 'reason') ifNil: [ 'failed' ]).
+			summaryLines add: '     STDOUT: ' , (outText copyFrom: 1 to: (600 min: outText size)).
+			summaryLines add: '     STDERR: ' , (errText copyFrom: 1 to: (1200 min: errText size)) ] ].
+	summaryLines add: (String new: 88 withAll: $-).
+	summaryLines add:
+		'stress_runtime: ' , (total - failures) printString , '/' , total printString , ' PASSED'.
+	^ Dictionary new
+		  at: 'allPassed' put: failures = 0;
+		  at: 'total' put: total;
+		  at: 'passed' put: total - failures;
+		  at: 'failures' put: failures;
+		  at: 'reportText' put: (String lf join: summaryLines);
+		  yourself
+]
