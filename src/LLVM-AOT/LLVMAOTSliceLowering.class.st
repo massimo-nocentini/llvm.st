@@ -23,6 +23,9 @@ Class {
 		'unrollOverride',
 		'vectorizeOverride',
 		'knownSendMapOverride',
+		'picFeedback',
+		'speculativeEpoch',
+		'usedSpeculation',
 		'decoder',
 		'headerOop',
 		'headerOopHex',
@@ -57,7 +60,8 @@ Class {
 		'knownSendEmitter',
 		'collectionEmitter',
 		'specializationPass',
-		'fastLoopEmitter'
+		'fastLoopEmitter',
+		'speculativeInliner'
 	],
 	#category : 'LLVM-AOT',
 	#package : 'LLVM-AOT'
@@ -280,6 +284,56 @@ LLVMAOTSliceLowering >> vmTrue [
 	^ vmTrue
 ]
 
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> speculativeInliner [
+
+	^ speculativeInliner
+]
+
+{ #category : 'accessing - options' }
+LLVMAOTSliceLowering >> picFeedback [
+
+	^ picFeedback
+]
+
+{ #category : 'accessing - options' }
+LLVMAOTSliceLowering >> picFeedback: aDictionaryOrNil [
+
+	picFeedback := aDictionaryOrNil
+]
+
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> picSiteAtPc: aZeroBasedPc [
+
+	(picFeedback isNil or: [ speculativeEpoch isNil or: [ speculativeEpoch <= 0 ] ])
+		ifTrue: [ ^ nil ].
+	^ picFeedback at: aZeroBasedPc ifAbsent: [ nil ]
+]
+
+{ #category : 'accessing - options' }
+LLVMAOTSliceLowering >> speculativeEpoch [
+
+	^ speculativeEpoch
+]
+
+{ #category : 'accessing - options' }
+LLVMAOTSliceLowering >> speculativeEpoch: anIntegerOrNil [
+
+	speculativeEpoch := anIntegerOrNil
+]
+
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> markUsedSpeculation [
+
+	usedSpeculation := true
+]
+
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> usedSpeculation [
+
+	^ usedSpeculation == true
+]
+
 { #category : 'accessing - options' }
 LLVMAOTSliceLowering >> forceBailAtPC [
 
@@ -399,7 +453,10 @@ LLVMAOTSliceLowering >> initialize [
 	specializationsOverride := nil.
 	unrollOverride := nil.
 	vectorizeOverride := nil.
-	knownSendMapOverride := nil
+	knownSendMapOverride := nil.
+	picFeedback := nil.
+	speculativeEpoch := nil.
+	usedSpeculation := false
 ]
 
 { #category : 'helpers - emitters' }
@@ -432,6 +489,7 @@ LLVMAOTSliceLowering >> backEdgeTo: targetPc depth: curDepth skipLoopMeta: skipM
 		condBr: ovf
 		then: evBlock
 		else: targetBlock
+		branchWeights: module ensureUnlikelyBranchWeightsId
 		loopMetadata: loopMetaId.
 
 	builder positionAtEnd: evBlock.
@@ -452,7 +510,7 @@ LLVMAOTSliceLowering >> backEdgeTo: targetPc depth: curDepth skipLoopMeta: skipM
 				        (LLVMValue i32: bcStart + targetPc) }
 		        name: 'evrc'.
 	evOk := builder icmp: #ne lhs: evRc rhs: (LLVMValue i32: 0).
-	builder condBr: evOk then: stayBlock else: bailRetBlock.
+	builder condBrLikely: evOk trueBlock: stayBlock falseBlock: bailRetBlock.
 
 	builder positionAtEnd: stayBlock.
 	self emitReloadDepth: curDepth.
@@ -614,28 +672,32 @@ LLVMAOTSliceLowering >> emitEntryAndOSRProlog [
 	vmNil := builder
 		         load: LLVMType i64
 		         from: (builder gepI8: vmArg offset: targetLayout offNilObj)
-		         align: 8.
+		         align: 8
+		         tbaa: module tbaaVmHotStateId.
 	vmTrue := builder
 		          load: LLVMType i64
 		          from: (builder gepI8: vmArg offset: targetLayout offTrueObj)
-		          align: 8.
+		          align: 8
+		          tbaa: module tbaaVmHotStateId.
 	vmFalse := builder
 		           load: LLVMType i64
 		           from: (builder gepI8: vmArg offset: targetLayout offFalseObj)
-		           align: 8.
+		           align: 8
+		           tbaa: module tbaaVmHotStateId.
 	vmLimPtr := builder
 		            load: LLVMType ptr
 		            from: (builder gepI8: vmArg offset: targetLayout offStackLimitPtr)
+		            name: 'vm_limp'
 		            align: 8
-		            name: 'vm_limp'.
+		            tbaa: module tbaaVmHotStateId.
 
 	builder store: methodArg to: methodSlot align: 8.
 	rcvrPtr := builder gepI8: fpArg offset: LLVMAOTFrameModel foxIFReceiver.
-	rcvr0 := builder load: LLVMType i64 from: rcvrPtr align: 8.
+	rcvr0 := builder load: LLVMType i64 from: rcvrPtr align: 8 tbaa: module tbaaStackFrameId.
 	builder store: rcvr0 to: rcvrSlot align: 8.
 
 	isOsr := builder icmp: #ne lhs: osrTag rhs: (LLVMValue i32: 0).
-	builder condBr: isOsr then: osrBlock else: normalBlock.
+	builder condBrUnlikely: isOsr trueBlock: osrBlock falseBlock: normalBlock.
 
 	"Normal method entry: load args from StackPage, nil-init local temps, then dispatch via spec guard chain."
 	builder positionAtEnd: normalBlock.
@@ -644,7 +706,7 @@ LLVMAOTSliceLowering >> emitEntryAndOSRProlog [
 		aPtr := builder
 			        gepI8: fpArg
 			        offset: (LLVMAOTFrameModel tempFpOffset: i numArgs: numArgs).
-		aVal := builder load: LLVMType i64 from: aPtr align: 8.
+		aVal := builder load: LLVMType i64 from: aPtr align: 8 tbaa: module tbaaStackFrameId.
 		builder store: aVal to: (tempSlots at: i + 1) align: 8 ].
 	numArgs to: numTemps - 1 do: [ :i |
 		builder store: vmNil to: (tempSlots at: i + 1) align: 8 ].
@@ -670,7 +732,7 @@ LLVMAOTSliceLowering >> emitEntryAndOSRProlog [
 				tPtr := builder
 					        gepI8: fpArg
 					        offset: (LLVMAOTFrameModel tempFpOffset: i numArgs: numArgs).
-				tVal := builder load: LLVMType i64 from: tPtr align: 8.
+				tVal := builder load: LLVMType i64 from: tPtr align: 8 tbaa: module tbaaStackFrameId.
 				builder store: tVal to: (tempSlots at: i + 1) align: 8 ].
 			switchCases := osrPCs collect: [ :opc |
 				               opc -> (function appendBlock: 'osr_pc_' , opc asString) ].
@@ -686,7 +748,7 @@ LLVMAOTSliceLowering >> emitEntryAndOSRProlog [
 					sPtr := builder
 						        gepI8: spBasePtr
 						        offset: (LLVMAOTFrameModel stackSlotOffsetFromSpBase: s).
-					sVal := builder load: LLVMType i64 from: sPtr align: 8.
+					sVal := builder load: LLVMType i64 from: sPtr align: 8 tbaa: module tbaaStackFrameId.
 					builder store: sVal to: (stackSlots at: s + 1) align: 8 ].
 				specializationPass
 					emitOSRGuardChainForPc: opc
@@ -730,9 +792,9 @@ LLVMAOTSliceLowering >> emitMethodBodyInstructions [
 					fbNz := builder icmp: #ne lhs: fbVal rhs: (LLVMValue i32: 0).
 					bodyBlk := function appendBlock: pref , 'pc_' , curPc asString , '_body'.
 					builder
-						condBr: fbNz
-						then: (self bailBlockForPc: curPc depth: inDepth)
-						else: bodyBlk.
+						condBrUnlikely: fbNz
+						trueBlock: (self bailBlockForPc: curPc depth: inDepth)
+						falseBlock: bodyBlk.
 					builder positionAtEnd: bodyBlk ].
 				vecPlan ifNotNil: [
 					specializationPass
@@ -745,7 +807,8 @@ LLVMAOTSliceLowering >> emitMethodBodyInstructions [
 { #category : 'private' }
 LLVMAOTSliceLowering >> emitOSRMissUsingStartPc: startPcVal [
 
-	| mp bo bo64 osrIp |
+	| tbaaVm mp bo bo64 osrIp |
+	tbaaVm := module tbaaVmHotStateId.
 	mp := builder intToPtr: methodArg type: LLVMType ptr.
 	bo := builder add: startPcVal and: (LLVMValue i32: bcStart).
 	bo64 := builder zext: bo to: LLVMType i64.
@@ -753,23 +816,28 @@ LLVMAOTSliceLowering >> emitOSRMissUsingStartPc: startPcVal [
 	builder
 		store: osrIp
 		to: (builder gepI8: vmArg offset: targetLayout offOutIp)
-		align: 8.
+		align: 8
+		tbaa: tbaaVm.
 	builder
 		store: spArg
 		to: (builder gepI8: vmArg offset: targetLayout offOutSp)
-		align: 8.
+		align: 8
+		tbaa: tbaaVm.
 	builder
 		store: fpArg
 		to: (builder gepI8: vmArg offset: targetLayout offOutFp)
-		align: 8.
+		align: 8
+		tbaa: tbaaVm.
 	builder
 		store: methodArg
 		to: (builder gepI8: vmArg offset: targetLayout offOutMethod)
-		align: 8.
+		align: 8
+		tbaa: tbaaVm.
 	builder
 		store: (LLVMValue i64: 0)
 		to: (builder gepI8: vmArg offset: targetLayout offOutTos)
-		align: 8.
+		align: 8
+		tbaa: tbaaVm.
 	builder ret: (LLVMValue i64: targetLayout aotBailoutSentinel)
 ]
 
@@ -817,17 +885,20 @@ LLVMAOTSliceLowering >> lowerConditionalJump: ins inDepth: inDepth wantTrue: wan
 
 	builder positionAtEnd: checkOtherBlock.
 	isOther := builder icmp: #eq lhs: cond rhs: otherVal.
-	builder condBr: isOther then: fallBlock else: bailBlock
+	builder condBrLikely: isOther trueBlock: fallBlock falseBlock: bailBlock
 ]
 
 { #category : 'private' }
 LLVMAOTSliceLowering >> lowerDelegatedKnownOrLiteralSend: ins inDepth: inDepth nextBlock: rawNextBlk safepointNextBlock: safepointNextBlk [
 
-	| na rcvrType argTypes ks |
+	| na rcvrType argTypes ks specFastNextBlk |
 	na := ins sendNumArgs.
 	rcvrType := specializationPass stackTypeAtPc: ins pc slot: inDepth - na.
 	argTypes := (1 to: na) collect: [ :k |
 		            specializationPass stackTypeAtPc: ins pc slot: inDepth - na + k ].
+	specFastNextBlk := specializationPass activeSpecIndex = 0
+		                   ifTrue: [ rawNextBlk ]
+		                   ifFalse: [ safepointNextBlk ].
 
 	ks := specializationPass knownSendForLiteralIndex: ins sendLiteralIndex.
 	(ks notNil and: [ ks third = na ]) ifTrue: [
@@ -844,22 +915,33 @@ LLVMAOTSliceLowering >> lowerDelegatedKnownOrLiteralSend: ins inDepth: inDepth n
 		handled
 			ifTrue: [
 				builder positionAtEnd: slowBlk.
-				arithmeticEmitter lowerLiteralSend: ins inDepth: inDepth nextBlock: safepointNextBlk.
+				arithmeticEmitter
+					lowerLiteralSend: ins
+					inDepth: inDepth
+					fastNextBlock: specFastNextBlk
+					nextBlock: safepointNextBlk.
 				^ self ]
 			ifFalse: [ function blocks remove: slowBlk ] ].
 
-	arithmeticEmitter lowerLiteralSend: ins inDepth: inDepth nextBlock: safepointNextBlk
+	arithmeticEmitter
+		lowerLiteralSend: ins
+		inDepth: inDepth
+		fastNextBlock: specFastNextBlk
+		nextBlock: safepointNextBlk
 ]
 
 { #category : 'private' }
 LLVMAOTSliceLowering >> lowerDelegatedSpecialSend: ins inDepth: inDepth nextBlock: rawNextBlk safepointNextBlock: safepointNextBlk [
 
-	| op na rcvrType argTypes nextTarget |
+	| op na rcvrType argTypes nextTarget specFastNextBlk |
 	op := ins opcode.
 	na := LLVMSistaDecoder specialSelectorArgCounts at: op - 96 + 1.
 	rcvrType := specializationPass stackTypeAtPc: ins pc slot: inDepth - na.
 	argTypes := (1 to: na) collect: [ :k |
 		            specializationPass stackTypeAtPc: ins pc slot: inDepth - na + k ].
+	specFastNextBlk := specializationPass activeSpecIndex = 0
+		                   ifTrue: [ rawNextBlk ]
+		                   ifFalse: [ safepointNextBlk ].
 
 	(#( 107 112 113 114 126 127 ) includes: op) ifTrue: [
 		| slowBlk handled |
@@ -877,6 +959,7 @@ LLVMAOTSliceLowering >> lowerDelegatedSpecialSend: ins inDepth: inDepth nextBloc
 				arithmeticEmitter
 					lowerSpecialSend: ins
 					inDepth: inDepth
+					fastNextBlock: specFastNextBlk
 					nextBlock: safepointNextBlk
 					rcvrType: nil
 					argTypes: nil.
@@ -889,6 +972,7 @@ LLVMAOTSliceLowering >> lowerDelegatedSpecialSend: ins inDepth: inDepth nextBloc
 	arithmeticEmitter
 		lowerSpecialSend: ins
 		inDepth: inDepth
+		fastNextBlock: specFastNextBlk
 		nextBlock: nextTarget
 		rcvrType: rcvrType
 		argTypes: argTypes
@@ -1015,6 +1099,7 @@ LLVMAOTSliceLowering >> lowerMethod: aCompiledMethod [
 
 	| fnName flags variantMaps artifact |
 	method := aCompiledMethod.
+	usedSpeculation := false.
 	self validateMethod.
 
 	fnName := functionNameOverride ifNil: [
@@ -1060,6 +1145,7 @@ LLVMAOTSliceLowering >> lowerMethod: aCompiledMethod [
 	arithmeticEmitter := LLVMAOTArithmeticAndSendEmitter on: self.
 	knownSendEmitter := LLVMAOTKnownSendEmitter on: self.
 	collectionEmitter := LLVMAOTCollectionAndClosureEmitter on: self.
+	speculativeInliner := LLVMAOTSpeculativeInliner on: self.
 	specializationPass := LLVMAOTSpecializationAndVectorPass on: self.
 	specializationPass prepareFromLowering.
 	fastLoopEmitter := LLVMAOTFastLoopEmitter on: self.
@@ -1073,6 +1159,8 @@ LLVMAOTSliceLowering >> lowerMethod: aCompiledMethod [
 		headerOopHex: headerOopHex
 		fnv1a64Hex: fnv1a64Hex
 		bcLen: bytecodes size.
+	(usedSpeculation == true and: [ speculativeEpoch notNil and: [ speculativeEpoch > 0 ] ]) ifTrue: [
+		module addAotSpeculativeEpoch: speculativeEpoch ].
 
 	flags := self computeEntryFlags.
 	artifact := LLVMAOTCompiledArtifact new
@@ -1088,6 +1176,10 @@ LLVMAOTSliceLowering >> lowerMethod: aCompiledMethod [
 		            flags: flags;
 		            osrPCs: decoder osrPCs;
 		            reachablePCs: decoder reachablePCs asArray;
+		            usedSpeculation: self usedSpeculation;
+		            speculativeEpoch: (self usedSpeculation
+				             ifTrue: [ speculativeEpoch ]
+				             ifFalse: [ nil ]);
 		            yourself.
 	^ artifact
 ]
@@ -1103,11 +1195,11 @@ LLVMAOTSliceLowering >> lowerPushIvar: ins index: ivarIdx inDepth: inDepth [
 
 	tag := builder and: rcvr and: (LLVMValue i64: 7).
 	isPtr := builder icmp: #eq lhs: tag rhs: (LLVMValue i64: 0).
-	builder condBr: isPtr then: hdrBlock else: bailBlock.
+	builder condBrLikely: isPtr trueBlock: hdrBlock falseBlock: bailBlock.
 
 	builder positionAtEnd: hdrBlock.
 	rPtr := builder intToPtr: rcvr type: LLVMType ptr.
-	hdr32 := builder load: LLVMType i32 from: rPtr align: 4.
+	hdr32 := builder load: LLVMType i32 from: rPtr align: 4 tbaa: module tbaaSpurHeaderId.
 	ci := builder and: hdr32 and: (LLVMValue i32: LLVMAOTFrameModel spurClassIndexMask).
 	notFwd := builder
 		          icmp: #ne
@@ -1115,11 +1207,11 @@ LLVMAOTSliceLowering >> lowerPushIvar: ins index: ivarIdx inDepth: inDepth [
 		          rhs: (LLVMValue i32: 0).
 	notCtx := builder icmp: #ne lhs: ci rhs: (LLVMValue i32: LLVMAOTFrameModel spurClassContextIndex).
 	ok := builder and: notFwd and: notCtx.
-	builder condBr: ok then: loadBlock else: bailBlock.
+	builder condBrLikely: ok trueBlock: loadBlock falseBlock: bailBlock.
 
 	builder positionAtEnd: loadBlock.
 	ivarPtr := builder gepI8: rPtr offset: (LLVMAOTFrameModel ivarByteOffset: ivarIdx).
-	val := builder load: LLVMType i64 from: ivarPtr align: 8.
+	val := builder load: LLVMType i64 from: ivarPtr align: 8 tbaa: module tbaaSpurPayloadId.
 	builder store: val to: (stackSlots at: inDepth + 1) align: 8.
 	builder br: (pcEntryBlocks at: ins nextPc)
 ]
@@ -1131,7 +1223,7 @@ LLVMAOTSliceLowering >> lowerPushLiteral: ins index: litIdx inDepth: inDepth [
 	curMethod := builder load: LLVMType i64 from: methodSlot align: 8.
 	mPtr := builder intToPtr: curMethod type: LLVMType ptr.
 	litPtr := builder gepI8: mPtr offset: (LLVMAOTFrameModel literalByteOffset: litIdx).
-	val := builder load: LLVMType i64 from: litPtr align: 8.
+	val := builder load: LLVMType i64 from: litPtr align: 8 tbaa: module tbaaSpurPayloadId.
 	builder store: val to: (stackSlots at: inDepth + 1) align: 8.
 	builder br: (pcEntryBlocks at: ins nextPc)
 ]
@@ -1140,18 +1232,19 @@ LLVMAOTSliceLowering >> lowerPushLiteral: ins index: litIdx inDepth: inDepth [
 LLVMAOTSliceLowering >> lowerReturn: ins value: retVal inDepth: inDepth [
 	"Always guard married frames (*(i8*)(fp - 22) != 0) and base frames (*(ptr*)fp == null)."
 
-	| hcPtr hcByte isUnmarried callerFp notBase isFast fastBlock slowBlock retSp curMethod mPtr retIp |
+	| tbaaSf hcPtr hcByte isUnmarried callerFp notBase isFast fastBlock slowBlock retSp curMethod mPtr retIp |
 	LLVMAOTRuntimeABI declareReturnOn: module.
+	tbaaSf := module tbaaStackFrameId.
 	hcPtr := builder gepI8: fpArg offset: LLVMAOTFrameModel foxIFrameHasContextByteOffset.
-	hcByte := builder load: LLVMType i8 from: hcPtr align: 1.
+	hcByte := builder load: LLVMType i8 from: hcPtr align: 1 tbaa: tbaaSf.
 	isUnmarried := builder icmp: #eq lhs: hcByte rhs: (LLVMValue i8: 0).
-	callerFp := builder load: LLVMType ptr from: fpArg align: 8.
+	callerFp := builder load: LLVMType ptr from: fpArg align: 8 tbaa: tbaaSf.
 	notBase := builder icmp: #ne lhs: callerFp rhs: LLVMValue nullPtr.
 	isFast := builder and: isUnmarried and: notBase.
 
 	fastBlock := function appendBlock: 'ret_fast'.
 	slowBlock := function appendBlock: 'ret_slow'.
-	builder condBr: isFast then: fastBlock else: slowBlock.
+	builder condBrLikely: isFast trueBlock: fastBlock falseBlock: slowBlock.
 
 	builder positionAtEnd: fastBlock.
 	builder ret: retVal.

@@ -16,7 +16,9 @@ Class {
 		'bytecodeSize',
 		'flags',
 		'osrPCs',
-		'reachablePCs'
+		'reachablePCs',
+		'usedSpeculation',
+		'speculativeEpoch'
 	],
 	#category : 'LLVM-AOT',
 	#package : 'LLVM-AOT'
@@ -178,4 +180,28 @@ LLVMAOTCompiledArtifact >> reachablePCs [
 LLVMAOTCompiledArtifact >> reachablePCs: anArray [
 
 	reachablePCs := anArray
+]
+
+{ #category : 'accessing' }
+LLVMAOTCompiledArtifact >> speculativeEpoch [
+
+	^ speculativeEpoch
+]
+
+{ #category : 'accessing' }
+LLVMAOTCompiledArtifact >> speculativeEpoch: anIntegerOrNil [
+
+	speculativeEpoch := anIntegerOrNil
+]
+
+{ #category : 'accessing' }
+LLVMAOTCompiledArtifact >> usedSpeculation [
+
+	^ usedSpeculation == true
+]
+
+{ #category : 'accessing' }
+LLVMAOTCompiledArtifact >> usedSpeculation: aBoolean [
+
+	usedSpeculation := aBoolean == true
 ]

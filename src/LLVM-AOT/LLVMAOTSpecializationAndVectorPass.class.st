@@ -447,13 +447,135 @@ LLVMAOTSpecializationAndVectorPass >> extractHintsAndOverrides [
 								argIdx > 0 ifTrue: [
 									pragmaTypes at: (argIdx - 1) asString put: tName ] ] ] ] ].
 			specializations := pragmaTypes isEmpty
-				                   ifTrue: [ #(  ) ]
+				                   ifTrue: [ self inferPicSpecializations ]
 				                   ifFalse: [
 					                   { (Dictionary new
 						                    at: 'types' put: pragmaTypes;
 						                    at: 'unroll' put: unrollCount;
 						                    at: 'vectorize' put: vectorizeEnabled;
 						                    yourself) } ] ]
+]
+
+{ #category : 'private - extraction' }
+LLVMAOTSpecializationAndVectorPass >> inferPicSpecializations [
+	"When no explicit <llvmAotType:as:> pragma is present, infer a guarded M4 entry specialization for receiver/arguments observed monomorphically as SmallInteger (classIndex 1) or SmallFloat64 (classIndex 4) in live PIC feedback."
+
+	| picMap initTemps stateAt work observed inferredTypes |
+	picMap := self lowering picFeedback.
+	(picMap isNil or: [ picMap isEmpty ]) ifTrue: [ ^ #(  ) ].
+	initTemps := (0 to: self numTemps - 1) collect: [ :i |
+		             i < self numArgs
+			             ifTrue: [ i asString ]
+			             ifFalse: [ nil ] ].
+	stateAt := Dictionary new.
+	stateAt at: 0 put: { initTemps asArray. #(  ) }.
+	work := OrderedCollection with: 0.
+	observed := Dictionary new.
+
+	[ work isEmpty ] whileFalse: [
+		| cur ins curState tOut sOut succs |
+		cur := work removeLast.
+		ins := self decoder byPc at: cur.
+		curState := stateAt at: cur.
+		tOut := curState first copy.
+		sOut := curState second asOrderedCollection.
+		self
+			observePicOriginAt: ins
+			stack: sOut
+			picMap: picMap
+			into: observed.
+		succs := self
+			         stepOriginTrackingInstruction: ins
+			         temps: tOut
+			         stack: sOut.
+		succs do: [ :spc |
+			self
+				mergeTypeStateAt: spc
+				temps: tOut
+				stack: sOut asArray
+				into: stateAt
+				work: work ] ].
+
+	inferredTypes := Dictionary new.
+	observed keysAndValuesDo: [ :k :v |
+		(v notNil and: [ v ~~ #conflict ]) ifTrue: [
+			inferredTypes at: k put: v ] ].
+	inferredTypes isEmpty ifTrue: [ ^ #(  ) ].
+	^ { (Dictionary new
+		   at: 'types' put: inferredTypes;
+		   at: 'unroll' put: unrollCount;
+		   at: 'vectorize' put: false;
+		   yourself) }
+]
+
+{ #category : 'private - extraction' }
+LLVMAOTSpecializationAndVectorPass >> observePicOriginAt: ins stack: sOut picMap: picMap into: observed [
+
+	| op site inferredType na rcvrIdx src existing |
+	op := ins opcode.
+	((op between: 96 and: 175) or: [ op = 234 ]) ifFalse: [ ^ self ].
+	site := picMap at: ins pc ifAbsent: [ ^ self ].
+	site isMonomorphic ifFalse: [ ^ self ].
+	inferredType := site rcvrClassIdx = 1
+		                ifTrue: [ 'SmallInteger' ]
+		                ifFalse: [
+			                site rcvrClassIdx = 4
+				                ifTrue: [ 'SmallFloat64' ]
+				                ifFalse: [ nil ] ].
+	inferredType ifNil: [ ^ self ].
+	na := (op between: 96 and: 127)
+		      ifTrue: [ LLVMSistaDecoder specialSelectorArgCounts at: op - 96 + 1 ]
+		      ifFalse: [ ins sendNumArgs ].
+	rcvrIdx := sOut size - na.
+	(rcvrIdx >= 1 and: [ rcvrIdx <= sOut size ]) ifFalse: [ ^ self ].
+	src := sOut at: rcvrIdx.
+	src ifNil: [ ^ self ].
+	existing := observed at: src ifAbsent: [ nil ].
+	existing
+		ifNil: [ observed at: src put: inferredType ]
+		ifNotNil: [
+			existing = inferredType ifFalse: [ observed at: src put: #conflict ] ]
+]
+
+{ #category : 'private - extraction' }
+LLVMAOTSpecializationAndVectorPass >> stepOriginTrackingInstruction: ins temps: tOut stack: sOut [
+
+	| op eff |
+	op := ins opcode.
+	op = 76 ifTrue: [
+		sOut addLast: 'self'.
+		^ self successorsForInstruction: ins ].
+	((op between: 64 and: 75) or: [ op = 229 ]) ifTrue: [
+		sOut addLast: (tOut at: ins tempIndex + 1).
+		^ self successorsForInstruction: ins ].
+	op = 83 ifTrue: [
+		sOut addLast: (sOut isEmpty ifTrue: [ nil ] ifFalse: [ sOut last ]).
+		^ self successorsForInstruction: ins ].
+	((op between: 208 and: 215) or: [ op = 242 ]) ifTrue: [
+		| v |
+		v := sOut isEmpty ifTrue: [ nil ] ifFalse: [ sOut removeLast ].
+		tOut at: ins tempIndex + 1 put: v.
+		^ self successorsForInstruction: ins ].
+	op = 245 ifTrue: [
+		| v |
+		v := sOut isEmpty ifTrue: [ nil ] ifFalse: [ sOut last ].
+		tOut at: ins tempIndex + 1 put: v.
+		^ self successorsForInstruction: ins ].
+	op = 216 ifTrue: [
+		sOut isEmpty ifFalse: [ sOut removeLast ].
+		^ self successorsForInstruction: ins ].
+
+	eff := ins stackEffect ifNil: [ 0 ].
+	eff < 0
+		ifTrue: [
+			1 to: eff negated do: [ :i |
+				sOut isEmpty ifFalse: [ sOut removeLast ] ] ]
+		ifFalse: [
+			1 to: eff do: [ :i | sOut addLast: nil ] ].
+	((op between: 96 and: 175) or: [
+		 op = 231 or: [ op = 234 or: [ op = 235 or: [ op = 249 ] ] ] ]) ifTrue: [
+		sOut isEmpty ifFalse: [ sOut at: sOut size put: nil ] ].
+	^ self successorsForInstruction: ins
 ]
 
 { #category : 'private - extraction' }

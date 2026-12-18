@@ -912,6 +912,10 @@ LLVMAOTProfileCompiler >> newLoweringForMethodId: mid overrides: overrides batch
 		lowering vectorizeOverride: v ].
 	(overrides at: #knownSendMap ifAbsent: [ nil ]) ifNotNil: [ :ksm |
 		lowering knownSendMapOverride: ksm ].
+	(overrides at: #picFeedback ifAbsent: [ nil ]) ifNotNil: [ :pf |
+		lowering picFeedback: pf ].
+	(overrides at: #speculativeEpoch ifAbsent: [ nil ]) ifNotNil: [ :ep |
+		lowering speculativeEpoch: ep ].
 	^ lowering
 ]
 

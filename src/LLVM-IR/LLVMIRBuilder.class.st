@@ -78,6 +78,26 @@ LLVMIRBuilder >> alloca: anLLVMType name: aNameString align: alignInteger [
 	^ reg
 ]
 
+{ #category : 'memory' }
+LLVMIRBuilder >> entryAlloca: anLLVMType name: aNameString align: alignInteger [
+	"Emit a static alloca at the beginning of the current function's entry block so it dominates all uses and promotes under mem2reg."
+
+	| reg line entryBlk |
+	reg := self newRegisterNamed: aNameString type: LLVMType ptr.
+	line := String streamContents: [ :s |
+		        s
+			        nextPutAll: reg irOperand;
+			        nextPutAll: ' = alloca ';
+			        nextPutAll: anLLVMType irString.
+		        alignInteger ifNotNil: [
+			        s
+				        nextPutAll: ', align ';
+				        print: alignInteger ] ].
+	entryBlk := self currentFunction blocks first.
+	entryBlk addEntryAllocaInstruction: line.
+	^ reg
+]
+
 { #category : 'bitwise' }
 LLVMIRBuilder >> and: lhsValue and: rhsValue [
 
@@ -243,6 +263,26 @@ LLVMIRBuilder >> condBr: condValue then: thenBlock else: elseBlock branchWeights
 ]
 
 { #category : 'terminators' }
+LLVMIRBuilder >> condBr: condValue then: thenBlock else: elseBlock branchWeights: profIdOrNil loopMetadata: loopMetaIdOrNil [
+
+	| suffix |
+	suffix := String streamContents: [ :s |
+		          profIdOrNil ifNotNil: [ :pid |
+			          s
+				          nextPutAll: ', !prof !';
+				          print: pid ].
+		          loopMetaIdOrNil ifNotNil: [ :lid |
+			          s
+				          nextPutAll: ', !llvm.loop !';
+				          print: lid ] ].
+	self
+		condBr: condValue
+		then: thenBlock
+		else: elseBlock
+		suffix: suffix
+]
+
+{ #category : 'terminators' }
 LLVMIRBuilder >> condBr: condValue then: thenBlock else: elseBlock loopMetadata: metadataIdOrNil [
 
 	| suffix |
@@ -254,6 +294,36 @@ LLVMIRBuilder >> condBr: condValue then: thenBlock else: elseBlock loopMetadata:
 		then: thenBlock
 		else: elseBlock
 		suffix: suffix
+]
+
+{ #category : 'terminators' }
+LLVMIRBuilder >> condBr: condValue trueBlock: tBlk falseBlock: fBlk prof: profIdOrNil [
+
+	self
+		condBr: condValue
+		then: tBlk
+		else: fBlk
+		branchWeights: profIdOrNil
+]
+
+{ #category : 'terminators' }
+LLVMIRBuilder >> condBrLikely: condValue trueBlock: tBlk falseBlock: fBlk [
+
+	self
+		condBr: condValue
+		then: tBlk
+		else: fBlk
+		branchWeights: (self currentModule ifNotNil: [ :m | m ensureLikelyBranchWeightsId ])
+]
+
+{ #category : 'terminators' }
+LLVMIRBuilder >> condBrUnlikely: condValue trueBlock: tBlk falseBlock: fBlk [
+
+	self
+		condBr: condValue
+		then: tBlk
+		else: fBlk
+		branchWeights: (self currentModule ifNotNil: [ :m | m ensureUnlikelyBranchWeightsId ])
 ]
 
 { #category : 'private' }
@@ -349,6 +419,20 @@ LLVMIRBuilder >> extractValue: aggregateValue index: zeroBasedIndex [
 	currentBlock addInstruction:
 		reg irOperand , ' = extractvalue ' , aggregateValue typedOperand , ', '
 		, zeroBasedIndex asString.
+	^ reg
+]
+
+{ #category : 'aggregates' }
+LLVMIRBuilder >> extractValue: aggValue type: aggTypeString index: indexInteger resultType: resType name: prefixString [
+
+	| typeStr reg |
+	typeStr := aggTypeString isString
+		           ifTrue: [ aggTypeString ]
+		           ifFalse: [ aggTypeString irString ].
+	reg := self newRegisterPrefixed: prefixString type: resType.
+	currentBlock addInstruction:
+		reg irOperand , ' = extractvalue ' , typeStr , ' ' , aggValue irOperand
+		, ', ' , indexInteger asString.
 	^ reg
 ]
 
@@ -609,6 +693,18 @@ LLVMIRBuilder >> intMinMaxIntrinsic: opName lhs: lhsValue rhs: rhsValue [
 { #category : 'private' }
 LLVMIRBuilder >> emitLoad: anLLVMType from: ptrValue align: alignInteger volatile: isVolatile register: reg [
 
+	^ self
+		  emitLoad: anLLVMType
+		  from: ptrValue
+		  align: alignInteger
+		  volatile: isVolatile
+		  tbaa: nil
+		  register: reg
+]
+
+{ #category : 'private' }
+LLVMIRBuilder >> emitLoad: anLLVMType from: ptrValue align: alignInteger volatile: isVolatile tbaa: tbaaIdOrNil register: reg [
+
 	| line |
 	line := String streamContents: [ :s |
 		        s
@@ -622,7 +718,11 @@ LLVMIRBuilder >> emitLoad: anLLVMType from: ptrValue align: alignInteger volatil
 		        alignInteger ifNotNil: [
 			        s
 				        nextPutAll: ', align ';
-				        print: alignInteger ] ].
+				        print: alignInteger ].
+		        tbaaIdOrNil ifNotNil: [ :tid |
+			        s
+				        nextPutAll: ', !tbaa !';
+				        print: tid ] ].
 	currentBlock addInstruction: line.
 	^ reg
 ]
@@ -656,7 +756,32 @@ LLVMIRBuilder >> load: anLLVMType from: ptrValue align: alignInteger name: exact
 		  from: ptrValue
 		  align: alignInteger
 		  volatile: false
+		  tbaa: nil
 		  register: (self newRegisterNamed: exactOrPrefixName type: anLLVMType)
+]
+
+{ #category : 'memory' }
+LLVMIRBuilder >> load: anLLVMType from: ptrValue align: alignInteger tbaa: tbaaIdOrNil [
+
+	^ self
+		  emitLoad: anLLVMType
+		  from: ptrValue
+		  align: alignInteger
+		  volatile: false
+		  tbaa: tbaaIdOrNil
+		  register: (self newRegisterPrefixed: 'ld' type: anLLVMType)
+]
+
+{ #category : 'memory' }
+LLVMIRBuilder >> load: anLLVMType from: ptrValue name: prefixString align: alignInteger tbaa: tbaaIdOrNil [
+
+	^ self
+		  emitLoad: anLLVMType
+		  from: ptrValue
+		  align: alignInteger
+		  volatile: false
+		  tbaa: tbaaIdOrNil
+		  register: (self newRegisterNamed: prefixString type: anLLVMType)
 ]
 
 { #category : 'memory' }
@@ -667,6 +792,7 @@ LLVMIRBuilder >> load: anLLVMType from: ptrValue align: alignInteger volatile: i
 		  from: ptrValue
 		  align: alignInteger
 		  volatile: isVolatile
+		  tbaa: nil
 		  register: (self newRegisterPrefixed: prefixString type: anLLVMType)
 ]
 
@@ -679,6 +805,18 @@ LLVMIRBuilder >> loadVolatile: anLLVMType from: ptrValue align: alignInteger [
 		  align: alignInteger
 		  volatile: true
 		  name: 'vld'
+]
+
+{ #category : 'memory' }
+LLVMIRBuilder >> loadVolatile: anLLVMType from: ptrValue align: alignInteger tbaa: tbaaIdOrNil [
+
+	^ self
+		  emitLoad: anLLVMType
+		  from: ptrValue
+		  align: alignInteger
+		  volatile: true
+		  tbaa: tbaaIdOrNil
+		  register: (self newRegisterPrefixed: 'vld' type: anLLVMType)
 ]
 
 { #category : 'memory' }
@@ -769,6 +907,19 @@ LLVMIRBuilder >> overflowIntrinsic: opName lhs: lhsValue rhs: rhsValue [
 		  name: opName , 'ov'
 ]
 
+{ #category : 'private' }
+LLVMIRBuilder >> overflowIntrinsic64: opName lhs: lhsValue rhs: rhsValue [
+
+	(lhsValue notNil and: [
+		 rhsValue notNil and: [
+			 lhsValue type = LLVMType i64 and: [ rhsValue type = LLVMType i64 ] ] ]) ifFalse: [
+		self error:
+			opName , 'WithOverflow64:and: requires both operands to have type i64, got '
+			, (lhsValue ifNil: [ 'nil' ] ifNotNil: [ lhsValue type irString ]) , ' and '
+			, (rhsValue ifNil: [ 'nil' ] ifNotNil: [ rhsValue type irString ]) ].
+	^ self overflowIntrinsic: opName lhs: lhsValue rhs: rhsValue
+]
+
 { #category : 'ssa' }
 LLVMIRBuilder >> phi: anLLVMType incoming: pairsArray [
 	"Emit a PHI node. Each element in pairsArray is `value -> blockOrLabelName`."
@@ -821,6 +972,12 @@ LLVMIRBuilder >> retVoid [
 LLVMIRBuilder >> saddWithOverflow: lhsValue and: rhsValue [
 
 	^ self overflowIntrinsic: 'sadd' lhs: lhsValue rhs: rhsValue
+]
+
+{ #category : 'arithmetic' }
+LLVMIRBuilder >> saddWithOverflow64: lhsValue and: rhsValue [
+
+	^ self overflowIntrinsic64: 'sadd' lhs: lhsValue rhs: rhsValue
 ]
 
 { #category : 'arithmetic' }
@@ -915,6 +1072,12 @@ LLVMIRBuilder >> smulWithOverflow: lhsValue and: rhsValue [
 	^ self overflowIntrinsic: 'smul' lhs: lhsValue rhs: rhsValue
 ]
 
+{ #category : 'arithmetic' }
+LLVMIRBuilder >> smulWithOverflow64: lhsValue and: rhsValue [
+
+	^ self overflowIntrinsic64: 'smul' lhs: lhsValue rhs: rhsValue
+]
+
 { #category : 'intrinsics' }
 LLVMIRBuilder >> sqrtF64: aDoubleValue [
 
@@ -938,20 +1101,40 @@ LLVMIRBuilder >> ssubWithOverflow: lhsValue and: rhsValue [
 	^ self overflowIntrinsic: 'ssub' lhs: lhsValue rhs: rhsValue
 ]
 
+{ #category : 'arithmetic' }
+LLVMIRBuilder >> ssubWithOverflow64: lhsValue and: rhsValue [
+
+	^ self overflowIntrinsic64: 'ssub' lhs: lhsValue rhs: rhsValue
+]
+
 { #category : 'memory' }
 LLVMIRBuilder >> store: aValue to: ptrValue align: alignInteger [
+
+	self
+		store: aValue
+		to: ptrValue
+		align: alignInteger
+		tbaa: nil
+]
+
+{ #category : 'memory' }
+LLVMIRBuilder >> store: valValue to: ptrValue align: alignInteger tbaa: tbaaIdOrNil [
 
 	| line |
 	line := String streamContents: [ :s |
 		        s
 			        nextPutAll: 'store ';
-			        nextPutAll: aValue typedOperand;
+			        nextPutAll: valValue typedOperand;
 			        nextPutAll: ', ptr ';
 			        nextPutAll: ptrValue irOperand.
 		        alignInteger ifNotNil: [
 			        s
 				        nextPutAll: ', align ';
-				        print: alignInteger ] ].
+				        print: alignInteger ].
+		        tbaaIdOrNil ifNotNil: [ :tid |
+			        s
+				        nextPutAll: ', !tbaa !';
+				        print: tid ] ].
 	currentBlock addInstruction: line
 ]
 

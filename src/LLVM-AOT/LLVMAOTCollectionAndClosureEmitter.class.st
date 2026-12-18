@@ -12,19 +12,20 @@ Class {
 LLVMAOTCollectionAndClosureEmitter >> lowerPushActiveContext: ins inDepth: inDepth nextBlock: nextBlk [
 	"Lower pushActiveContext (82): fast-path married frame load, clean bailout to Pass 1 if unmarried."
 
-	| b bailBlk hcPtr hcByte hasCtx pushBlk ctxPtr ctxVal |
+	| b tbaaSf bailBlk hcPtr hcByte hasCtx pushBlk ctxPtr ctxVal |
 	b := self builder.
+	tbaaSf := self module tbaaStackFrameId.
 	bailBlk := self bailBlockForPc: ins pc depth: inDepth.
 	hcPtr := b gepI8: self fpArg offset: LLVMAOTFrameModel foxIFrameHasContextByteOffset.
-	hcByte := b load: LLVMType i8 from: hcPtr align: 1.
+	hcByte := b load: LLVMType i8 from: hcPtr align: 1 tbaa: tbaaSf.
 	hasCtx := b icmp: #ne lhs: hcByte rhs: (LLVMValue i8: 0).
 
 	pushBlk := self function appendBlock: 'tc_push'.
-	b condBr: hasCtx then: pushBlk else: bailBlk.
+	b condBrLikely: hasCtx trueBlock: pushBlk falseBlock: bailBlk.
 
 	b positionAtEnd: pushBlk.
 	ctxPtr := b gepI8: self fpArg offset: LLVMAOTFrameModel foxThisContext.
-	ctxVal := b load: LLVMType i64 from: ctxPtr align: 8.
+	ctxVal := b load: LLVMType i64 from: ctxPtr align: 8 tbaa: tbaaSf.
 	self store: ctxVal toStackAt: inDepth + 1.
 	b br: nextBlk
 ]
@@ -73,7 +74,7 @@ LLVMAOTCollectionAndClosureEmitter >> lowerPushLitVar: ins index: litIdx inDepth
 	b := self builder.
 	bailBlk := self bailBlockForPc: ins pc depth: inDepth.
 	lvObjPtr := self emitVerifiedLiteralPtrAt: litIdx prefix: 'lv' failBlock: bailBlk.
-	val := b load: LLVMType i64 from: (b gepI8: lvObjPtr offset: 16) align: 8.
+	val := b load: LLVMType i64 from: (b gepI8: lvObjPtr offset: 16) align: 8 tbaa: self module tbaaSpurPayloadId.
 	self store: val toStackAt: inDepth + 1.
 	b br: nextBlk
 ]
@@ -82,8 +83,10 @@ LLVMAOTCollectionAndClosureEmitter >> lowerPushLitVar: ins index: litIdx inDepth
 LLVMAOTCollectionAndClosureEmitter >> lowerPushNewArray: ins inDepth: inDepth nextBlock: nextBlk [
 	"Lower pushNewArray (231): Eden bump-allocate Spur64 Array and populate from stack or nil."
 
-	| b bailBlk k popVals allocSlots fs arrPtr hdrWord resultIdx |
+	| b tbaaHdr tbaaPay bailBlk k popVals allocSlots fs arrPtr hdrWord resultIdx |
 	b := self builder.
+	tbaaHdr := self module tbaaSpurHeaderId.
+	tbaaPay := self module tbaaSpurPayloadId.
 	bailBlk := self bailBlockForPc: ins pc depth: inDepth.
 	k := ins pushNewArrayCount.
 	popVals := ins pushNewArrayPopValues.
@@ -98,20 +101,20 @@ LLVMAOTCollectionAndClosureEmitter >> lowerPushNewArray: ins inDepth: inDepth ne
 	arrPtr := b intToPtr: fs type: LLVMType ptr.
 	hdrWord := ((k bitShift: 56) bitOr: (2 bitShift: LLVMAOTFrameModel spurFormatShift))
 		           bitOr: LLVMAOTFrameModel spurClassArrayIndex.
-	b store: (LLVMValue i64: hdrWord) to: arrPtr align: 8.
+	b store: (LLVMValue i64: hdrWord) to: arrPtr align: 8 tbaa: tbaaHdr.
 
 	popVals
 		ifTrue: [
 			k = 0
-				ifTrue: [ b store: self vmNil to: (b gepI8: arrPtr offset: 8) align: 8 ]
+				ifTrue: [ b store: self vmNil to: (b gepI8: arrPtr offset: 8) align: 8 tbaa: tbaaPay ]
 				ifFalse: [
 					0 to: k - 1 do: [ :i |
 						| elem |
 						elem := self loadStackAt: inDepth - k + 1 + i.
-						b store: elem to: (b gepI8: arrPtr offset: 8 + (i * 8)) align: 8 ] ] ]
+						b store: elem to: (b gepI8: arrPtr offset: 8 + (i * 8)) align: 8 tbaa: tbaaPay ] ] ]
 		ifFalse: [
 			0 to: allocSlots - 1 do: [ :i |
-				b store: self vmNil to: (b gepI8: arrPtr offset: 8 + (i * 8)) align: 8 ] ].
+				b store: self vmNil to: (b gepI8: arrPtr offset: 8 + (i * 8)) align: 8 tbaa: tbaaPay ] ].
 
 	resultIdx := popVals
 		             ifTrue: [ inDepth - k + 1 ]
@@ -124,12 +127,13 @@ LLVMAOTCollectionAndClosureEmitter >> lowerPushNewArray: ins inDepth: inDepth ne
 LLVMAOTCollectionAndClosureEmitter >> lowerRemoteTemp: ins inDepth: inDepth nextBlock: nextBlk [
 	"Lower pushRemoteTemp (251), storeRemoteTemp (252), and popIntoRemoteTemp (253)."
 
-	| op b bailBlk ri vi vec vecPtr hdrBlk hdr64 hdr32 notFwd ok nsChkBlk ns inBounds opBlk slotPtr |
+	| op b tbaaPay bailBlk ri vi vec vecPtr hdrBlk hdr64 hdr32 notFwd ok nsChkBlk ns inBounds opBlk slotPtr |
 	op := ins opcode.
 	(op between: 251 and: 253) ifFalse: [
 		LLVMOrcUnsupportedMethod signalFor: self method reason: 'Expected remote temp opcode 251..253' ].
 
 	b := self builder.
+	tbaaPay := self module tbaaSpurPayloadId.
 	bailBlk := self bailBlockForPc: ins pc depth: inDepth.
 	ri := ins remoteTempSlotIndex.
 	vi := ins remoteTempVectorIndex.
@@ -148,20 +152,20 @@ LLVMAOTCollectionAndClosureEmitter >> lowerRemoteTemp: ins inDepth: inDepth next
 		      ifFalse: [ b and: notFwd and: (self emitIsMutableHeader32: hdr32) ].
 
 	nsChkBlk := self function appendBlock: 'rt_ns'.
-	b condBr: ok then: nsChkBlk else: bailBlk.
+	b condBrLikely: ok trueBlock: nsChkBlk falseBlock: bailBlk.
 
 	b positionAtEnd: nsChkBlk.
 	ns := self emitSpurNumSlotsForPtr: vecPtr header64: hdr64.
 	inBounds := b icmp: #ult lhs: (LLVMValue i64: ri) rhs: ns.
 	opBlk := self function appendBlock: 'rt_op'.
-	b condBr: inBounds then: opBlk else: bailBlk.
+	b condBrLikely: inBounds trueBlock: opBlk falseBlock: bailBlk.
 
 	b positionAtEnd: opBlk.
 	slotPtr := b gepI8: vecPtr offset: 8 + (ri * 8).
 	op = 251
 		ifTrue: [
 			| loaded |
-			loaded := b load: LLVMType i64 from: slotPtr align: 8.
+			loaded := b load: LLVMType i64 from: slotPtr align: 8 tbaa: tbaaPay.
 			self store: loaded toStackAt: inDepth + 1.
 			b br: nextBlk ]
 		ifFalse: [
@@ -176,9 +180,9 @@ LLVMAOTCollectionAndClosureEmitter >> lowerRemoteTemp: ins inDepth: inDepth next
 				            header32: hdr32
 				            value: storedVal.
 			stBlk := self function appendBlock: 'rt_st'.
-			b condBr: wbNeeded then: bailBlk else: stBlk.
+			b condBrUnlikely: wbNeeded trueBlock: bailBlk falseBlock: stBlk.
 			b positionAtEnd: stBlk.
-			b store: storedVal to: slotPtr align: 8.
+			b store: storedVal to: slotPtr align: 8 tbaa: tbaaPay.
 			b br: nextBlk ]
 ]
 
@@ -206,7 +210,7 @@ LLVMAOTCollectionAndClosureEmitter >> lowerStoreIvar: ins index: ivarIdx pop: is
 		ok := b and: ok and: notCtx ].
 
 	wbBlk := self function appendBlock: 'siv_wb'.
-	b condBr: ok then: wbBlk else: bailBlk.
+	b condBrLikely: ok trueBlock: wbBlk falseBlock: bailBlk.
 
 	b positionAtEnd: wbBlk.
 	wbNeeded := LLVMAOTRuntimeABI
@@ -218,10 +222,14 @@ LLVMAOTCollectionAndClosureEmitter >> lowerStoreIvar: ins index: ivarIdx pop: is
 		            header32: hdr32
 		            value: val.
 	stBlk := self function appendBlock: 'siv_st'.
-	b condBr: wbNeeded then: bailBlk else: stBlk.
+	b condBrUnlikely: wbNeeded trueBlock: bailBlk falseBlock: stBlk.
 
 	b positionAtEnd: stBlk.
-	b store: val to: (b gepI8: rPtr offset: (LLVMAOTFrameModel ivarByteOffset: ivarIdx)) align: 8.
+	b
+		store: val
+		to: (b gepI8: rPtr offset: (LLVMAOTFrameModel ivarByteOffset: ivarIdx))
+		align: 8
+		tbaa: self module tbaaSpurPayloadId.
 	b br: nextBlk
 ]
 
@@ -290,7 +298,7 @@ LLVMAOTCollectionAndClosureEmitter >> emitBoundsCheck: idx0Val length: lenVal la
 	b := self builder.
 	inBounds := b icmp: #ult lhs: idx0Val rhs: lenVal.
 	okBlk := self function appendBlock: blkName.
-	b condBr: inBounds then: okBlk else: failBlk.
+	b condBrLikely: inBounds trueBlock: okBlk falseBlock: failBlk.
 	b positionAtEnd: okBlk
 ]
 
@@ -301,7 +309,7 @@ LLVMAOTCollectionAndClosureEmitter >> emitBranchIfPointer: oopVal then: ptrBlk e
 	b := self builder.
 	tag := b and: oopVal and: (LLVMValue i64: LLVMAOTFrameModel spurTagMask).
 	isPtr := b icmp: #eq lhs: tag rhs: (LLVMValue i64: 0).
-	b condBr: isPtr then: ptrBlk else: failBlk
+	b condBrLikely: isPtr trueBlock: ptrBlk falseBlock: failBlk
 ]
 
 { #category : 'private - points' }
@@ -313,13 +321,13 @@ LLVMAOTCollectionAndClosureEmitter >> emitCheckPointCoord: coordVal label: prefi
 	isFast := b icmp: #ne lhs: fastTag rhs: (LLVMValue i64: 0).
 	chkPtrBlk := self function appendBlock: prefixString , '_ptr'.
 	okBlk := self function appendBlock: prefixString , '_ok'.
-	b condBr: isFast then: okBlk else: chkPtrBlk.
+	b condBrLikely: isFast trueBlock: okBlk falseBlock: chkPtrBlk.
 
 	b positionAtEnd: chkPtrBlk.
 	tag := b and: coordVal and: (LLVMValue i64: LLVMAOTFrameModel spurTagMask).
 	isPtr := b icmp: #eq lhs: tag rhs: (LLVMValue i64: 0).
 	chkHdrBlk := self function appendBlock: prefixString , '_hdr'.
-	b condBr: isPtr then: chkHdrBlk else: failBlk.
+	b condBrLikely: isPtr trueBlock: chkHdrBlk falseBlock: failBlk.
 
 	b positionAtEnd: chkHdrBlk.
 	vPtr := b intToPtr: coordVal type: LLVMType ptr.
@@ -328,7 +336,7 @@ LLVMAOTCollectionAndClosureEmitter >> emitCheckPointCoord: coordVal label: prefi
 	ci := b and: hdr32 and: (LLVMValue i32: LLVMAOTFrameModel spurClassIndexMask).
 	isFloat := b icmp: #eq lhs: ci rhs: (LLVMValue i32: LLVMAOTFrameModel spurClassFloatIndex).
 	coordOk := b and: notFwd and: isFloat.
-	b condBr: coordOk then: okBlk else: failBlk.
+	b condBrLikely: coordOk trueBlock: okBlk falseBlock: failBlk.
 
 	b positionAtEnd: okBlk
 ]
@@ -342,7 +350,7 @@ LLVMAOTCollectionAndClosureEmitter >> emitCheckSmiValue: oopVal knownType: typeS
 	bit := b and: oopVal and: (LLVMValue i64: LLVMAOTFrameModel spurSmiTag).
 	isSmi := b icmp: #ne lhs: bit rhs: (LLVMValue i64: 0).
 	okBlk := self function appendBlock: prefixString , '_smi'.
-	b condBr: isSmi then: okBlk else: failBlk.
+	b condBrLikely: isSmi trueBlock: okBlk falseBlock: failBlk.
 	b positionAtEnd: okBlk
 ]
 
@@ -363,53 +371,55 @@ LLVMAOTCollectionAndClosureEmitter >> emitCollectionLengthForType: typeStr heade
 { #category : 'private - heap' }
 LLVMAOTCollectionAndClosureEmitter >> emitEdenAllocBytes: byteSizeInt headroom: headroomInt labelPrefix: prefixString failBlock: failBlk [
 
-	| b layout fsPtr thrPtr fs thr newFs chkVal fits allocBlk |
+	| b tbaaVm layout fsPtr thrPtr fs thr newFs chkVal fits allocBlk |
 	b := self builder.
+	tbaaVm := self module tbaaVmHotStateId.
 	layout := self targetLayout.
-	fsPtr := b load: LLVMType ptr from: (b gepI8: self vmArg offset: layout offFreeStartPtr) align: 8.
-	thrPtr := b load: LLVMType ptr from: (b gepI8: self vmArg offset: layout offScavengeThreshPtr) align: 8.
-	fs := b load: LLVMType i64 from: fsPtr align: 8.
-	thr := b load: LLVMType i64 from: thrPtr align: 8.
+	fsPtr := b load: LLVMType ptr from: (b gepI8: self vmArg offset: layout offFreeStartPtr) align: 8 tbaa: tbaaVm.
+	thrPtr := b load: LLVMType ptr from: (b gepI8: self vmArg offset: layout offScavengeThreshPtr) align: 8 tbaa: tbaaVm.
+	fs := b load: LLVMType i64 from: fsPtr align: 8 tbaa: tbaaVm.
+	thr := b load: LLVMType i64 from: thrPtr align: 8 tbaa: tbaaVm.
 	newFs := b add: fs and: (LLVMValue i64: byteSizeInt).
 	chkVal := headroomInt > 0
 		          ifTrue: [ b add: newFs and: (LLVMValue i64: headroomInt) ]
 		          ifFalse: [ newFs ].
 	fits := b icmp: #ule lhs: chkVal rhs: thr.
 	allocBlk := self function appendBlock: prefixString , '_alloc'.
-	b condBr: fits then: allocBlk else: failBlk.
+	b condBrLikely: fits trueBlock: allocBlk falseBlock: failBlk.
 
 	b positionAtEnd: allocBlk.
-	b store: newFs to: fsPtr align: 8.
+	b store: newFs to: fsPtr align: 8 tbaa: tbaaVm.
 	^ fs
 ]
 
 { #category : 'private - collections' }
 LLVMAOTCollectionAndClosureEmitter >> emitElementReadForType: typeStr objPtr: rPtr index0: idx0 failBlock: failBlk [
 
-	| b ep |
+	| b tbaaPay ep |
 	b := self builder.
+	tbaaPay := self module tbaaSpurPayloadId.
 	typeStr = 'Array' ifTrue: [
 		ep := self emitScaledElementPtr: rPtr index0: idx0 shift: 3.
-		^ b load: LLVMType i64 from: ep align: 8 ].
+		^ b load: LLVMType i64 from: ep align: 8 tbaa: tbaaPay ].
 	typeStr = 'ByteArray' ifTrue: [
 		| b8 |
 		ep := self emitScaledElementPtr: rPtr index0: idx0 shift: 0.
-		b8 := b load: LLVMType i8 from: ep align: 1.
+		b8 := b load: LLVMType i8 from: ep align: 1 tbaa: tbaaPay.
 		^ self emitTaggedSmiFromRawI64: (b zext: b8 to: LLVMType i64) ].
 	typeStr = 'ByteString' ifTrue: [
 		| b8 |
 		ep := self emitScaledElementPtr: rPtr index0: idx0 shift: 0.
-		b8 := b load: LLVMType i8 from: ep align: 1.
+		b8 := b load: LLVMType i8 from: ep align: 1 tbaa: tbaaPay.
 		^ self emitTaggedCharFromRawI64: (b zext: b8 to: LLVMType i64) ].
 	typeStr = 'WordArray' ifTrue: [
 		| w32 |
 		ep := self emitScaledElementPtr: rPtr index0: idx0 shift: 2.
-		w32 := b load: LLVMType i32 from: ep align: 4.
+		w32 := b load: LLVMType i32 from: ep align: 4 tbaa: tbaaPay.
 		^ self emitTaggedSmiFromRawI64: (b zext: w32 to: LLVMType i64) ].
 	typeStr = 'Float32Array' ifTrue: [
 		| f32 f64 |
 		ep := self emitScaledElementPtr: rPtr index0: idx0 shift: 2.
-		f32 := b load: LLVMType float from: ep align: 4.
+		f32 := b load: LLVMType float from: ep align: 4 tbaa: tbaaPay.
 		f64 := b fpext: f32 to: LLVMType double.
 		^ LLVMAOTRuntimeABI
 			  emitEncodeSmallFloat64On: b
@@ -421,7 +431,7 @@ LLVMAOTCollectionAndClosureEmitter >> emitElementReadForType: typeStr objPtr: rP
 	^ LLVMAOTRuntimeABI
 		  emitEncodeSmallFloat64On: b
 		  function: self function
-		  value: (b load: LLVMType double from: ep align: 8)
+		  value: (b load: LLVMType double from: ep align: 8 tbaa: tbaaPay)
 		  zeroOkBranchHint: nil
 		  failBlock: failBlk
 ]
@@ -440,10 +450,10 @@ LLVMAOTCollectionAndClosureEmitter >> emitElementWriteArrayOop: rcvrOop ptr: rPt
 		            header32: hdr32
 		            value: valVal.
 	stBlk := self function appendBlock: 'ap_arr_st'.
-	b condBr: wbNeeded then: failBlk else: stBlk.
+	b condBrUnlikely: wbNeeded trueBlock: failBlk falseBlock: stBlk.
 	b positionAtEnd: stBlk.
 	ep := self emitScaledElementPtr: rPtr index0: idx0 shift: 3.
-	b store: valVal to: ep align: 8
+	b store: valVal to: ep align: 8 tbaa: self module tbaaSpurPayloadId
 ]
 
 { #category : 'private - collections' }
@@ -455,11 +465,11 @@ LLVMAOTCollectionAndClosureEmitter >> emitElementWriteByteArrayPtr: rPtr index0:
 	vn := b ashr: valVal by: (LLVMValue i64: 3).
 	ok := b icmp: #ult lhs: vn rhs: (LLVMValue i64: 256).
 	stBlk := self function appendBlock: 'ap_ba_st'.
-	b condBr: ok then: stBlk else: failBlk.
+	b condBrLikely: ok trueBlock: stBlk falseBlock: failBlk.
 	b positionAtEnd: stBlk.
 	vb := b trunc: vn to: LLVMType i8.
 	ep := self emitScaledElementPtr: rPtr index0: idx0 shift: 0.
-	b store: vb to: ep align: 1
+	b store: vb to: ep align: 1 tbaa: self module tbaaSpurPayloadId
 ]
 
 { #category : 'private - collections' }
@@ -470,18 +480,18 @@ LLVMAOTCollectionAndClosureEmitter >> emitElementWriteByteStringPtr: rPtr index0
 	tag := b and: valVal and: (LLVMValue i64: LLVMAOTFrameModel spurTagMask).
 	isChr := b icmp: #eq lhs: tag rhs: (LLVMValue i64: LLVMAOTFrameModel spurCharTag).
 	cpBlk := self function appendBlock: 'ap_bs_cp'.
-	b condBr: isChr then: cpBlk else: failBlk.
+	b condBrLikely: isChr trueBlock: cpBlk falseBlock: failBlk.
 
 	b positionAtEnd: cpBlk.
 	cp := b lshr: valVal by: (LLVMValue i64: 3).
 	ok := b icmp: #ult lhs: cp rhs: (LLVMValue i64: 256).
 	stBlk := self function appendBlock: 'ap_bs_st'.
-	b condBr: ok then: stBlk else: failBlk.
+	b condBrLikely: ok trueBlock: stBlk falseBlock: failBlk.
 
 	b positionAtEnd: stBlk.
 	vb := b trunc: cp to: LLVMType i8.
 	ep := self emitScaledElementPtr: rPtr index0: idx0 shift: 0.
-	b store: vb to: ep align: 1
+	b store: vb to: ep align: 1 tbaa: self module tbaaSpurPayloadId
 ]
 
 { #category : 'private - collections' }
@@ -492,7 +502,7 @@ LLVMAOTCollectionAndClosureEmitter >> emitElementWriteFloat32Ptr: rPtr index0: i
 	dbl := self emitUnboxFloatInput: valVal knownType: valTypeOrNil allowSmi: true failBlock: failBlk.
 	f32 := b fptrunc: dbl to: LLVMType float.
 	ep := self emitScaledElementPtr: rPtr index0: idx0 shift: 2.
-	b store: f32 to: ep align: 4
+	b store: f32 to: ep align: 4 tbaa: self module tbaaSpurPayloadId
 ]
 
 { #category : 'private - collections' }
@@ -505,7 +515,7 @@ LLVMAOTCollectionAndClosureEmitter >> emitElementWriteFloat64Ptr: rPtr index0: i
 		^ false ].
 	dbl := self emitUnboxFloatInput: valVal knownType: valTypeOrNil allowSmi: false failBlock: failBlk.
 	ep := self emitScaledElementPtr: rPtr index0: idx0 shift: 3.
-	b store: dbl to: ep align: 8.
+	b store: dbl to: ep align: 8 tbaa: self module tbaaSpurPayloadId.
 	^ true
 ]
 
@@ -540,11 +550,11 @@ LLVMAOTCollectionAndClosureEmitter >> emitElementWriteWordArrayPtr: rPtr index0:
 	vn := b ashr: valVal by: (LLVMValue i64: 3).
 	ok := b icmp: #ule lhs: vn rhs: (LLVMValue i64: 4294967295).
 	stBlk := self function appendBlock: 'ap_wa_st'.
-	b condBr: ok then: stBlk else: failBlk.
+	b condBrLikely: ok trueBlock: stBlk falseBlock: failBlk.
 	b positionAtEnd: stBlk.
 	vw := b trunc: vn to: LLVMType i32.
 	ep := self emitScaledElementPtr: rPtr index0: idx0 shift: 2.
-	b store: vw to: ep align: 4
+	b store: vw to: ep align: 4 tbaa: self module tbaaSpurPayloadId
 ]
 
 { #category : 'private - collections' }
@@ -616,64 +626,67 @@ LLVMAOTCollectionAndClosureEmitter >> emitIsNotForwardedHeader32: hdr32Val [
 { #category : 'private - heap' }
 LLVMAOTCollectionAndClosureEmitter >> emitLoadHeader32FromPtr: objPtr [
 
-	^ self builder load: LLVMType i32 from: objPtr align: 4
+	^ self builder load: LLVMType i32 from: objPtr align: 4 tbaa: self module tbaaSpurHeaderId
 ]
 
 { #category : 'private - heap' }
 LLVMAOTCollectionAndClosureEmitter >> emitLoadHeader64FromPtr: objPtr [
 
-	^ self builder load: LLVMType i64 from: objPtr align: 8
+	^ self builder load: LLVMType i64 from: objPtr align: 8 tbaa: self module tbaaSpurHeaderId
 ]
 
 { #category : 'private - closures' }
 LLVMAOTCollectionAndClosureEmitter >> emitLoadMarriedContextOrBail: bailBlk [
 
-	| b hcPtr hcByte hasCtx ctxBlk ctxPtr |
+	| b tbaaSf hcPtr hcByte hasCtx ctxBlk ctxPtr |
 	b := self builder.
+	tbaaSf := self module tbaaStackFrameId.
 	hcPtr := b gepI8: self fpArg offset: LLVMAOTFrameModel foxIFrameHasContextByteOffset.
-	hcByte := b load: LLVMType i8 from: hcPtr align: 1.
+	hcByte := b load: LLVMType i8 from: hcPtr align: 1 tbaa: tbaaSf.
 	hasCtx := b icmp: #ne lhs: hcByte rhs: (LLVMValue i8: 0).
 	ctxBlk := self function appendBlock: 'fc_ctx'.
-	b condBr: hasCtx then: ctxBlk else: bailBlk.
+	b condBrLikely: hasCtx trueBlock: ctxBlk falseBlock: bailBlk.
 
 	b positionAtEnd: ctxBlk.
 	ctxPtr := b gepI8: self fpArg offset: LLVMAOTFrameModel foxThisContext.
-	^ b load: LLVMType i64 from: ctxPtr align: 8
+	^ b load: LLVMType i64 from: ctxPtr align: 8 tbaa: tbaaSf
 ]
 
 { #category : 'private - closures' }
 LLVMAOTCollectionAndClosureEmitter >> emitPopulateClosureAt: fs context: ctxVal compiledBlock: cbPtr copyCount: nc popReceiver: popRec inDepth: inDepth [
 
-	| b objPtr numSlots hdrWord cbOop cbHd naShift na numArgsSmi |
+	| b tbaaHdr tbaaPay objPtr numSlots hdrWord cbOop cbHd naShift na numArgsSmi |
 	b := self builder.
+	tbaaHdr := self module tbaaSpurHeaderId.
+	tbaaPay := self module tbaaSpurPayloadId.
 	objPtr := b intToPtr: fs type: LLVMType ptr.
 	numSlots := nc + 4.
 	hdrWord := ((numSlots bitShift: 56) bitOr: (3 bitShift: LLVMAOTFrameModel spurFormatShift))
 		           bitOr: LLVMAOTFrameModel spurClassFullBlockClosureIndex.
-	b store: (LLVMValue i64: hdrWord) to: objPtr align: 8.
-	b store: ctxVal to: (b gepI8: objPtr offset: 8) align: 8.
+	b store: (LLVMValue i64: hdrWord) to: objPtr align: 8 tbaa: tbaaHdr.
+	b store: ctxVal to: (b gepI8: objPtr offset: 8) align: 8 tbaa: tbaaPay.
 
 	cbOop := b ptrToInt: cbPtr type: LLVMType i64.
-	b store: cbOop to: (b gepI8: objPtr offset: 16) align: 8.
+	b store: cbOop to: (b gepI8: objPtr offset: 16) align: 8 tbaa: tbaaPay.
 
-	cbHd := b load: LLVMType i64 from: (b gepI8: cbPtr offset: 8) align: 8.
+	cbHd := b load: LLVMType i64 from: (b gepI8: cbPtr offset: 8) align: 8 tbaa: tbaaPay.
 	naShift := b lshr: cbHd by: (LLVMValue i64: LLVMAOTFrameModel spurMethodArgShift).
 	na := b and: naShift and: (LLVMValue i64: 15).
 	numArgsSmi := self emitTaggedSmiFromRawI64: na.
-	b store: numArgsSmi to: (b gepI8: objPtr offset: 24) align: 8.
+	b store: numArgsSmi to: (b gepI8: objPtr offset: 24) align: 8 tbaa: tbaaPay.
 
 	popRec
 		ifTrue: [
 			0 to: nc do: [ :i |
 				| elem |
 				elem := self loadStackAt: inDepth - nc + i.
-				b store: elem to: (b gepI8: objPtr offset: 32 + (i * 8)) align: 8 ] ]
+				b store: elem to: (b gepI8: objPtr offset: 32 + (i * 8)) align: 8 tbaa: tbaaPay ] ]
 		ifFalse: [
-			b store: self loadReceiver to: (b gepI8: objPtr offset: 32) align: 8.
+			b store: self loadReceiver to: (b gepI8: objPtr offset: 32) align: 8 tbaa: tbaaPay.
 			0 to: nc - 1 do: [ :i |
 				| elem |
 				elem := self loadStackAt: inDepth - nc + 1 + i.
-				b store: elem to: (b gepI8: objPtr offset: 40 + (i * 8)) align: 8 ] ]
+				b store: elem to: (b gepI8: objPtr offset: 40 + (i * 8)) align: 8 tbaa: tbaaPay ] ]
 ]
 
 { #category : 'private - collections' }
@@ -744,7 +757,7 @@ LLVMAOTCollectionAndClosureEmitter >> emitVerifiedLiteralPtrAt: litIdx prefix: p
 	curMethod := self loadMethod.
 	mPtr := b intToPtr: curMethod type: LLVMType ptr.
 	litPtr := b gepI8: mPtr offset: (LLVMAOTFrameModel literalByteOffset: litIdx).
-	litVal := b load: LLVMType i64 from: litPtr align: 8.
+	litVal := b load: LLVMType i64 from: litPtr align: 8 tbaa: self module tbaaSpurPayloadId.
 
 	hdrBlk := self function appendBlock: prefixString , '_hdr'.
 	self emitBranchIfPointer: litVal then: hdrBlk else: failBlk.
@@ -754,7 +767,7 @@ LLVMAOTCollectionAndClosureEmitter >> emitVerifiedLiteralPtrAt: litIdx prefix: p
 	hdr32 := self emitLoadHeader32FromPtr: objPtr.
 	notFwd := self emitIsNotForwardedHeader32: hdr32.
 	okBlk := self function appendBlock: prefixString , '_ok'.
-	b condBr: notFwd then: okBlk else: failBlk.
+	b condBrLikely: notFwd trueBlock: okBlk falseBlock: failBlk.
 
 	b positionAtEnd: okBlk.
 	^ objPtr
@@ -769,7 +782,7 @@ LLVMAOTCollectionAndClosureEmitter >> emitWordArrayAdoptIn: wordMissBlk wordCi: 
 	b positionAtEnd: wordMissBlk.
 	isUnres := b icmp: #eq lhs: wordCi rhs: (LLVMValue i32: -1).
 	fmtChkBlk := fn appendBlock: prefixString , '_wfmt'.
-	b condBr: isUnres then: fmtChkBlk else: failBlk.
+	b condBrUnlikely: isUnres trueBlock: fmtChkBlk falseBlock: failBlk.
 
 	b positionAtEnd: fmtChkBlk.
 	fmt := b
@@ -778,7 +791,7 @@ LLVMAOTCollectionAndClosureEmitter >> emitWordArrayAdoptIn: wordMissBlk wordCi: 
 	fmtOff := b sub: fmt and: (LLVMValue i32: 10).
 	isWordFmt := b icmp: #ule lhs: fmtOff rhs: (LLVMValue i32: 1).
 	adoptBlk := fn appendBlock: prefixString , '_wadopt'.
-	b condBr: isWordFmt then: adoptBlk else: failBlk.
+	b condBrUnlikely: isWordFmt trueBlock: adoptBlk falseBlock: failBlk.
 
 	b positionAtEnd: adoptBlk.
 	LLVMAOTRuntimeABI declareTryAdoptWordCiOn: self module.
@@ -790,7 +803,7 @@ LLVMAOTCollectionAndClosureEmitter >> emitWordArrayAdoptIn: wordMissBlk wordCi: 
 				           ci }
 		           name: 'wadopt'.
 	adoptOk := b icmp: #eq lhs: ci rhs: adopted.
-	b condBr: adoptOk then: wordBlk else: failBlk
+	b condBrLikely: adoptOk trueBlock: wordBlk falseBlock: failBlk
 ]
 
 { #category : 'private - collections' }
@@ -820,7 +833,11 @@ LLVMAOTCollectionAndClosureEmitter >> loadHotStateI32At: byteOffset [
 
 	| b |
 	b := self builder.
-	^ b load: LLVMType i32 from: (b gepI8: self vmArg offset: byteOffset) align: 4
+	^ b
+		  load: LLVMType i32
+		  from: (b gepI8: self vmArg offset: byteOffset)
+		  align: 4
+		  tbaa: self module tbaaVmHotStateId
 ]
 
 { #category : 'private - collections' }
@@ -899,7 +916,7 @@ LLVMAOTCollectionAndClosureEmitter >> lowerGenericAtPutRcvr: rv indexVal: ixv st
 	hdr32 := b trunc: hdr64 to: LLVMType i32.
 	ok := b and: (self emitIsNotForwardedHeader32: hdr32) and: (self emitIsMutableHeader32: hdr32).
 	mutBlk := self function appendBlock: 'gap_mut'.
-	b condBr: ok then: mutBlk else: failBlk.
+	b condBrLikely: ok trueBlock: mutBlk falseBlock: failBlk.
 
 	b positionAtEnd: mutBlk.
 	idx0 := self emitZeroBasedIndexFromSmi: ixv.
@@ -945,7 +962,7 @@ LLVMAOTCollectionAndClosureEmitter >> lowerGenericAtRcvr: rv indexVal: ixv inDep
 	hdr32 := b trunc: hdr64 to: LLVMType i32.
 	notFwd := self emitIsNotForwardedHeader32: hdr32.
 	okBlk := self function appendBlock: 'gat_ok'.
-	b condBr: notFwd then: okBlk else: failBlk.
+	b condBrLikely: notFwd trueBlock: okBlk falseBlock: failBlk.
 
 	b positionAtEnd: okBlk.
 	idx0 := self emitZeroBasedIndexFromSmi: ixv.
@@ -981,7 +998,7 @@ LLVMAOTCollectionAndClosureEmitter >> lowerGenericSizeRcvr: rv inDepth: inDepth 
 	hdr32 := b trunc: hdr64 to: LLVMType i32.
 	notFwd := self emitIsNotForwardedHeader32: hdr32.
 	okBlk := self function appendBlock: 'gsz_ok'.
-	b condBr: notFwd then: okBlk else: failBlk.
+	b condBrLikely: notFwd trueBlock: okBlk falseBlock: failBlk.
 
 	b positionAtEnd: okBlk.
 	ci := b and: hdr32 and: (LLVMValue i32: LLVMAOTFrameModel spurClassIndexMask).
@@ -1004,16 +1021,22 @@ LLVMAOTCollectionAndClosureEmitter >> lowerGenericSizeRcvr: rv inDepth: inDepth 
 { #category : 'private - points' }
 LLVMAOTCollectionAndClosureEmitter >> lowerMakePointSend: ins inDepth: inDepth nextBlock: nextBlk fallbackBlock: fallbackBlockOrNil [
 
-	| b failBlk y x phdr phdrOk chkBlk fs ptPtr |
+	| b tbaaHdr tbaaPay failBlk y x phdr phdrOk chkBlk fs ptPtr |
 	b := self builder.
+	tbaaHdr := self module tbaaSpurHeaderId.
+	tbaaPay := self module tbaaSpurPayloadId.
 	failBlk := self resolveFailBlock: fallbackBlockOrNil for: ins depth: inDepth.
 	y := self loadStackAt: inDepth.
 	x := self loadStackAt: inDepth - 1.
 
-	phdr := b load: LLVMType i64 from: (b gepI8: self vmArg offset: self targetLayout offPointHeader) align: 8.
+	phdr := b
+		        load: LLVMType i64
+		        from: (b gepI8: self vmArg offset: self targetLayout offPointHeader)
+		        align: 8
+		        tbaa: self module tbaaVmHotStateId.
 	phdrOk := b icmp: #ne lhs: phdr rhs: (LLVMValue i64: 0).
 	chkBlk := self function appendBlock: 'mp_chk'.
-	b condBr: phdrOk then: chkBlk else: failBlk.
+	b condBrLikely: phdrOk trueBlock: chkBlk falseBlock: failBlk.
 
 	b positionAtEnd: chkBlk.
 	self emitCheckPointCoord: x label: 'mpx' failBlock: failBlk.
@@ -1021,9 +1044,9 @@ LLVMAOTCollectionAndClosureEmitter >> lowerMakePointSend: ins inDepth: inDepth n
 
 	fs := self emitEdenAllocBytes: 24 headroom: 0 labelPrefix: 'mp' failBlock: failBlk.
 	ptPtr := b intToPtr: fs type: LLVMType ptr.
-	b store: phdr to: ptPtr align: 8.
-	b store: x to: (b gepI8: ptPtr offset: 8) align: 8.
-	b store: y to: (b gepI8: ptPtr offset: 16) align: 8.
+	b store: phdr to: ptPtr align: 8 tbaa: tbaaHdr.
+	b store: x to: (b gepI8: ptPtr offset: 8) align: 8 tbaa: tbaaPay.
+	b store: y to: (b gepI8: ptPtr offset: 16) align: 8 tbaa: tbaaPay.
 	self store: fs toStackAt: inDepth - 1.
 	b br: nextBlk
 ]
@@ -1036,12 +1059,16 @@ LLVMAOTCollectionAndClosureEmitter >> lowerPointCoordSend: ins isY: isYBool inDe
 	failBlk := self resolveFailBlock: fallbackBlockOrNil for: ins depth: inDepth.
 	rv := self loadStackAt: inDepth.
 
-	phdr := b load: LLVMType i64 from: (b gepI8: self vmArg offset: self targetLayout offPointHeader) align: 8.
+	phdr := b
+		        load: LLVMType i64
+		        from: (b gepI8: self vmArg offset: self targetLayout offPointHeader)
+		        align: 8
+		        tbaa: self module tbaaVmHotStateId.
 	phdrOk := b icmp: #ne lhs: phdr rhs: (LLVMValue i64: 0).
 	ptrOk := b icmp: #eq lhs: (b and: rv and: (LLVMValue i64: LLVMAOTFrameModel spurTagMask)) rhs: (LLVMValue i64: 0).
 	ok0 := b and: phdrOk and: ptrOk.
 	chkBlk := self function appendBlock: 'px_chk'.
-	b condBr: ok0 then: chkBlk else: failBlk.
+	b condBrLikely: ok0 trueBlock: chkBlk falseBlock: failBlk.
 
 	b positionAtEnd: chkBlk.
 	rPtr := b intToPtr: rv type: LLVMType ptr.
@@ -1052,13 +1079,13 @@ LLVMAOTCollectionAndClosureEmitter >> lowerPointCoordSend: ins isY: isYBool inDe
 	isPt := b icmp: #eq lhs: ci rhs: pCi.
 	okLd := b and: notFwd and: isPt.
 	ldBlk := self function appendBlock: 'px_ld'.
-	b condBr: okLd then: ldBlk else: failBlk.
+	b condBrLikely: okLd trueBlock: ldBlk falseBlock: failBlk.
 
 	b positionAtEnd: ldBlk.
 	slotOff := isYBool
 		           ifTrue: [ 16 ]
 		           ifFalse: [ 8 ].
-	coord := b load: LLVMType i64 from: (b gepI8: rPtr offset: slotOff) align: 8.
+	coord := b load: LLVMType i64 from: (b gepI8: rPtr offset: slotOff) align: 8 tbaa: self module tbaaSpurPayloadId.
 	self store: coord toStackAt: inDepth.
 	b br: nextBlk
 ]
@@ -1113,7 +1140,7 @@ LLVMAOTCollectionAndClosureEmitter >> lowerSpecializedAtPut: typeStr rcvr: rv in
 	hdr64 := self emitLoadHeader64FromPtr: rPtr.
 	hdr32 := b trunc: hdr64 to: LLVMType i32.
 	mutBlk := self function appendBlock: 'sap_mut'.
-	b condBr: (self emitIsMutableHeader32: hdr32) then: mutBlk else: failBlk.
+	b condBrLikely: (self emitIsMutableHeader32: hdr32) trueBlock: mutBlk falseBlock: failBlk.
 
 	b positionAtEnd: mutBlk.
 	ns := self emitSpurNumSlotsForPtr: rPtr header64: hdr64.

@@ -102,7 +102,8 @@ LLVMAOTRuntimeABI class >> emitStackLimitOrWasmHeartbeatCheckOn: builder module:
 	 On Wasm (`isWasm`), decrement global `@ioHeartbeatPollCountdown` by `stepInt` and OR `(< 0)` with non-volatile `stackLimitPtr` check;
 	 on native, emit volatile `load volatile ptr` from `stackLimitPtr`."
 
-	| lim ovf |
+	| tbaaVm lim ovf |
+	tbaaVm := mod ifNotNil: [ mod tbaaVmHotStateId ].
 	targetLayout isWasm ifTrue: [
 		| hbGlobal hbc hbd hbdue |
 		hbGlobal := mod
@@ -113,10 +114,10 @@ LLVMAOTRuntimeABI class >> emitStackLimitOrWasmHeartbeatCheckOn: builder module:
 		hbd := builder sub: hbc and: (LLVMValue i32: stepInt).
 		builder store: hbd to: hbGlobal align: 4.
 		hbdue := builder icmp: #slt lhs: hbd rhs: (LLVMValue i32: 0).
-		lim := builder load: LLVMType ptr from: limPtr align: 8.
+		lim := builder load: LLVMType ptr from: limPtr align: 8 tbaa: tbaaVm.
 		ovf := builder icmp: #ult lhs: spCur rhs: lim.
 		^ builder or: hbdue and: ovf ].
-	lim := builder loadVolatile: LLVMType ptr from: limPtr align: 8.
+	lim := builder loadVolatile: LLVMType ptr from: limPtr align: 8 tbaa: tbaaVm.
 	^ builder icmp: #ult lhs: spCur rhs: lim
 ]
 
@@ -140,6 +141,190 @@ LLVMAOTRuntimeABI class >> fnv1a64ForHeaderOop: headerOop bytecodes: aByteArray 
 	aByteArray do: [ :b |
 		h := ((h bitXor: b) * prime) bitAnd: mask ].
 	^ h
+]
+
+{ #category : 'hashing' }
+LLVMAOTRuntimeABI class >> immediateOopFor: anObject [
+	"Return the exact 64-bit unsigned Spur64 immediate Oop for SmallInteger, Character, or SmallFloat64, or nil for heap objects."
+
+	(anObject isKindOf: SmallInteger) ifTrue: [
+		^ ((anObject bitShift: 3) bitOr: LLVMAOTFrameModel spurSmiTag)
+			  bitAnd: 16rFFFFFFFFFFFFFFFF ].
+	(anObject isKindOf: Character) ifTrue: [
+		^ ((anObject codePoint bitShift: 3) bitOr: LLVMAOTFrameModel spurCharTag)
+			  bitAnd: 16rFFFFFFFFFFFFFFFF ].
+	(self isSmallFloat64Object: anObject) ifTrue: [
+		^ self smallFloat64OopFor: anObject ].
+	^ nil
+]
+
+{ #category : 'hashing' }
+LLVMAOTRuntimeABI class >> isImmediateObject: anObject [
+
+	^ (anObject isKindOf: SmallInteger)
+		  or: [ (anObject isKindOf: Character)
+		  or: [ self isSmallFloat64Object: anObject ] ]
+]
+
+{ #category : 'hashing' }
+LLVMAOTRuntimeABI class >> isSmallFloat64Object: anObject [
+
+	| sfClass |
+	anObject ifNil: [ ^ false ].
+	sfClass := Smalltalk globals at: #SmallFloat64 ifAbsent: [ nil ].
+	sfClass ifNotNil: [ ^ anObject class == sfClass ].
+	^ anObject class name == #SmallFloat64
+]
+
+{ #category : 'hashing' }
+LLVMAOTRuntimeABI class >> smallFloat64OopFor: aSmallFloat [
+	"Encode a SmallFloat64 into its exact 64-bit unsigned Spur64 immediate Oop (+0.0 -> 4, -0.0 -> 12)."
+
+	| hi lo ieee64 rot subv |
+	hi := (aSmallFloat at: 1) bitAnd: 16rFFFFFFFF.
+	lo := (aSmallFloat at: 2) bitAnd: 16rFFFFFFFF.
+	ieee64 := (hi bitShift: 32) bitOr: lo.
+	rot := ((ieee64 bitShift: 1) bitAnd: 16rFFFFFFFFFFFFFFFF)
+		       bitOr: (ieee64 bitShift: -63).
+	rot <= 1 ifTrue: [
+		^ ((rot bitShift: 3) bitOr: LLVMAOTFrameModel spurSmallFloatTag)
+			  bitAnd: 16rFFFFFFFFFFFFFFFF ].
+	subv := (rot - LLVMAOTFrameModel spurSmallFloatBiasShift53)
+		        bitAnd: 16rFFFFFFFFFFFFFFFF.
+	^ ((subv bitShift: 3) bitOr: LLVMAOTFrameModel spurSmallFloatTag)
+		  bitAnd: 16rFFFFFFFFFFFFFFFF
+]
+
+{ #category : 'hashing' }
+LLVMAOTRuntimeABI class >> spurNumSlotsFor: anObject [
+	"Compute the exact Spur64 64-bit slot count for any heap object matching the Spur object header numSlots."
+
+	| cls spec |
+	cls := anObject class.
+	spec := cls instSpec.
+	spec <= 5 ifTrue: [ ^ cls instSize + anObject basicSize ].
+	spec = 9 ifTrue: [ ^ anObject basicSize ].
+	(spec between: 10 and: 11) ifTrue: [ ^ (anObject basicSize + 1) // 2 ].
+	(spec between: 12 and: 15) ifTrue: [ ^ (anObject basicSize + 3) // 4 ].
+	(spec between: 16 and: 31) ifTrue: [ ^ (anObject basicSize + 7) // 8 ].
+	^ cls instSize + anObject basicSize
+]
+
+{ #category : 'hashing' }
+LLVMAOTRuntimeABI class >> literalHashForMethod: aCompiledMethod [
+	"Compute the exact GC-invariant 64-bit FNV-1a literal hash matching pharo-vm C `llvmir_aot_compute_lit_hash`."
+
+	| h prime mask feedByte feedU32 feedU64 rawBasicAt numLits |
+	(aCompiledMethod notNil and: [ aCompiledMethod isCompiledMethod ]) ifFalse: [ ^ 0 ].
+	h := 16rCBF29CE484222325.
+	prime := 16r100000001B3.
+	mask := 16rFFFFFFFFFFFFFFFF.
+	feedByte := [ :b |
+		h := ((h bitXor: (b bitAnd: 16rFF)) * prime) bitAnd: mask ].
+	feedU32 := [ :v |
+		| u32 |
+		u32 := v bitAnd: 16rFFFFFFFF.
+		0 to: 3 do: [ :shiftIdx |
+			feedByte value: (u32 bitShift: shiftIdx * -8) ] ].
+	feedU64 := [ :v |
+		| u64 |
+		u64 := v bitAnd: mask.
+		0 to: 7 do: [ :shiftIdx |
+			feedByte value: (u64 bitShift: shiftIdx * -8) ] ].
+	rawBasicAt := Object >> #basicAt:.
+
+	numLits := aCompiledMethod numLiterals.
+	feedU32 value: numLits.
+
+	1 to: numLits do: [ :i |
+		| lit handled immOop spec |
+		lit := aCompiledMethod literalAt: i.
+		handled := false.
+		immOop := self immediateOopFor: lit.
+		immOop ifNotNil: [
+			feedByte value: 16r01.
+			feedU64 value: immOop.
+			handled := true ].
+		handled ifFalse: [
+			spec := lit class instSpec.
+			(spec between: 16 and: 23) ifTrue: [
+				| byteLen limit useRawAt |
+				byteLen := lit basicSize.
+				feedByte value: 16r02.
+				feedU32 value: byteLen.
+				limit := byteLen min: 65536.
+				useRawAt := (lit class lookupSelector: #basicAt:) ~~ rawBasicAt.
+				1 to: limit do: [ :k |
+					feedByte value: (useRawAt
+							 ifTrue: [ rawBasicAt valueWithReceiver: lit arguments: { k } ]
+							 ifFalse: [ lit basicAt: k ]) ].
+				handled := true ] ].
+		handled ifFalse: [
+			(spec between: 10 and: 11) ifTrue: [
+				| wordLen limit useRawAt |
+				wordLen := lit basicSize.
+				feedByte value: 16r06.
+				feedU32 value: wordLen.
+				limit := wordLen min: 16384.
+				useRawAt := (lit class lookupSelector: #basicAt:) ~~ rawBasicAt.
+				1 to: limit do: [ :k |
+					feedU32 value: (useRawAt
+							 ifTrue: [ rawBasicAt valueWithReceiver: lit arguments: { k } ]
+							 ifFalse: [ lit basicAt: k ]) ].
+				handled := true ] ].
+		(handled not and: [ i = numLits ]) ifTrue: [
+			(spec <= 5 and: [ (self spurNumSlotsFor: lit) >= 2 ]) ifTrue: [
+				| val |
+				val := lit class instSize >= 2
+					       ifTrue: [ lit instVarAt: 2 ]
+					       ifFalse: [ lit basicAt: 2 - lit class instSize ].
+				(val notNil and: [ (self isImmediateObject: val) not ]) ifTrue: [
+					feedByte value: 16r04.
+					feedU32 value: (val basicIdentityHash bitAnd: LLVMAOTFrameModel spurClassIndexMask).
+					handled := true ] ] ].
+		(handled not and: [ i = (numLits - 1) ]) ifTrue: [
+			(spec <= 5 and: [ (self spurNumSlotsFor: lit) >= 2 ]) ifTrue: [
+				| sel |
+				sel := lit class instSize >= 2
+					       ifTrue: [ lit instVarAt: 2 ]
+					       ifFalse: [ lit basicAt: 2 - lit class instSize ].
+				(sel notNil and: [ (self isImmediateObject: sel) not ]) ifTrue: [
+					| selSpec |
+					selSpec := sel class instSpec.
+					(selSpec between: 16 and: 23)
+						ifTrue: [
+							| selLen limit useRawAt |
+							selLen := sel basicSize.
+							feedByte value: 16r03.
+							feedU32 value: selLen.
+							limit := selLen min: 65536.
+							useRawAt := (sel class lookupSelector: #basicAt:) ~~ rawBasicAt.
+							1 to: limit do: [ :k |
+								feedByte value: (useRawAt
+										 ifTrue: [ rawBasicAt valueWithReceiver: sel arguments: { k } ]
+										 ifFalse: [ sel basicAt: k ]) ].
+							handled := true ]
+						ifFalse: [
+							(selSpec between: 10 and: 11) ifTrue: [
+								| selWordLen limit useRawAt |
+								selWordLen := sel basicSize.
+								feedByte value: 16r07.
+								feedU32 value: selWordLen.
+								limit := selWordLen min: 16384.
+								useRawAt := (sel class lookupSelector: #basicAt:) ~~ rawBasicAt.
+								1 to: limit do: [ :k |
+									feedU32 value: (useRawAt
+											 ifTrue: [ rawBasicAt valueWithReceiver: sel arguments: { k } ]
+											 ifFalse: [ sel basicAt: k ]) ].
+								handled := true ] ] ] ] ].
+		handled ifFalse: [
+			feedByte value: 16r05.
+			feedU32 value: (lit class basicIdentityHash bitAnd: LLVMAOTFrameModel spurClassIndexMask).
+			feedU32 value: (self spurNumSlotsFor: lit) ] ].
+
+	^ h = 0
+		  ifTrue: [ 1 ]
+		  ifFalse: [ h ]
 ]
 
 { #category : 'formatting' }
@@ -182,27 +367,28 @@ LLVMAOTRuntimeABI class >> sanitizeFunctionNameFor: aMethodOrSpec hashHex: aHash
 LLVMAOTRuntimeABI class >> emitReloadOn: builder fp: fpVal spBase: spBasePtr methodSlot: methodSlot rcvrSlot: rcvrSlot tempSlots: tempSlots stackSlots: stackSlots numArgs: numArgs stackDepth: reloadDepth [
 	"Reload all live Oops from the StackPage after a safepoint (send/events/GC/become)."
 
-	| mPtr newM rPtr newR |
+	| tbaaSf mPtr newM rPtr newR |
+	tbaaSf := builder currentModule ifNotNil: [ :m | m tbaaStackFrameId ].
 	mPtr := builder gepI8: fpVal offset: LLVMAOTFrameModel foxMethod.
-	newM := builder load: LLVMType i64 from: mPtr align: 8.
+	newM := builder load: LLVMType i64 from: mPtr align: 8 tbaa: tbaaSf.
 	builder store: newM to: methodSlot align: 8.
 
 	rPtr := builder gepI8: fpVal offset: LLVMAOTFrameModel foxIFReceiver.
-	newR := builder load: LLVMType i64 from: rPtr align: 8.
+	newR := builder load: LLVMType i64 from: rPtr align: 8 tbaa: tbaaSf.
 	builder store: newR to: rcvrSlot align: 8.
 
 	0 to: tempSlots size - 1 do: [ :ti |
 		| tOff tPtr tVal |
 		tOff := LLVMAOTFrameModel tempFpOffset: ti numArgs: numArgs.
 		tPtr := builder gepI8: fpVal offset: tOff.
-		tVal := builder load: LLVMType i64 from: tPtr align: 8.
+		tVal := builder load: LLVMType i64 from: tPtr align: 8 tbaa: tbaaSf.
 		builder store: tVal to: (tempSlots at: ti + 1) align: 8 ].
 
 	0 to: reloadDepth - 1 do: [ :s |
 		| sOff sPtr sVal |
 		sOff := LLVMAOTFrameModel stackSlotOffsetFromSpBase: s.
 		sPtr := builder gepI8: spBasePtr offset: sOff.
-		sVal := builder load: LLVMType i64 from: sPtr align: 8.
+		sVal := builder load: LLVMType i64 from: sPtr align: 8 tbaa: tbaaSf.
 		builder store: sVal to: (stackSlots at: s + 1) align: 8 ]
 ]
 
@@ -210,12 +396,14 @@ LLVMAOTRuntimeABI class >> emitReloadOn: builder fp: fpVal spBase: spBasePtr met
 LLVMAOTRuntimeABI class >> emitSpillStackOn: builder spBase: spBasePtr stackSlots: stackSlots depth: curDepth [
 	"Spill expression stack slots 0..curDepth-1 to StackPage and return current %sp ptr."
 
+	| tbaaSf |
+	tbaaSf := builder currentModule ifNotNil: [ :m | m tbaaStackFrameId ].
 	0 to: curDepth - 1 do: [ :s |
 		| val off dstPtr |
 		val := builder load: LLVMType i64 from: (stackSlots at: s + 1) align: 8.
 		off := LLVMAOTFrameModel stackSlotOffsetFromSpBase: s.
 		dstPtr := builder gepI8: spBasePtr offset: off.
-		builder store: val to: dstPtr align: 8 ].
+		builder store: val to: dstPtr align: 8 tbaa: tbaaSf ].
 	curDepth = 0 ifTrue: [ ^ spBasePtr ].
 	^ builder
 		  gepI8: spBasePtr
@@ -226,19 +414,22 @@ LLVMAOTRuntimeABI class >> emitSpillStackOn: builder spBase: spBasePtr stackSlot
 LLVMAOTRuntimeABI class >> emitSpillTempsOn: builder fp: fpVal tempSlots: tempSlots numArgs: numArgs [
 	"Spill all temp/arg allocas back to their exact StackPage frame offsets."
 
+	| tbaaSf |
+	tbaaSf := builder currentModule ifNotNil: [ :m | m tbaaStackFrameId ].
 	0 to: tempSlots size - 1 do: [ :ti |
 		| val off dstPtr |
 		val := builder load: LLVMType i64 from: (tempSlots at: ti + 1) align: 8.
 		off := LLVMAOTFrameModel tempFpOffset: ti numArgs: numArgs.
 		dstPtr := builder gepI8: fpVal offset: off.
-		builder store: val to: dstPtr align: 8 ]
+		builder store: val to: dstPtr align: 8 tbaa: tbaaSf ]
 ]
 
 { #category : 'lowering helpers' }
 LLVMAOTRuntimeABI class >> emitDirectBailoutOn: builder vm: vmArg fp: fpArg spBase: spBasePtr methodSlot: methodSlot tempSlots: tempSlots stackSlots: stackSlots numArgs: numArgs bcStart: bcStart pc: curPc depth: curDepth layout: layout [
 	"Spill frame state to StackPage, populate st->out_{ip,sp,fp,method,tos}, and return AOT_BAILOUT_SENTINEL (7)."
 
-	| spCur curMethod methodPtr bailIp outIpPtr outSpPtr outFpPtr outMethodPtr outTosPtr |
+	| tbaaVm spCur curMethod methodPtr bailIp outIpPtr outSpPtr outFpPtr outMethodPtr outTosPtr |
+	tbaaVm := builder currentModule ifNotNil: [ :m | m tbaaVmHotStateId ].
 	self
 		emitSpillTempsOn: builder
 		fp: fpArg
@@ -254,15 +445,15 @@ LLVMAOTRuntimeABI class >> emitDirectBailoutOn: builder vm: vmArg fp: fpArg spBa
 	bailIp := builder gepI8: methodPtr offset: bcStart + curPc.
 
 	outIpPtr := builder gepI8: vmArg offset: layout offOutIp.
-	builder store: bailIp to: outIpPtr align: 8.
+	builder store: bailIp to: outIpPtr align: 8 tbaa: tbaaVm.
 	outSpPtr := builder gepI8: vmArg offset: layout offOutSp.
-	builder store: spCur to: outSpPtr align: 8.
+	builder store: spCur to: outSpPtr align: 8 tbaa: tbaaVm.
 	outFpPtr := builder gepI8: vmArg offset: layout offOutFp.
-	builder store: fpArg to: outFpPtr align: 8.
+	builder store: fpArg to: outFpPtr align: 8 tbaa: tbaaVm.
 	outMethodPtr := builder gepI8: vmArg offset: layout offOutMethod.
-	builder store: curMethod to: outMethodPtr align: 8.
+	builder store: curMethod to: outMethodPtr align: 8 tbaa: tbaaVm.
 	outTosPtr := builder gepI8: vmArg offset: layout offOutTos.
-	builder store: (LLVMValue i64: 0) to: outTosPtr align: 8.
+	builder store: (LLVMValue i64: 0) to: outTosPtr align: 8 tbaa: tbaaVm.
 	builder ret: (LLVMValue i64: layout aotBailoutSentinel)
 ]
 
@@ -606,7 +797,7 @@ LLVMAOTRuntimeABI class >> emitEncodeSmallFloat64On: builder function: fn value:
 	chkZBlk := fn appendBlock: 'sf_chkz'.
 	zeroBlk := fn appendBlock: 'sf_zero'.
 	okBlk := fn appendBlock: 'sf_ok'.
-	builder condBr: inRng then: fastBlk else: chkZBlk.
+	builder condBrLikely: inRng trueBlock: fastBlk falseBlock: chkZBlk.
 
 	builder positionAtEnd: fastBlk.
 	fsh := builder shl: subv by: (LLVMValue i64: 3).
@@ -621,8 +812,8 @@ LLVMAOTRuntimeABI class >> emitEncodeSmallFloat64On: builder function: fn value:
 			        ((branchOrNil == true or: [ branchOrNil == false ]) and: [ fn module notNil ])
 				        ifTrue: [
 					        branchOrNil == true
-						        ifTrue: [ fn module addBranchWeightsLikely: 2000 unlikely: 1 ]
-						        ifFalse: [ fn module addBranchWeightsLikely: 1 unlikely: 2000 ] ]
+						        ifTrue: [ fn module ensureLikelyBranchWeightsId ]
+						        ifFalse: [ fn module ensureUnlikelyBranchWeightsId ] ]
 				        ifFalse: [ nil ] ].
 	builder condBr: isZ then: zeroBlk else: failBlock branchWeights: bwId.
 
@@ -643,7 +834,9 @@ LLVMAOTRuntimeABI class >> emitEncodeSmallFloat64On: builder function: fn value:
 LLVMAOTRuntimeABI class >> emitIsBoxedFloatOn: builder function: fn value: oopVal allowSmi: allowSmiBool checkSmiExact: checkSmiExactBool failBlock: failBlock [
 	"Unbox SmallFloat64 (tag == 4), BoxedFloat64 (tag == 0, ci == 34, double at [ptr + 8]), or optionally SmallInteger (tag == 1, optionally checked within exact [-2^52, 2^52 - 1]) to an IEEE-754 double LLVMValue."
 
-	| tag isSf sfBlk notSfBlk bChkBlk boxBlk doneBlk dSf isPtr smiChkBlk boxPtr bhdr bci isBf dblPtr dBox phiIncoming |
+	| tbaaHdr tbaaPay tag isSf sfBlk notSfBlk bChkBlk boxBlk doneBlk dSf isPtr smiChkBlk boxPtr bhdr bci isBf dblPtr dBox phiIncoming |
+	tbaaHdr := fn module ifNotNil: [ :m | m tbaaSpurHeaderId ].
+	tbaaPay := fn module ifNotNil: [ :m | m tbaaSpurPayloadId ].
 	tag := builder and: oopVal and: (LLVMValue i64: LLVMAOTFrameModel spurTagMask).
 	isSf := builder icmp: #eq lhs: tag rhs: (LLVMValue i64: LLVMAOTFrameModel spurSmallFloatTag).
 	sfBlk := fn appendBlock: 'uf_sf'.
@@ -651,7 +844,7 @@ LLVMAOTRuntimeABI class >> emitIsBoxedFloatOn: builder function: fn value: oopVa
 	bChkBlk := fn appendBlock: 'uf_bchk'.
 	boxBlk := fn appendBlock: 'uf_box'.
 	doneBlk := fn appendBlock: 'uf_dn'.
-	builder condBr: isSf then: sfBlk else: notSfBlk.
+	builder condBrLikely: isSf trueBlock: sfBlk falseBlock: notSfBlk.
 
 	builder positionAtEnd: sfBlk.
 	dSf := self emitDecodeSmallFloat64On: builder value: oopVal.
@@ -666,14 +859,14 @@ LLVMAOTRuntimeABI class >> emitIsBoxedFloatOn: builder function: fn value: oopVa
 
 	builder positionAtEnd: bChkBlk.
 	boxPtr := builder intToPtr: oopVal type: LLVMType ptr.
-	bhdr := builder load: LLVMType i32 from: boxPtr align: 4.
+	bhdr := builder load: LLVMType i32 from: boxPtr align: 4 tbaa: tbaaHdr.
 	bci := builder and: bhdr and: (LLVMValue i32: LLVMAOTFrameModel spurClassIndexMask).
 	isBf := builder icmp: #eq lhs: bci rhs: (LLVMValue i32: LLVMAOTFrameModel spurClassFloatIndex).
-	builder condBr: isBf then: boxBlk else: failBlock.
+	builder condBrLikely: isBf trueBlock: boxBlk falseBlock: failBlock.
 
 	builder positionAtEnd: boxBlk.
 	dblPtr := builder gepI8: boxPtr offset: 8.
-	dBox := builder load: LLVMType double from: dblPtr align: 8.
+	dBox := builder load: LLVMType double from: dblPtr align: 8 tbaa: tbaaPay.
 	builder br: doneBlk.
 
 	phiIncoming := OrderedCollection
@@ -685,7 +878,7 @@ LLVMAOTRuntimeABI class >> emitIsBoxedFloatOn: builder function: fn value: oopVa
 		smiBlk := fn appendBlock: 'uf_smi'.
 		builder positionAtEnd: smiChkBlk.
 		isSmi := builder icmp: #eq lhs: tag rhs: (LLVMValue i64: LLVMAOTFrameModel spurSmiTag).
-		builder condBr: isSmi then: smiBlk else: failBlock.
+		builder condBrLikely: isSmi trueBlock: smiBlk falseBlock: failBlock.
 
 		builder positionAtEnd: smiBlk.
 		kv := builder ashr: oopVal by: (LLVMValue i64: 3).
@@ -695,7 +888,7 @@ LLVMAOTRuntimeABI class >> emitIsBoxedFloatOn: builder function: fn value: oopVa
 			scvBlk := fn appendBlock: 'uf_scv'.
 			koff := builder add: kv and: (LLVMValue i64: LLVMAOTFrameModel f64ExactIntBias).
 			kok := builder icmp: #ult lhs: koff rhs: (LLVMValue i64: LLVMAOTFrameModel f64ExactIntLimit).
-			builder condBr: kok then: scvBlk else: failBlock.
+			builder condBrLikely: kok trueBlock: scvBlk falseBlock: failBlock.
 			builder positionAtEnd: scvBlk.
 			smiEndBlk := scvBlk ].
 		dSmi := builder sitofp: kv to: LLVMType double.
@@ -736,20 +929,25 @@ LLVMAOTRuntimeABI class >> emitIsBoxedFloatOn: builder function: fn value: oopVa
 LLVMAOTRuntimeABI class >> emitNeedsWriteBarrierOn: builder function: fn layout: layout vm: vmArg receiver: rcvrVal header32: hdr32Val value: storedVal [
 	"Emit Spur64 write-barrier predicate returning i1 (skips young receivers, skips immediates on non-PermSpace, unconditionally triggers on PermSpace, checks old->new & unremembered)."
 
-	| curBlock smask omask pstart ra rold rperm chkSlow slowBlk doneBlk nmask nstart vt vp va vnew vlo vInNew hdr32 rem notRem c1 c2 c3 c4 |
+	| tbaaVm tbaaHdr curBlock smask omask pstart ra rold rperm chkSlow slowBlk doneBlk nmask nstart vt vp va vnew vlo vInNew hdr32 rem notRem c1 c2 c3 c4 |
+	tbaaVm := fn module ifNotNil: [ :m | m tbaaVmHotStateId ].
+	tbaaHdr := fn module ifNotNil: [ :m | m tbaaSpurHeaderId ].
 	curBlock := builder currentBlock.
 	smask := builder
 		         load: LLVMType i64
 		         from: (builder gepI8: vmArg offset: layout offSpaceMaskToUse)
-		         align: 8.
+		         align: 8
+		         tbaa: tbaaVm.
 	omask := builder
 		         load: LLVMType i64
 		         from: (builder gepI8: vmArg offset: layout offOldSpaceMask)
-		         align: 8.
+		         align: 8
+		         tbaa: tbaaVm.
 	pstart := builder
 		          load: LLVMType i64
 		          from: (builder gepI8: vmArg offset: layout offPermSpaceStart)
-		          align: 8.
+		          align: 8
+		          tbaa: tbaaVm.
 	ra := builder and: rcvrVal and: smask.
 	rold := builder icmp: #eq lhs: ra rhs: omask.
 	rperm := builder icmp: #uge lhs: rcvrVal rhs: pstart.
@@ -757,17 +955,19 @@ LLVMAOTRuntimeABI class >> emitNeedsWriteBarrierOn: builder function: fn layout:
 
 	slowBlk := fn appendBlock: 'wb_slow'.
 	doneBlk := fn appendBlock: 'wb_done'.
-	builder condBr: chkSlow then: slowBlk else: doneBlk.
+	builder condBrUnlikely: chkSlow trueBlock: slowBlk falseBlock: doneBlk.
 
 	builder positionAtEnd: slowBlk.
 	nmask := builder
 		         load: LLVMType i64
 		         from: (builder gepI8: vmArg offset: layout offNewSpaceMask)
-		         align: 8.
+		         align: 8
+		         tbaa: tbaaVm.
 	nstart := builder
 		          load: LLVMType i64
 		          from: (builder gepI8: vmArg offset: layout offNewSpaceStart)
-		          align: 8.
+		          align: 8
+		          tbaa: tbaaVm.
 	vt := builder and: storedVal and: (LLVMValue i64: LLVMAOTFrameModel spurTagMask).
 	vp := builder icmp: #eq lhs: vt rhs: (LLVMValue i64: 0).
 	va := builder and: storedVal and: smask.
@@ -778,7 +978,8 @@ LLVMAOTRuntimeABI class >> emitNeedsWriteBarrierOn: builder function: fn layout:
 		         builder
 			         load: LLVMType i32
 			         from: (builder intToPtr: rcvrVal type: LLVMType ptr)
-			         align: 4 ].
+			         align: 4
+			         tbaa: tbaaHdr ].
 	rem := builder and: hdr32 and: (LLVMValue i32: LLVMAOTFrameModel spurRememberedBit).
 	notRem := builder icmp: #eq lhs: rem rhs: (LLVMValue i32: 0).
 	c1 := builder and: vp and: rold.
@@ -799,18 +1000,19 @@ LLVMAOTRuntimeABI class >> emitNeedsWriteBarrierOn: builder function: fn layout:
 LLVMAOTRuntimeABI class >> emitSpurNumSlotsOn: builder function: fn objectPtr: objPtr header64: hdr64Val [
 	"Compute exact Spur64 slot count (i64) from 64-bit object header, handling >= 255 overflow word at [objPtr - 8]."
 
-	| hdr64 curBlock nsRaw isOvf ovfBlk joinBlk ovfPtr ovfWord nsOvf |
-	hdr64 := hdr64Val ifNil: [ builder load: LLVMType i64 from: objPtr align: 8 ].
+	| tbaaHdr hdr64 curBlock nsRaw isOvf ovfBlk joinBlk ovfPtr ovfWord nsOvf |
+	tbaaHdr := fn module ifNotNil: [ :m | m tbaaSpurHeaderId ].
+	hdr64 := hdr64Val ifNil: [ builder load: LLVMType i64 from: objPtr align: 8 tbaa: tbaaHdr ].
 	curBlock := builder currentBlock.
 	nsRaw := builder lshr: hdr64 by: (LLVMValue i64: 56).
 	isOvf := builder icmp: #eq lhs: nsRaw rhs: (LLVMValue i64: 255).
 	ovfBlk := fn appendBlock: 'sp_ovf'.
 	joinBlk := fn appendBlock: 'sp_ns'.
-	builder condBr: isOvf then: ovfBlk else: joinBlk.
+	builder condBrUnlikely: isOvf trueBlock: ovfBlk falseBlock: joinBlk.
 
 	builder positionAtEnd: ovfBlk.
 	ovfPtr := builder gepI8: objPtr offset: -8.
-	ovfWord := builder load: LLVMType i64 from: ovfPtr align: 8.
+	ovfWord := builder load: LLVMType i64 from: ovfPtr align: 8 tbaa: tbaaHdr.
 	nsOvf := builder
 		         and: ovfWord
 		         and: (LLVMValue i64: LLVMAOTFrameModel spurOverflowNumSlotsMask).

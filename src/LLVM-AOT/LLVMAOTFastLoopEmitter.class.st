@@ -247,22 +247,24 @@ LLVMAOTFastLoopEmitter >> bytecodesOfCompiledCode: aCompiledCode [
 LLVMAOTFastLoopEmitter >> emitBranchWeightsLikely [
 
 	^ likelyWeightsId ifNil: [
-		  likelyWeightsId := self module addBranchWeightsLikely: 2000 unlikely: 1 ]
+		  likelyWeightsId := self module ensureLikelyBranchWeightsId ]
 ]
 
 { #category : 'private - helpers' }
 LLVMAOTFastLoopEmitter >> emitBranchWeightsUnlikely [
 
 	^ unlikelyWeightsId ifNil: [
-		  unlikelyWeightsId := self module addBranchWeightsLikely: 1 unlikely: 2000 ]
+		  unlikelyWeightsId := self module ensureUnlikelyBranchWeightsId ]
 ]
 
 { #category : 'private - helpers' }
 LLVMAOTFastLoopEmitter >> emitByteSymbolMatch: symOop string: targetString prefix: pfx failBlock: failBlk okBlock: okBlk [
 	"Verify `symOop` is a ByteSymbol/ByteString with exact bytes `targetString` (lengths 3, 7, 12, or 15)."
 
-	| b targetBytes n hdrBlk sa sh sns fmt blen hok cmpBlk cmpCond |
+	| b tbaaHdr tbaaPay targetBytes n hdrBlk sa sh sns fmt blen hok cmpBlk cmpCond |
 	b := self builder.
+	tbaaHdr := self module tbaaSpurHeaderId.
+	tbaaPay := self module tbaaSpurPayloadId.
 	targetBytes := targetString utf8Encoded.
 	n := targetBytes size.
 	(#( 3 7 12 15 ) includes: n) ifFalse: [
@@ -273,8 +275,8 @@ LLVMAOTFastLoopEmitter >> emitByteSymbolMatch: symOop string: targetString prefi
 
 	b positionAtEnd: hdrBlk.
 	sa := b intToPtr: symOop type: LLVMType ptr.
-	sh := b load: LLVMType i32 from: sa align: 4.
-	sns := b load: LLVMType i8 from: (b gepI8: sa offset: 7) align: 1.
+	sh := b load: LLVMType i32 from: sa align: 4 tbaa: tbaaHdr.
+	sns := b load: LLVMType i8 from: (b gepI8: sa offset: 7) align: 1 tbaa: tbaaHdr.
 	fmt := b
 		       and: (b lshr: sh by: (LLVMValue i32: LLVMAOTFrameModel spurFormatShift))
 		       and: (LLVMValue i32: LLVMAOTFrameModel spurFormatMask).
@@ -296,41 +298,41 @@ LLVMAOTFastLoopEmitter >> emitByteSymbolMatch: symOop string: targetString prefi
 		cmpCond := b
 			           and: (b
 					            icmp: #eq
-					            lhs: (b load: LLVMType i16 from: (b gepI8: sa offset: 8) align: 1)
+					            lhs: (b load: LLVMType i16 from: (b gepI8: sa offset: 8) align: 1 tbaa: tbaaPay)
 					            rhs: (LLVMValue i16: (self signedIntFromLEBytes: targetBytes start: 1 count: 2)))
 			           and: (b
 					            icmp: #eq
-					            lhs: (b load: LLVMType i8 from: (b gepI8: sa offset: 10) align: 1)
+					            lhs: (b load: LLVMType i8 from: (b gepI8: sa offset: 10) align: 1 tbaa: tbaaPay)
 					            rhs: (LLVMValue i8: (self signedIntFromLEBytes: targetBytes start: 3 count: 1))) ].
 	n = 7 ifTrue: [
 		cmpCond := b
 			           and: (b
 					            icmp: #eq
-					            lhs: (b load: LLVMType i32 from: (b gepI8: sa offset: 8) align: 1)
+					            lhs: (b load: LLVMType i32 from: (b gepI8: sa offset: 8) align: 1 tbaa: tbaaPay)
 					            rhs: (LLVMValue i32: (self signedIntFromLEBytes: targetBytes start: 1 count: 4)))
 			           and: (b
 					            icmp: #eq
-					            lhs: (b load: LLVMType i32 from: (b gepI8: sa offset: 11) align: 1)
+					            lhs: (b load: LLVMType i32 from: (b gepI8: sa offset: 11) align: 1 tbaa: tbaaPay)
 					            rhs: (LLVMValue i32: (self signedIntFromLEBytes: targetBytes start: 4 count: 4))) ].
 	n = 12 ifTrue: [
 		cmpCond := b
 			           and: (b
 					            icmp: #eq
-					            lhs: (b load: LLVMType i64 from: (b gepI8: sa offset: 8) align: 1)
+					            lhs: (b load: LLVMType i64 from: (b gepI8: sa offset: 8) align: 1 tbaa: tbaaPay)
 					            rhs: (LLVMValue i64: (self signedIntFromLEBytes: targetBytes start: 1 count: 8)))
 			           and: (b
 					            icmp: #eq
-					            lhs: (b load: LLVMType i32 from: (b gepI8: sa offset: 16) align: 1)
+					            lhs: (b load: LLVMType i32 from: (b gepI8: sa offset: 16) align: 1 tbaa: tbaaPay)
 					            rhs: (LLVMValue i32: (self signedIntFromLEBytes: targetBytes start: 9 count: 4))) ].
 	n = 15 ifTrue: [
 		cmpCond := b
 			           and: (b
 					            icmp: #eq
-					            lhs: (b load: LLVMType i64 from: (b gepI8: sa offset: 8) align: 1)
+					            lhs: (b load: LLVMType i64 from: (b gepI8: sa offset: 8) align: 1 tbaa: tbaaPay)
 					            rhs: (LLVMValue i64: (self signedIntFromLEBytes: targetBytes start: 1 count: 8)))
 			           and: (b
 					            icmp: #eq
-					            lhs: (b load: LLVMType i64 from: (b gepI8: sa offset: 15) align: 1)
+					            lhs: (b load: LLVMType i64 from: (b gepI8: sa offset: 15) align: 1 tbaa: tbaaPay)
 					            rhs: (LLVMValue i64: (self signedIntFromLEBytes: targetBytes start: 8 count: 8))) ].
 	b
 		condBr: cmpCond
@@ -359,20 +361,20 @@ LLVMAOTFastLoopEmitter >> emitCheckedSmiBinaryOpIsAdd: isAdd isSub: isSub acc: a
 	b condBr: isSub then: doSub else: doMul branchWeights: self emitBranchWeightsLikely.
 
 	b positionAtEnd: doAdd.
-	ova := b saddWithOverflow: accVal and: e0.
+	ova := b saddWithOverflow64: accVal and: e0.
 	sa := b extractValue: ova index: 0.
 	fa := b extractValue: ova index: 1.
 	b br: ovfJoin.
 
 	b positionAtEnd: doSub.
-	ovs := b ssubWithOverflow: accVal and: e0.
+	ovs := b ssubWithOverflow64: accVal and: e0.
 	ss := b extractValue: ovs index: 0.
 	fs := b extractValue: ovs index: 1.
 	b br: ovfJoin.
 
 	b positionAtEnd: doMul.
 	araw := b ashr: accVal by: (LLVMValue i64: 3).
-	ovm := b smulWithOverflow: araw and: e0.
+	ovm := b smulWithOverflow64: araw and: e0.
 	pm := b extractValue: ovm index: 0.
 	sm := b or: pm and: (LLVMValue i64: 1).
 	fm := b extractValue: ovm index: 1.
@@ -460,14 +462,15 @@ LLVMAOTFastLoopEmitter >> declareFastLoopReturn [
 LLVMAOTFastLoopEmitter >> emitFastLoopReturn: retVal atPc: retPc methodValue: curMethod prefix: pfx [
 	"Return `retVal` directly on an unmarried non-base frame, or delegate to `llvmir_rt_return`."
 
-	| b fn hcPtr hcByte callerFp isFast fastBlk slowBlk mPtr retIp retSp |
+	| b tbaaSf fn hcPtr hcByte callerFp isFast fastBlk slowBlk mPtr retIp retSp |
 	b := self builder.
+	tbaaSf := self module tbaaStackFrameId.
 	fn := self function.
 	self declareFastLoopReturn.
 
 	hcPtr := b gepI8: self fpArg offset: LLVMAOTFrameModel foxIFrameHasContextByteOffset.
-	hcByte := b load: LLVMType i8 from: hcPtr align: 1.
-	callerFp := b load: LLVMType ptr from: self fpArg align: 8.
+	hcByte := b load: LLVMType i8 from: hcPtr align: 1 tbaa: tbaaSf.
+	callerFp := b load: LLVMType ptr from: self fpArg align: 8 tbaa: tbaaSf.
 	isFast := b
 		          and: (b icmp: #eq lhs: hcByte rhs: (LLVMValue i8: 0))
 		          and: (b icmp: #ne lhs: callerFp rhs: LLVMValue nullPtr).
@@ -558,8 +561,10 @@ LLVMAOTFastLoopEmitter >> emitInnerCompiledBlockMatch10: cbOop expectedBytes: ex
 LLVMAOTFastLoopEmitter >> emitInnerCompiledBlockMatch: cbOop expectedBytes: expectedByteArray prefix: pfx failBlock: failBlk okBlock: okBlk [
 	"Verify `cbOop` is a SistaV1 CompiledBlock with `hasPrim == 0` and exact 7- or 10-byte bytecode sequence; answer its `ptr`."
 
-	| b n hdrBlk ca ch cns chd cfmt clen bcs blen ok cmpBlk bcPtr cmpCond |
+	| b tbaaHdr tbaaPay n hdrBlk ca ch cns chd cfmt clen bcs blen ok cmpBlk bcPtr cmpCond |
 	b := self builder.
+	tbaaHdr := self module tbaaSpurHeaderId.
+	tbaaPay := self module tbaaSpurPayloadId.
 	n := expectedByteArray size.
 	(#( 7 10 ) includes: n) ifFalse: [
 		self error: 'Unsupported inner CompiledBlock length ' , n asString ].
@@ -568,9 +573,9 @@ LLVMAOTFastLoopEmitter >> emitInnerCompiledBlockMatch: cbOop expectedBytes: expe
 
 	b positionAtEnd: hdrBlk.
 	ca := b intToPtr: cbOop type: LLVMType ptr.
-	ch := b load: LLVMType i32 from: ca align: 4.
-	cns := b load: LLVMType i8 from: (b gepI8: ca offset: 7) align: 1.
-	chd := b load: LLVMType i64 from: (b gepI8: ca offset: 8) align: 8.
+	ch := b load: LLVMType i32 from: ca align: 4 tbaa: tbaaHdr.
+	cns := b load: LLVMType i8 from: (b gepI8: ca offset: 7) align: 1 tbaa: tbaaHdr.
+	chd := b load: LLVMType i64 from: (b gepI8: ca offset: 8) align: 8 tbaa: tbaaPay.
 	cfmt := b
 		        and: (b lshr: ch by: (LLVMValue i32: LLVMAOTFrameModel spurFormatShift))
 		        and: (LLVMValue i32: LLVMAOTFrameModel spurFormatMask).
@@ -600,8 +605,8 @@ LLVMAOTFastLoopEmitter >> emitInnerCompiledBlockMatch: cbOop expectedBytes: expe
 	n = 10
 		ifTrue: [
 			| q0 h1 |
-			q0 := b load: LLVMType i64 from: bcPtr align: 1.
-			h1 := b load: LLVMType i16 from: (b gepI8: bcPtr offset: 8) align: 1.
+			q0 := b load: LLVMType i64 from: bcPtr align: 1 tbaa: tbaaPay.
+			h1 := b load: LLVMType i16 from: (b gepI8: bcPtr offset: 8) align: 1 tbaa: tbaaPay.
 			cmpCond := b
 				           and: (b
 						            icmp: #eq
@@ -613,8 +618,8 @@ LLVMAOTFastLoopEmitter >> emitInnerCompiledBlockMatch: cbOop expectedBytes: expe
 						            rhs: (LLVMValue i16: (self signedIntFromLEBytes: expectedByteArray start: 9 count: 2))) ]
 		ifFalse: [
 			| w0 w1 |
-			w0 := b load: LLVMType i32 from: bcPtr align: 1.
-			w1 := b load: LLVMType i32 from: (b gepI8: bcPtr offset: 3) align: 1.
+			w0 := b load: LLVMType i32 from: bcPtr align: 1 tbaa: tbaaPay.
+			w1 := b load: LLVMType i32 from: (b gepI8: bcPtr offset: 3) align: 1 tbaa: tbaaPay.
 			cmpCond := b
 				           and: (b
 						            icmp: #eq
@@ -636,13 +641,15 @@ LLVMAOTFastLoopEmitter >> emitInnerCompiledBlockMatch: cbOop expectedBytes: expe
 LLVMAOTFastLoopEmitter >> emitLoadClosurePartsFor: blkOop prefix: pfx [
 	"Extract `{ cbOop. brOop. c0Oop. c1Oop. joinBlk }` from a verified closure `blkOop` (0..2 copied values)."
 
-	| b fn ba cb br ns8 lc0Blk lc1Blk nc0Blk nc1Blk c0Val c1Val c0Phi c1Phi |
+	| b tbaaHdr tbaaPay fn ba cb br ns8 lc0Blk lc1Blk nc0Blk nc1Blk c0Val c1Val c0Phi c1Phi |
 	b := self builder.
+	tbaaHdr := self module tbaaSpurHeaderId.
+	tbaaPay := self module tbaaSpurPayloadId.
 	fn := self function.
 	ba := b intToPtr: blkOop type: LLVMType ptr.
-	cb := b load: LLVMType i64 from: (b gepI8: ba offset: 16) align: 8.
-	br := b load: LLVMType i64 from: (b gepI8: ba offset: 32) align: 8.
-	ns8 := b load: LLVMType i8 from: (b gepI8: ba offset: 7) align: 1.
+	cb := b load: LLVMType i64 from: (b gepI8: ba offset: 16) align: 8 tbaa: tbaaPay.
+	br := b load: LLVMType i64 from: (b gepI8: ba offset: 32) align: 8 tbaa: tbaaPay.
+	ns8 := b load: LLVMType i8 from: (b gepI8: ba offset: 7) align: 1 tbaa: tbaaHdr.
 
 	lc0Blk := fn appendBlock: pfx , '_lc0'.
 	lc1Blk := fn appendBlock: pfx , '_lc1'.
@@ -651,11 +658,11 @@ LLVMAOTFastLoopEmitter >> emitLoadClosurePartsFor: blkOop prefix: pfx [
 	b condBr: (b icmp: #uge lhs: ns8 rhs: (LLVMValue i8: 5)) then: lc0Blk else: nc0Blk.
 
 	b positionAtEnd: lc0Blk.
-	c0Val := b load: LLVMType i64 from: (b gepI8: ba offset: 40) align: 8.
+	c0Val := b load: LLVMType i64 from: (b gepI8: ba offset: 40) align: 8 tbaa: tbaaPay.
 	b condBr: (b icmp: #uge lhs: ns8 rhs: (LLVMValue i8: 6)) then: lc1Blk else: nc1Blk.
 
 	b positionAtEnd: lc1Blk.
-	c1Val := b load: LLVMType i64 from: (b gepI8: ba offset: 48) align: 8.
+	c1Val := b load: LLVMType i64 from: (b gepI8: ba offset: 48) align: 8 tbaa: tbaaPay.
 	b br: nc1Blk.
 
 	b positionAtEnd: nc0Blk.
@@ -688,7 +695,7 @@ LLVMAOTFastLoopEmitter >> emitLoadObjectNumSlotsForPtr: objPtr ns8: ns8Val prefi
 
 	b positionAtEnd: ovBlk.
 	abig := b
-		        and: (b load: LLVMType i64 from: (b gepI8: objPtr offset: -8) align: 8)
+		        and: (b load: LLVMType i64 from: (b gepI8: objPtr offset: -8) align: 8 tbaa: self module tbaaSpurHeaderId)
 		        and: (LLVMValue i64: LLVMAOTFrameModel spurOverflowNumSlotsMask).
 	b br: gotBlk.
 
@@ -708,7 +715,7 @@ LLVMAOTFastLoopEmitter >> emitLoadSpurIdentityHash22FromPtr: objPtr [
 
 	| b hi32 |
 	b := self builder.
-	hi32 := b load: LLVMType i32 from: (b gepI8: objPtr offset: 4) align: 4.
+	hi32 := b load: LLVMType i32 from: (b gepI8: objPtr offset: 4) align: 4 tbaa: self module tbaaSpurHeaderId.
 	^ b and: hi32 and: (LLVMValue i32: LLVMAOTFrameModel spurClassIndexMask)
 ]
 
@@ -718,16 +725,18 @@ LLVMAOTFastLoopEmitter >> emitReloadRemoteTempAndAccFromClosure: blkOop tvByteOf
 	containing `tvOffVal`, verify its remote temp vector `tvRl` is mutable & in-bounds, reload `accRl`
 	from `tvRl + riOffVal`, and check `(accRl & 7) == 1` (`SmallInteger`). Answer `{ tvRl. accRl }`."
 
-	| b fn clBlk ba bh bns8 fmt clOk tvBlk tvRl accBlk accRl isSmi |
+	| b tbaaHdr tbaaPay fn clBlk ba bh bns8 fmt clOk tvBlk tvRl accBlk accRl isSmi |
 	b := self builder.
+	tbaaHdr := self module tbaaSpurHeaderId.
+	tbaaPay := self module tbaaSpurPayloadId.
 	fn := self function.
 	clBlk := fn appendBlock: pfx , '_cl'.
 	self emitHeapPtrCheck: blkOop thenBlock: clBlk failBlock: failBlk.
 
 	b positionAtEnd: clBlk.
 	ba := b intToPtr: blkOop type: LLVMType ptr.
-	bh := b load: LLVMType i32 from: ba align: 4.
-	bns8 := b load: LLVMType i8 from: (b gepI8: ba offset: 7) align: 1.
+	bh := b load: LLVMType i32 from: ba align: 4 tbaa: tbaaHdr.
+	bns8 := b load: LLVMType i8 from: (b gepI8: ba offset: 7) align: 1 tbaa: tbaaHdr.
 	fmt := b
 		       and: (b lshr: bh by: (LLVMValue i32: LLVMAOTFrameModel spurFormatShift))
 		       and: (LLVMValue i32: LLVMAOTFrameModel spurFormatMask).
@@ -742,7 +751,7 @@ LLVMAOTFastLoopEmitter >> emitReloadRemoteTempAndAccFromClosure: blkOop tvByteOf
 	b condBr: clOk then: tvBlk else: failBlk branchWeights: self emitBranchWeightsLikely.
 
 	b positionAtEnd: tvBlk.
-	tvRl := b load: LLVMType i64 from: (b gepI8: ba offset: tvOffVal) align: 8.
+	tvRl := b load: LLVMType i64 from: (b gepI8: ba offset: tvOffVal) align: 8 tbaa: tbaaPay.
 	accBlk := fn appendBlock: pfx , '_acc'.
 	self
 		emitVerifyMutableRemoteTempVector: tvRl
@@ -755,7 +764,8 @@ LLVMAOTFastLoopEmitter >> emitReloadRemoteTempAndAccFromClosure: blkOop tvByteOf
 	accRl := b
 		         load: LLVMType i64
 		         from: (b gepI8: (b intToPtr: tvRl type: LLVMType ptr) offset: riOffVal)
-		         align: 8.
+		         align: 8
+		         tbaa: tbaaPay.
 	isSmi := b
 		         icmp: #eq
 		         lhs: (b and: accRl and: (LLVMValue i64: LLVMAOTFrameModel spurTagMask))
@@ -770,8 +780,10 @@ LLVMAOTFastLoopEmitter >> emitReverifyDictionaryAfterHeartbeat: dictOop expected
 	matching `classIndex` and `tally == preTallyVal`, and reloaded `dict->array` is a non-forwarded pure `Array`
 	with `newArrNs == preArrNsVal` and `newArrHash == preArrHashVal`. Answer `{ darrRl. darrPtrRl }`."
 
-	| b fn hashNz isPtr revDictBlk daRl dhRl dnsRl dtallyRl darrRl dfRl dictOk revArrBlk revHashBlk darrPtrRl newArrHash |
+	| b tbaaHdr tbaaPay fn hashNz isPtr revDictBlk daRl dhRl dnsRl dtallyRl darrRl dfRl dictOk revArrBlk revHashBlk darrPtrRl newArrHash |
 	b := self builder.
+	tbaaHdr := self module tbaaSpurHeaderId.
+	tbaaPay := self module tbaaSpurPayloadId.
 	fn := self function.
 	hashNz := b icmp: #ne lhs: preArrHashVal rhs: (LLVMValue i32: 0).
 	isPtr := b
@@ -783,10 +795,10 @@ LLVMAOTFastLoopEmitter >> emitReverifyDictionaryAfterHeartbeat: dictOop expected
 
 	b positionAtEnd: revDictBlk.
 	daRl := b intToPtr: dictOop type: LLVMType ptr.
-	dhRl := b load: LLVMType i32 from: daRl align: 4.
-	dnsRl := b load: LLVMType i8 from: (b gepI8: daRl offset: 7) align: 1.
-	dtallyRl := b load: LLVMType i64 from: (b gepI8: daRl offset: 8) align: 8.
-	darrRl := b load: LLVMType i64 from: (b gepI8: daRl offset: 16) align: 8.
+	dhRl := b load: LLVMType i32 from: daRl align: 4 tbaa: tbaaHdr.
+	dnsRl := b load: LLVMType i8 from: (b gepI8: daRl offset: 7) align: 1 tbaa: tbaaHdr.
+	dtallyRl := b load: LLVMType i64 from: (b gepI8: daRl offset: 8) align: 8 tbaa: tbaaPay.
+	darrRl := b load: LLVMType i64 from: (b gepI8: daRl offset: 16) align: 8 tbaa: tbaaPay.
 	dfRl := b
 		        and: (b lshr: dhRl by: (LLVMValue i32: LLVMAOTFrameModel spurFormatShift))
 		        and: (LLVMValue i32: LLVMAOTFrameModel spurFormatMask).
@@ -846,12 +858,13 @@ LLVMAOTFastLoopEmitter >> emitPureArrayCheckOn: arrOop maxSlots: maxSlotsInt pre
 
 	b positionAtEnd: hdrBlk.
 	aa := b intToPtr: arrOop type: LLVMType ptr.
-	ahdr := b load: LLVMType i32 from: aa align: 4.
-	ans8 := b load: LLVMType i8 from: (b gepI8: aa offset: 7) align: 1.
+	ahdr := b load: LLVMType i32 from: aa align: 4 tbaa: self module tbaaSpurHeaderId.
+	ans8 := b load: LLVMType i8 from: (b gepI8: aa offset: 7) align: 1 tbaa: self module tbaaSpurHeaderId.
 	expArrCi := b
 		            load: LLVMType i32
 		            from: (b gepI8: self vmArg offset: self targetLayout offAotArrayClassIdx)
-		            align: 4.
+		            align: 4
+		            tbaa: self module tbaaVmHotStateId.
 	fmt := b
 		       and: (b lshr: ahdr by: (LLVMValue i32: LLVMAOTFrameModel spurFormatShift))
 		       and: (LLVMValue i32: LLVMAOTFrameModel spurFormatMask).
@@ -880,18 +893,20 @@ LLVMAOTFastLoopEmitter >> emitPureArrayCheckOn: arrOop maxSlots: maxSlotsInt pre
 LLVMAOTFastLoopEmitter >> emitReloadFrameMethodAndRcvrAndArgsCount: nArgs [
 	"Reload current method, receiver, and the first `nArgs` frame arguments into local allocas after `@llvmir_rt_aot_events`."
 
-	| b mRl rRl |
+	| b tbaaSf mRl rRl |
 	b := self builder.
-	mRl := b load: LLVMType i64 from: (b gepI8: self fpArg offset: LLVMAOTFrameModel foxMethod) align: 8.
+	tbaaSf := self module tbaaStackFrameId.
+	mRl := b load: LLVMType i64 from: (b gepI8: self fpArg offset: LLVMAOTFrameModel foxMethod) align: 8 tbaa: tbaaSf.
 	b store: mRl to: self methodSlot align: 8.
-	rRl := b load: LLVMType i64 from: (b gepI8: self fpArg offset: LLVMAOTFrameModel foxIFReceiver) align: 8.
+	rRl := b load: LLVMType i64 from: (b gepI8: self fpArg offset: LLVMAOTFrameModel foxIFReceiver) align: 8 tbaa: tbaaSf.
 	b store: rRl to: self rcvrSlot align: 8.
 	0 to: nArgs - 1 do: [ :i |
 		| tRl |
 		tRl := b
 			       load: LLVMType i64
 			       from: (b gepI8: self fpArg offset: (LLVMAOTFrameModel tempFpOffset: i numArgs: nArgs))
-			       align: 8.
+			       align: 8
+			       tbaa: tbaaSf.
 		self store: tRl toTempAt: i ].
 	^ { mRl. rRl }
 ]
@@ -900,16 +915,17 @@ LLVMAOTFastLoopEmitter >> emitReloadFrameMethodAndRcvrAndArgsCount: nArgs [
 LLVMAOTFastLoopEmitter >> emitReverifyPureArray: rcvrOop expectedCi: expArrCi expectedSlots: expectedNs prefix: pfx okBlock: okBlk failBlock: failBlk [
 	"Re-check `rcvrOop` after a safepoint/preemption so `becomeForward:` cannot break bounds or element typing."
 
-	| b fn hdrBlk aa ahdr ans8 fmt ci ok nsBlk nsPhi nsEq |
+	| b tbaaHdr fn hdrBlk aa ahdr ans8 fmt ci ok nsBlk nsPhi nsEq |
 	b := self builder.
+	tbaaHdr := self module tbaaSpurHeaderId.
 	fn := self function.
 	hdrBlk := fn appendBlock: pfx , '_revhdr'.
 	self emitHeapPtrCheck: rcvrOop thenBlock: hdrBlk failBlock: failBlk.
 
 	b positionAtEnd: hdrBlk.
 	aa := b intToPtr: rcvrOop type: LLVMType ptr.
-	ahdr := b load: LLVMType i32 from: aa align: 4.
-	ans8 := b load: LLVMType i8 from: (b gepI8: aa offset: 7) align: 1.
+	ahdr := b load: LLVMType i32 from: aa align: 4 tbaa: tbaaHdr.
+	ans8 := b load: LLVMType i8 from: (b gepI8: aa offset: 7) align: 1 tbaa: tbaaHdr.
 	fmt := b
 		       and: (b lshr: ahdr by: (LLVMValue i32: LLVMAOTFrameModel spurFormatShift))
 		       and: (LLVMValue i32: LLVMAOTFrameModel spurFormatMask).
@@ -934,18 +950,21 @@ LLVMAOTFastLoopEmitter >> emitVerifyLeafClosureHeaderAndGetBlock: blkOop expecte
 	with `aotFastFlags` permission for `expNargs`, `minNc <= copied <= maxNc`, and a valid SistaV1 CompiledBlock.
 	Returns `{ blkPtr. blkNs32. cbPtr. bcs32. cbLen32 }`."
 
-	| b fn clBlk ba bh bns bna ci isFcl fclOk cclCi isCcl cclOk clsOk naOk cbOop cbBlk cbPtr cbh cbns cbhd cbfmt okCbHeader nt nc cbLen bcs cbOk prepBlk |
+	| b tbaaVm tbaaHdr tbaaPay fn clBlk ba bh bns bna ci isFcl fclOk cclCi isCcl cclOk clsOk naOk cbOop cbBlk cbPtr cbh cbns cbhd cbfmt okCbHeader nt nc cbLen bcs cbOk prepBlk |
 	b := self builder.
+	tbaaVm := self module tbaaVmHotStateId.
+	tbaaHdr := self module tbaaSpurHeaderId.
+	tbaaPay := self module tbaaSpurPayloadId.
 	fn := self function.
 	clBlk := fn appendBlock: pfx , '_cl'.
 	self emitHeapPtrCheck: blkOop thenBlock: clBlk failBlock: failBlk.
 
 	b positionAtEnd: clBlk.
 	ba := b intToPtr: blkOop type: LLVMType ptr.
-	bh := b load: LLVMType i32 from: ba align: 4.
-	bns := b zext: (b load: LLVMType i8 from: (b gepI8: ba offset: 7) align: 1) to: LLVMType i32.
-	bna := b load: LLVMType i64 from: (b gepI8: ba offset: 24) align: 8.
-	cbOop := b load: LLVMType i64 from: (b gepI8: ba offset: 16) align: 8.
+	bh := b load: LLVMType i32 from: ba align: 4 tbaa: tbaaHdr.
+	bns := b zext: (b load: LLVMType i8 from: (b gepI8: ba offset: 7) align: 1 tbaa: tbaaHdr) to: LLVMType i32.
+	bna := b load: LLVMType i64 from: (b gepI8: ba offset: 24) align: 8 tbaa: tbaaPay.
+	cbOop := b load: LLVMType i64 from: (b gepI8: ba offset: 16) align: 8 tbaa: tbaaPay.
 
 	ci := b and: bh and: (LLVMValue i32: LLVMAOTFrameModel spurClassIndexMask).
 	isFcl := b icmp: #eq lhs: ci rhs: (LLVMValue i32: LLVMAOTFrameModel spurClassFullBlockClosureIndex).
@@ -958,7 +977,8 @@ LLVMAOTFastLoopEmitter >> emitVerifyLeafClosureHeaderAndGetBlock: blkOop expecte
 	cclCi := b
 		         load: LLVMType i32
 		         from: (b gepI8: self vmArg offset: self targetLayout offCleanClosureClassIdx)
-		         align: 4.
+		         align: 4
+		         tbaa: tbaaVm.
 	isCcl := b
 		         and: (b icmp: #ne lhs: cclCi rhs: (LLVMValue i32: 0))
 		         and: (b icmp: #eq lhs: ci rhs: cclCi).
@@ -986,9 +1006,9 @@ LLVMAOTFastLoopEmitter >> emitVerifyLeafClosureHeaderAndGetBlock: blkOop expecte
 
 	b positionAtEnd: cbBlk.
 	cbPtr := b intToPtr: cbOop type: LLVMType ptr.
-	cbh := b load: LLVMType i32 from: cbPtr align: 4.
-	cbns := b load: LLVMType i8 from: (b gepI8: cbPtr offset: 7) align: 1.
-	cbhd := b load: LLVMType i64 from: (b gepI8: cbPtr offset: 8) align: 8.
+	cbh := b load: LLVMType i32 from: cbPtr align: 4 tbaa: tbaaHdr.
+	cbns := b load: LLVMType i8 from: (b gepI8: cbPtr offset: 7) align: 1 tbaa: tbaaHdr.
+	cbhd := b load: LLVMType i64 from: (b gepI8: cbPtr offset: 8) align: 8 tbaa: tbaaPay.
 	cbfmt := b
 		         and: (b lshr: cbh by: (LLVMValue i32: LLVMAOTFrameModel spurFormatShift))
 		         and: (LLVMValue i32: LLVMAOTFrameModel spurFormatMask).
@@ -1032,15 +1052,16 @@ LLVMAOTFastLoopEmitter >> emitVerifyMutableRemoteTempVector: tvOop minSlotIndex:
 
 	b positionAtEnd: hdrBlk.
 	tPtr := b intToPtr: tvOop type: LLVMType ptr.
-	hdr32 := b load: LLVMType i32 from: tPtr align: 4.
-	ns8 := b load: LLVMType i8 from: (b gepI8: tPtr offset: 7) align: 1.
+	hdr32 := b load: LLVMType i32 from: tPtr align: 4 tbaa: self module tbaaSpurHeaderId.
+	ns8 := b load: LLVMType i8 from: (b gepI8: tPtr offset: 7) align: 1 tbaa: self module tbaaSpurHeaderId.
 	fmt := b
 		       and: (b lshr: hdr32 by: (LLVMValue i32: LLVMAOTFrameModel spurFormatShift))
 		       and: (LLVMValue i32: LLVMAOTFrameModel spurFormatMask).
 	pstart := b
 		          load: LLVMType i64
 		          from: (b gepI8: self vmArg offset: self targetLayout offPermSpaceStart)
-		          align: 8.
+		          align: 8
+		          tbaa: self module tbaaVmHotStateId.
 	ok := b
 		      and: (b
 				       and: (b icmp: #ne lhs: (b and: hdr32 and: (LLVMValue i32: LLVMAOTFrameModel spurFwdMask)) rhs: (LLVMValue i32: 0))
@@ -1123,7 +1144,8 @@ LLVMAOTFastLoopEmitter >> emitInjectIntoGuardsFallbackTo: pc0Block [
 	ff := b
 		      load: LLVMType i32
 		      from: (b gepI8: self vmArg offset: self targetLayout offAotFastFlagsPtr)
-		      align: 4.
+		      align: 4
+		      tbaa: self module tbaaVmHotStateId.
 	b
 		condBr: (b icmp: #eq lhs: (b and: ff and: (LLVMValue i32: 74)) rhs: (LLVMValue i32: 74))
 		then: litBlk
@@ -1133,7 +1155,7 @@ LLVMAOTFastLoopEmitter >> emitInjectIntoGuardsFallbackTo: pc0Block [
 	"2. Verify outer literal 0 CompiledBlock and its literal 0 (#value:value:) dynamically."
 	b positionAtEnd: litBlk.
 	mPtr := b intToPtr: self methodArg type: LLVMType ptr.
-	lit0 := b load: LLVMType i64 from: (b gepI8: mPtr offset: (LLVMAOTFrameModel literalByteOffset: 0)) align: 8.
+	lit0 := b load: LLVMType i64 from: (b gepI8: mPtr offset: (LLVMAOTFrameModel literalByteOffset: 0)) align: 8 tbaa: self module tbaaSpurPayloadId.
 	icbPtr := self
 		          emitInnerCompiledBlockMatch10: lit0
 		          expectedBytes: self class injectIntoInnerBlockBytecodes
@@ -1142,7 +1164,7 @@ LLVMAOTFastLoopEmitter >> emitInjectIntoGuardsFallbackTo: pc0Block [
 		          okBlock: litSymBlk.
 
 	b positionAtEnd: litSymBlk.
-	icbLit0 := b load: LLVMType i64 from: (b gepI8: icbPtr offset: (LLVMAOTFrameModel literalByteOffset: 0)) align: 8.
+	icbLit0 := b load: LLVMType i64 from: (b gepI8: icbPtr offset: (LLVMAOTFrameModel literalByteOffset: 0)) align: 8 tbaa: self module tbaaSpurPayloadId.
 	self
 		emitByteSymbolMatch: icbLit0
 		string: 'value:value:'
@@ -1180,7 +1202,7 @@ LLVMAOTFastLoopEmitter >> emitInjectIntoGuardsFallbackTo: pc0Block [
 	cbLen := clInfo fifth.
 
 	"4. Match exact 4-byte binary SmallInteger block: acc+x, x+acc, acc-x, acc*x, x*acc; otherwise fall through to general pure-leaf scan."
-	w0 := b load: LLVMType i32 from: (b gepI8: cbPtr offset: (b zext: bcs to: LLVMType i64)) align: 1.
+	w0 := b load: LLVMType i32 from: (b gepI8: cbPtr offset: (b zext: bcs to: LLVMType i64)) align: 1 tbaa: self module tbaaSpurPayloadId.
 	isAdd := b
 		         or: (b icmp: #eq lhs: w0 rhs: (LLVMValue i32: 1583366464))
 		         and: (b icmp: #eq lhs: w0 rhs: (LLVMValue i32: 1583366209)).
@@ -1276,7 +1298,8 @@ LLVMAOTFastLoopEmitter >> emitInjectIntoPureLeafLoopFrom: leafChkBlk guards: gua
 	el := b
 		      load: LLVMType i64
 		      from: (b gepI8: (guards at: #arrPtr) offset: (b add: (b shl: iPhi by: (LLVMValue i64: 3)) and: (LLVMValue i64: 8)))
-		      align: 8.
+		      align: 8
+		      tbaa: self module tbaaSpurPayloadId.
 	evalRes := b
 		           call: 'llvmir_aot_eval_leaf'
 		           returnType: LLVMType i64
@@ -1390,7 +1413,8 @@ LLVMAOTFastLoopEmitter >> emitInjectIntoRegisterLoopFrom: guards pc0Block: pc0Bl
 	el := b
 		      load: LLVMType i64
 		      from: (b gepI8: (b intToPtr: rcvrBody type: LLVMType ptr) offset: (b add: (b shl: iPhi by: (LLVMValue i64: 3)) and: (LLVMValue i64: 8)))
-		      align: 8.
+		      align: 8
+		      tbaa: self module tbaaSpurPayloadId.
 	arithBlk := fn appendBlock: 'fl_inj_p1_arith'.
 	b
 		condBr: (b icmp: #ne lhs: (b and: el and: (LLVMValue i64: 1)) rhs: (LLVMValue i64: 0))
@@ -1453,12 +1477,13 @@ LLVMAOTFastLoopEmitter >> emitDoAccumHeartbeatAtIndex: iPhi spec: spec [
 	b
 		store: (spec at: #accPhi)
 		to: (b gepI8: (b intToPtr: (spec at: #tvPhi) type: LLVMType ptr) offset: (spec at: #riOff))
-		align: 8.
+		align: 8
+		tbaa: self module tbaaSpurPayloadId.
 	nsSmi := spec at: #nsSmi.
 	i1Smi := b or: (b shl: (b addNuw: iPhi and: (LLVMValue i64: 1)) by: (LLVMValue i64: 3)) and: (LLVMValue i64: 1).
-	b store: nsSmi to: (b gepI8: self fpArg offset: (LLVMAOTFrameModel tempFpOffset: 1 numArgs: 1)) align: 8.
-	b store: i1Smi to: (b gepI8: self fpArg offset: (LLVMAOTFrameModel tempFpOffset: 2 numArgs: 1)) align: 8.
-	b store: (LLVMValue i64: 9) to: (b gepI8: self spBasePtr offset: -8) align: 8.
+	b store: nsSmi to: (b gepI8: self fpArg offset: (LLVMAOTFrameModel tempFpOffset: 1 numArgs: 1)) align: 8 tbaa: self module tbaaStackFrameId.
+	b store: i1Smi to: (b gepI8: self fpArg offset: (LLVMAOTFrameModel tempFpOffset: 2 numArgs: 1)) align: 8 tbaa: self module tbaaStackFrameId.
+	b store: (LLVMValue i64: 9) to: (b gepI8: self spBasePtr offset: -8) align: 8 tbaa: self module tbaaStackFrameId.
 	self
 		emitEventsHeartbeatCallAtPc: 6
 		methodValue: (spec at: #curMPhi)
@@ -1568,7 +1593,8 @@ LLVMAOTFastLoopEmitter >> emitDoAccumLoopFrom: spec [
 	el := b
 		      load: LLVMType i64
 		      from: (b gepI8: (b intToPtr: rcvrBody type: LLVMType ptr) offset: (b add: (b shl: iPhi by: (LLVMValue i64: 3)) and: (LLVMValue i64: 8)))
-		      align: 8.
+		      align: 8
+		      tbaa: self module tbaaSpurPayloadId.
 	useElem := b
 		           or: (spec at: #isConstOne)
 		           and: (b icmp: #ne lhs: (b and: el and: (LLVMValue i64: 1)) rhs: (LLVMValue i64: 0)).
@@ -1608,12 +1634,12 @@ LLVMAOTFastLoopEmitter >> emitDoAccumLoopFrom: spec [
 			curMBody -> stepBlk }.
 
 	b positionAtEnd: yieldBlk.
-	b store: accBody to: (b gepI8: (b intToPtr: tvBody type: LLVMType ptr) offset: riOff) align: 8.
+	b store: accBody to: (b gepI8: (b intToPtr: tvBody type: LLVMType ptr) offset: riOff) align: 8 tbaa: self module tbaaSpurPayloadId.
 	i1Smi := b or: (b shl: (b addNuw: iPhi and: (LLVMValue i64: 1)) by: (LLVMValue i64: 3)) and: (LLVMValue i64: 1).
 	self emitDoYieldStateToPc6: pc6Blk nsSmi: nsSmi indexSmi: i1Smi.
 
 	b positionAtEnd: doneBlk.
-	b store: accPhi to: (b gepI8: (b intToPtr: tvPhi type: LLVMType ptr) offset: riOff) align: 8.
+	b store: accPhi to: (b gepI8: (b intToPtr: tvPhi type: LLVMType ptr) offset: riOff) align: 8 tbaa: self module tbaaSpurPayloadId.
 	self emitFastLoopReturn: rcvrPhi atPc: 26 methodValue: curMPhi prefix: 'fdp'
 ]
 
@@ -1621,16 +1647,17 @@ LLVMAOTFastLoopEmitter >> emitDoAccumLoopFrom: spec [
 LLVMAOTFastLoopEmitter >> emitDoAccumMatchAndInitFrom: p2ChkBlk blkNs: blkNs blkPtr: blkPtr bcPtr: bcPtr arrInfo: arrInfo rcvr0: rcvr0 pc0Block: pc0Block [
 	"Match 9-byte Pattern-2 remote-temp accumulator block and emit loop if matched."
 
-	| b fn w0 b0 b1 b2 b3 b4 b5 b6 b7 b8 isFormA isFormB riVal tiVal isAdd isSub opOk retOk formOk p2InitBlk tvOff tv0 tvReadyBlk acc0 accReadyBlk spec |
+	| b tbaaPay fn w0 b0 b1 b2 b3 b4 b5 b6 b7 b8 isFormA isFormB riVal tiVal isAdd isSub opOk retOk formOk p2InitBlk tvOff tv0 tvReadyBlk acc0 accReadyBlk spec |
 	b := self builder.
+	tbaaPay := self module tbaaSpurPayloadId.
 	fn := self function.
 	b positionAtEnd: p2ChkBlk.
-	w0 := b load: LLVMType i32 from: bcPtr align: 1.
-	b4 := b zext: (b load: LLVMType i8 from: (b gepI8: bcPtr offset: 4) align: 1) to: LLVMType i32.
-	b5 := b zext: (b load: LLVMType i8 from: (b gepI8: bcPtr offset: 5) align: 1) to: LLVMType i32.
-	b6 := b zext: (b load: LLVMType i8 from: (b gepI8: bcPtr offset: 6) align: 1) to: LLVMType i32.
-	b7 := b zext: (b load: LLVMType i8 from: (b gepI8: bcPtr offset: 7) align: 1) to: LLVMType i32.
-	b8 := b zext: (b load: LLVMType i8 from: (b gepI8: bcPtr offset: 8) align: 1) to: LLVMType i32.
+	w0 := b load: LLVMType i32 from: bcPtr align: 1 tbaa: tbaaPay.
+	b4 := b zext: (b load: LLVMType i8 from: (b gepI8: bcPtr offset: 4) align: 1 tbaa: tbaaPay) to: LLVMType i32.
+	b5 := b zext: (b load: LLVMType i8 from: (b gepI8: bcPtr offset: 5) align: 1 tbaa: tbaaPay) to: LLVMType i32.
+	b6 := b zext: (b load: LLVMType i8 from: (b gepI8: bcPtr offset: 6) align: 1 tbaa: tbaaPay) to: LLVMType i32.
+	b7 := b zext: (b load: LLVMType i8 from: (b gepI8: bcPtr offset: 7) align: 1 tbaa: tbaaPay) to: LLVMType i32.
+	b8 := b zext: (b load: LLVMType i8 from: (b gepI8: bcPtr offset: 8) align: 1 tbaa: tbaaPay) to: LLVMType i32.
 	b0 := b and: w0 and: (LLVMValue i32: 255).
 	b1 := b and: (b lshr: w0 by: (LLVMValue i32: 8)) and: (LLVMValue i32: 255).
 	b2 := b and: (b lshr: w0 by: (LLVMValue i32: 16)) and: (LLVMValue i32: 255).
@@ -1666,7 +1693,7 @@ LLVMAOTFastLoopEmitter >> emitDoAccumMatchAndInitFrom: p2ChkBlk blkNs: blkNs blk
 
 	b positionAtEnd: p2InitBlk.
 	tvOff := b add: (b shl: (b zext: tiVal to: LLVMType i64) by: (LLVMValue i64: 3)) and: (LLVMValue i64: 32).
-	tv0 := b load: LLVMType i64 from: (b gepI8: blkPtr offset: tvOff) align: 8.
+	tv0 := b load: LLVMType i64 from: (b gepI8: blkPtr offset: tvOff) align: 8 tbaa: tbaaPay.
 	tvReadyBlk := fn appendBlock: 'fl_do_p2_tv_ok'.
 	self emitVerifyMutableRemoteTempVector: tv0 minSlotIndex: riVal prefix: 'fd_tv0' okBlock: tvReadyBlk failBlock: pc0Block.
 
@@ -1674,7 +1701,8 @@ LLVMAOTFastLoopEmitter >> emitDoAccumMatchAndInitFrom: p2ChkBlk blkNs: blkNs blk
 	acc0 := b
 		        load: LLVMType i64
 		        from: (b gepI8: (b intToPtr: tv0 type: LLVMType ptr) offset: (b add: (b shl: (b zext: riVal to: LLVMType i64) by: (LLVMValue i64: 3)) and: (LLVMValue i64: 8)))
-		        align: 8.
+		        align: 8
+		        tbaa: tbaaPay.
 	accReadyBlk := fn appendBlock: 'fl_do_p2_ready'.
 	b
 		condBr: (b icmp: #ne lhs: (b and: acc0 and: (LLVMValue i64: 1)) rhs: (LLVMValue i64: 0))
@@ -1738,9 +1766,9 @@ LLVMAOTFastLoopEmitter >> emitDoPureReadLoopFrom: preEndBlk rcvr0: rcvr0 expArrC
 	hbBailBlk := fn appendBlock: 'fl_do_pr_hb_bail'.
 	b positionAtEnd: hbCallBlk.
 	i1Smi := b or: (b shl: (b addNuw: iPhi and: (LLVMValue i64: 1)) by: (LLVMValue i64: 3)) and: (LLVMValue i64: 1).
-	b store: nsSmi to: (b gepI8: self fpArg offset: (LLVMAOTFrameModel tempFpOffset: 1 numArgs: 1)) align: 8.
-	b store: i1Smi to: (b gepI8: self fpArg offset: (LLVMAOTFrameModel tempFpOffset: 2 numArgs: 1)) align: 8.
-	b store: (LLVMValue i64: 9) to: (b gepI8: self spBasePtr offset: -8) align: 8.
+	b store: nsSmi to: (b gepI8: self fpArg offset: (LLVMAOTFrameModel tempFpOffset: 1 numArgs: 1)) align: 8 tbaa: self module tbaaStackFrameId.
+	b store: i1Smi to: (b gepI8: self fpArg offset: (LLVMAOTFrameModel tempFpOffset: 2 numArgs: 1)) align: 8 tbaa: self module tbaaStackFrameId.
+	b store: (LLVMValue i64: 9) to: (b gepI8: self spBasePtr offset: -8) align: 8 tbaa: self module tbaaStackFrameId.
 	self
 		emitEventsHeartbeatCallAtPc: 6
 		methodValue: curMPhi
@@ -1784,8 +1812,9 @@ LLVMAOTFastLoopEmitter >> emitDoPureReadLoopFrom: preEndBlk rcvr0: rcvr0 expArrC
 	el := b
 		      load: LLVMType i64
 		      from: (b gepI8: (b intToPtr: rcvrBody type: LLVMType ptr) offset: (b add: (b shl: iPhi by: (LLVMValue i64: 3)) and: (LLVMValue i64: 8)))
-		      align: 8.
-	ovRes := b saddWithOverflow: el and: (LLVMValue i64: 8).
+		      align: 8
+		      tbaa: self module tbaaSpurPayloadId.
+	ovRes := b saddWithOverflow64: el and: (LLVMValue i64: 8).
 	ovFl := b extractValue: ovRes index: 1.
 	b
 		condBr: (b
@@ -1848,7 +1877,8 @@ LLVMAOTFastLoopEmitter >> emitSequenceableDoFastLoopFallbackTo: pc0Block [
 	ff := b
 		      load: LLVMType i32
 		      from: (b gepI8: self vmArg offset: self targetLayout offAotFastFlagsPtr)
-		      align: 4.
+		      align: 4
+		      tbaa: self module tbaaVmHotStateId.
 	b
 		condBr: (b icmp: #eq lhs: (b and: ff and: (LLVMValue i32: 64)) rhs: (LLVMValue i32: 64))
 		then: arrBlk
@@ -1911,13 +1941,13 @@ LLVMAOTFastLoopEmitter >> emitSequenceableDoFastLoopFallbackTo: pc0Block [
 	b positionAtEnd: pureChkBlk.
 	isNoop := b
 		          and: (b icmp: #eq lhs: blen rhs: (LLVMValue i32: 1))
-		          and: (b icmp: #eq lhs: (b zext: (b load: LLVMType i8 from: bcPtr align: 1) to: LLVMType i32) rhs: (LLVMValue i32: 93)).
+		          and: (b icmp: #eq lhs: (b zext: (b load: LLVMType i8 from: bcPtr align: 1 tbaa: self module tbaaSpurPayloadId) to: LLVMType i32) rhs: (LLVMValue i32: 93)).
 	isReadId := b
 		            and: (b icmp: #eq lhs: blen rhs: (LLVMValue i32: 2))
-		            and: (b icmp: #eq lhs: (b zext: (b load: LLVMType i16 from: bcPtr align: 1) to: LLVMType i32) rhs: (LLVMValue i32: 24128)).
+		            and: (b icmp: #eq lhs: (b zext: (b load: LLVMType i16 from: bcPtr align: 1 tbaa: self module tbaaSpurPayloadId) to: LLVMType i32) rhs: (LLVMValue i32: 24128)).
 	isReadPlusOne := b
 		                 and: (b icmp: #eq lhs: blen rhs: (LLVMValue i32: 4))
-		                 and: (b icmp: #eq lhs: (b load: LLVMType i32 from: bcPtr align: 1) rhs: (LLVMValue i32: 1583370560)).
+		                 and: (b icmp: #eq lhs: (b load: LLVMType i32 from: bcPtr align: 1 tbaa: self module tbaaSpurPayloadId) rhs: (LLVMValue i32: 1583370560)).
 	purePreEndBlk := fn appendBlock: 'fl_do_pr_pre'.
 	b
 		condBr: (b or: (b or: isNoop and: isReadId) and: isReadPlusOne)
@@ -2014,7 +2044,8 @@ LLVMAOTFastLoopEmitter >> emitNumberToDoFastLoopFallbackTo: pc0Block [
 	ff := b
 		      load: LLVMType i32
 		      from: (b gepI8: self vmArg offset: self targetLayout offAotFastFlagsPtr)
-		      align: 4.
+		      align: 4
+		      tbaa: self module tbaaVmHotStateId.
 	rcvr0 := self loadReceiver.
 	stop0 := self loadTempAt: 0.
 	blk0 := self loadTempAt: 1.
@@ -2042,8 +2073,8 @@ LLVMAOTFastLoopEmitter >> emitNumberToDoFastLoopFallbackTo: pc0Block [
 	b positionAtEnd: prepBlk.
 	parts := self emitLoadClosurePartsFor: blk0 prefix: 'ft'.
 	cbPtr := b intToPtr: parts first type: LLVMType ptr.
-	cbh := b load: LLVMType i32 from: cbPtr align: 4.
-	cbns := b load: LLVMType i8 from: (b gepI8: cbPtr offset: 7) align: 1.
+	cbh := b load: LLVMType i32 from: cbPtr align: 4 tbaa: self module tbaaSpurHeaderId.
+	cbns := b load: LLVMType i8 from: (b gepI8: cbPtr offset: 7) align: 1 tbaa: self module tbaaSpurHeaderId.
 	cbLen := b
 		         sub: (b add: (b shl: (b zext: cbns to: LLVMType i32) by: (LLVMValue i32: 3)) and: (LLVMValue i32: 8))
 		         and: (b and: (b lshr: cbh by: (LLVMValue i32: LLVMAOTFrameModel spurFormatShift)) and: (LLVMValue i32: 7)).
@@ -2119,7 +2150,8 @@ LLVMAOTFastLoopEmitter >> emitNumberToDoGeneralLoopAt: flTodoHdr from: genPreBlk
 	b
 		store: curPhi
 		to: (b gepI8: self fpArg offset: (LLVMAOTFrameModel tempFpOffset: 2 numArgs: 2))
-		align: 8.
+		align: 8
+		tbaa: self module tbaaStackFrameId.
 	self
 		emitEventsHeartbeatCallAtPc: 2
 		methodValue: curMPhi
@@ -2190,7 +2222,7 @@ LLVMAOTFastLoopEmitter >> emitNumberToDoGeneralLoopAt: flTodoHdr from: genPreBlk
 		branchWeights: self emitBranchWeightsUnlikely.
 
 	b positionAtEnd: stepBlk.
-	iov := b saddWithOverflow: curPhi and: (LLVMValue i64: 8).
+	iov := b saddWithOverflow64: curPhi and: (LLVMValue i64: 8).
 	nxt := b extractValue: iov index: 0.
 	ifl := b extractValue: iov index: 1.
 	b condBr: ifl then: yieldOvBlk else: flTodoHdr branchWeights: self emitBranchWeightsUnlikely.
@@ -2230,19 +2262,20 @@ LLVMAOTFastLoopEmitter >> emitNumberToDoGeneralLoopAt: flTodoHdr from: genPreBlk
 LLVMAOTFastLoopEmitter >> emitNumberToDoPattern2From: p2ChkBlk parts: parts cbPtr: cbPtr bcs: ftBcs rcvr0: rcvr0 stop0: stop0 fallbackBlock: genPreBlk [
 	"Match 9-byte Pattern-2 `[:i | s := s + i]` accumulator block and emit register loop."
 
-	| b fn c0 bcPtr w0 b0 ri ti arg b4 b5 b6 b7 b8 patOk tvChkBlk p2InitBlk riOff s0 p2HdrBlk |
+	| b tbaaPay fn c0 bcPtr w0 b0 ri ti arg b4 b5 b6 b7 b8 patOk tvChkBlk p2InitBlk riOff s0 p2HdrBlk |
 	b := self builder.
+	tbaaPay := self module tbaaSpurPayloadId.
 	fn := self function.
 	c0 := parts third.
 
 	b positionAtEnd: p2ChkBlk.
 	bcPtr := b gepI8: cbPtr offset: (b zext: ftBcs to: LLVMType i64).
-	w0 := b load: LLVMType i32 from: bcPtr align: 1.
-	b4 := b zext: (b load: LLVMType i8 from: (b gepI8: bcPtr offset: 4) align: 1) to: LLVMType i32.
-	b5 := b zext: (b load: LLVMType i8 from: (b gepI8: bcPtr offset: 5) align: 1) to: LLVMType i32.
-	b6 := b zext: (b load: LLVMType i8 from: (b gepI8: bcPtr offset: 6) align: 1) to: LLVMType i32.
-	b7 := b zext: (b load: LLVMType i8 from: (b gepI8: bcPtr offset: 7) align: 1) to: LLVMType i32.
-	b8 := b zext: (b load: LLVMType i8 from: (b gepI8: bcPtr offset: 8) align: 1) to: LLVMType i32.
+	w0 := b load: LLVMType i32 from: bcPtr align: 1 tbaa: tbaaPay.
+	b4 := b zext: (b load: LLVMType i8 from: (b gepI8: bcPtr offset: 4) align: 1 tbaa: tbaaPay) to: LLVMType i32.
+	b5 := b zext: (b load: LLVMType i8 from: (b gepI8: bcPtr offset: 5) align: 1 tbaa: tbaaPay) to: LLVMType i32.
+	b6 := b zext: (b load: LLVMType i8 from: (b gepI8: bcPtr offset: 6) align: 1 tbaa: tbaaPay) to: LLVMType i32.
+	b7 := b zext: (b load: LLVMType i8 from: (b gepI8: bcPtr offset: 7) align: 1 tbaa: tbaaPay) to: LLVMType i32.
+	b8 := b zext: (b load: LLVMType i8 from: (b gepI8: bcPtr offset: 8) align: 1 tbaa: tbaaPay) to: LLVMType i32.
 	b0 := b and: w0 and: (LLVMValue i32: 255).
 	ri := b and: (b lshr: w0 by: (LLVMValue i32: 8)) and: (LLVMValue i32: 255).
 	ti := b and: (b lshr: w0 by: (LLVMValue i32: 16)) and: (LLVMValue i32: 255).
@@ -2279,7 +2312,7 @@ LLVMAOTFastLoopEmitter >> emitNumberToDoPattern2From: p2ChkBlk parts: parts cbPt
 
 	b positionAtEnd: p2InitBlk.
 	riOff := b add: (b shl: (b zext: ri to: LLVMType i64) by: (LLVMValue i64: 3)) and: (LLVMValue i64: 8).
-	s0 := b load: LLVMType i64 from: (b gepI8: (b intToPtr: c0 type: LLVMType ptr) offset: riOff) align: 8.
+	s0 := b load: LLVMType i64 from: (b gepI8: (b intToPtr: c0 type: LLVMType ptr) offset: riOff) align: 8 tbaa: tbaaPay.
 	b
 		condBr: (b icmp: #ne lhs: (b and: s0 and: (LLVMValue i64: 1)) rhs: (LLVMValue i64: 0))
 		then: p2HdrBlk
@@ -2331,11 +2364,12 @@ LLVMAOTFastLoopEmitter >> emitNumberToDoPattern2LoopAt: p2HdrBlk from: p2InitBlk
 	hbOkBlk := fn appendBlock: 'fl_todo_p2_hb_ok'.
 	hbBailBlk := fn appendBlock: 'fl_todo_p2_hb_bail'.
 	b positionAtEnd: hbCallBlk.
-	b store: accPhi to: (b gepI8: (b intToPtr: tvPhi type: LLVMType ptr) offset: riOff) align: 8.
+	b store: accPhi to: (b gepI8: (b intToPtr: tvPhi type: LLVMType ptr) offset: riOff) align: 8 tbaa: self module tbaaSpurPayloadId.
 	b
 		store: curPhi
 		to: (b gepI8: self fpArg offset: (LLVMAOTFrameModel tempFpOffset: 2 numArgs: 2))
-		align: 8.
+		align: 8
+		tbaa: self module tbaaStackFrameId.
 	self
 		emitEventsHeartbeatCallAtPc: 2
 		methodValue: curMPhi
@@ -2386,7 +2420,7 @@ LLVMAOTFastLoopEmitter >> emitNumberToDoPattern2LoopAt: p2HdrBlk from: p2InitBlk
 			            curMPhi -> hb0Blk.
 			            curMPhi -> hbGateBlk.
 			            rlPair first -> revOkBlk }.
-	sov := b saddWithOverflow: accBody and: (b add: curPhi and: (LLVMValue i64: -1)).
+	sov := b saddWithOverflow64: accBody and: (b add: curPhi and: (LLVMValue i64: -1)).
 	sum := b extractValue: sov index: 0.
 	sfl := b extractValue: sov index: 1.
 	stepBlk := fn appendBlock: 'fl_todo_p2_step'.
@@ -2395,7 +2429,7 @@ LLVMAOTFastLoopEmitter >> emitNumberToDoPattern2LoopAt: p2HdrBlk from: p2InitBlk
 	b condBr: sfl then: ovBlk else: stepBlk branchWeights: self emitBranchWeightsUnlikely.
 
 	b positionAtEnd: stepBlk.
-	iov := b saddWithOverflow: curPhi and: (LLVMValue i64: 8).
+	iov := b saddWithOverflow64: curPhi and: (LLVMValue i64: 8).
 	nxt := b extractValue: iov index: 0.
 	ifl := b extractValue: iov index: 1.
 	b condBr: ifl then: iovBlk else: p2HdrBlk branchWeights: self emitBranchWeightsUnlikely.
@@ -2414,17 +2448,17 @@ LLVMAOTFastLoopEmitter >> emitNumberToDoPattern2LoopAt: p2HdrBlk from: p2InitBlk
 			curMBody -> stepBlk }.
 
 	b positionAtEnd: ovBlk.
-	b store: accBody to: (b gepI8: (b intToPtr: tvBody type: LLVMType ptr) offset: riOff) align: 8.
+	b store: accBody to: (b gepI8: (b intToPtr: tvBody type: LLVMType ptr) offset: riOff) align: 8 tbaa: self module tbaaSpurPayloadId.
 	self store: curPhi toTempAt: 2.
 	b br: (self pcEntryBlockAt: 2).
 
 	b positionAtEnd: iovBlk.
-	b store: sum to: (b gepI8: (b intToPtr: tvBody type: LLVMType ptr) offset: riOff) align: 8.
+	b store: sum to: (b gepI8: (b intToPtr: tvBody type: LLVMType ptr) offset: riOff) align: 8 tbaa: self module tbaaSpurPayloadId.
 	self store: curPhi toTempAt: 2.
 	b br: (self pcEntryBlockAt: 11).
 
 	b positionAtEnd: doneBlk.
-	b store: accPhi to: (b gepI8: (b intToPtr: tvPhi type: LLVMType ptr) offset: riOff) align: 8.
+	b store: accPhi to: (b gepI8: (b intToPtr: tvPhi type: LLVMType ptr) offset: riOff) align: 8 tbaa: self module tbaaSpurPayloadId.
 	self emitFastLoopReturn: rcvr0 atPc: 19 methodValue: curMPhi prefix: 'ftp'
 ]
 
@@ -2439,7 +2473,7 @@ LLVMAOTFastLoopEmitter >> emitAdoHeartbeatAt: hbCallBlk rcvr: rcvrPhi darr: darr
 	hbBailBlk := fn appendBlock: 'fl_ado_hb_bail'.
 	b positionAtEnd: hbCallBlk.
 	self emitSpillTemps.
-	preTally := b load: LLVMType i64 from: (b gepI8: (b intToPtr: rcvrPhi type: LLVMType ptr) offset: 8) align: 8.
+	preTally := b load: LLVMType i64 from: (b gepI8: (b intToPtr: rcvrPhi type: LLVMType ptr) offset: 8) align: 8 tbaa: self module tbaaSpurPayloadId.
 	preArrHash := self emitLoadSpurIdentityHash22FromPtr: (b intToPtr: darrPhi type: LLVMType ptr).
 	self
 		emitEventsHeartbeatCallAtPc: 0
@@ -2581,7 +2615,8 @@ LLVMAOTFastLoopEmitter >> emitAdoPureLeafLoopWithGuards: guards doneBlock: doneB
 	el := b
 		      load: LLVMType i64
 		      from: (b gepI8: (b intToPtr: darrBody type: LLVMType ptr) offset: (b add: (b shl: iPhi by: (LLVMValue i64: 3)) and: (LLVMValue i64: 8)))
-		      align: 8.
+		      align: 8
+		      tbaa: self module tbaaSpurPayloadId.
 	b condBr: (b icmp: #eq lhs: el rhs: self vmNil) then: stepBlk else: callBlk.
 
 	b positionAtEnd: callBlk.
@@ -2660,7 +2695,8 @@ LLVMAOTFastLoopEmitter >> emitDictionaryAssociationsDoFastLoopFallbackTo: pc0Blo
 	ff := b
 		      load: LLVMType i32
 		      from: (b gepI8: self vmArg offset: self targetLayout offAotFastFlagsPtr)
-		      align: 4.
+		      align: 4
+		      tbaa: self module tbaaVmHotStateId.
 	rcvr0 := self loadReceiver.
 	ok0 := b
 		       and: (b icmp: #eq lhs: (b and: ff and: (LLVMValue i32: 74)) rhs: (LLVMValue i32: 74))
@@ -2669,7 +2705,7 @@ LLVMAOTFastLoopEmitter >> emitDictionaryAssociationsDoFastLoopFallbackTo: pc0Blo
 
 	b positionAtEnd: litBlk.
 	mPtr := b intToPtr: self methodArg type: LLVMType ptr.
-	lit0 := b load: LLVMType i64 from: (b gepI8: mPtr offset: (LLVMAOTFrameModel literalByteOffset: 0)) align: 8.
+	lit0 := b load: LLVMType i64 from: (b gepI8: mPtr offset: (LLVMAOTFrameModel literalByteOffset: 0)) align: 8 tbaa: self module tbaaSpurPayloadId.
 	self
 		emitInnerCompiledBlockMatch10: lit0
 		expectedBytes: self class dictionaryAssociationsDoInnerBlockBytecodes
@@ -2679,11 +2715,11 @@ LLVMAOTFastLoopEmitter >> emitDictionaryAssociationsDoFastLoopFallbackTo: pc0Blo
 
 	b positionAtEnd: dictBlk.
 	da := b intToPtr: rcvr0 type: LLVMType ptr.
-	dh := b load: LLVMType i32 from: da align: 4.
+	dh := b load: LLVMType i32 from: da align: 4 tbaa: self module tbaaSpurHeaderId.
 	dci := b and: dh and: (LLVMValue i32: LLVMAOTFrameModel spurClassIndexMask).
-	dns := b load: LLVMType i8 from: (b gepI8: da offset: 7) align: 1.
-	dtally := b load: LLVMType i64 from: (b gepI8: da offset: 8) align: 8.
-	darr := b load: LLVMType i64 from: (b gepI8: da offset: 16) align: 8.
+	dns := b load: LLVMType i8 from: (b gepI8: da offset: 7) align: 1 tbaa: self module tbaaSpurHeaderId.
+	dtally := b load: LLVMType i64 from: (b gepI8: da offset: 8) align: 8 tbaa: self module tbaaSpurPayloadId.
+	darr := b load: LLVMType i64 from: (b gepI8: da offset: 16) align: 8 tbaa: self module tbaaSpurPayloadId.
 	df := b
 		      and: (b lshr: dh by: (LLVMValue i32: LLVMAOTFrameModel spurFormatShift))
 		      and: (LLVMValue i32: LLVMAOTFrameModel spurFormatMask).
@@ -2785,12 +2821,14 @@ LLVMAOTFastLoopEmitter >> emitKvdGuardsFallbackTo: pc0Block [
 	ff := b
 		      load: LLVMType i32
 		      from: (b gepI8: self vmArg offset: self targetLayout offAotFastFlagsPtr)
-		      align: 4.
+		      align: 4
+		      tbaa: self module tbaaVmHotStateId.
 	dci := b lshr: ff by: (LLVMValue i32: 10).
 	aci := b
 		       load: LLVMType i32
 		       from: (b gepI8: self vmArg offset: self targetLayout offAssocClassIdx)
-		       align: 4.
+		       align: 4
+		       tbaa: self module tbaaVmHotStateId.
 	rcvr0 := self loadReceiver.
 	ok0 := b
 		       and: (b
@@ -2803,10 +2841,10 @@ LLVMAOTFastLoopEmitter >> emitKvdGuardsFallbackTo: pc0Block [
 
 	b positionAtEnd: dictBlk.
 	da := b intToPtr: rcvr0 type: LLVMType ptr.
-	dh := b load: LLVMType i32 from: da align: 4.
-	dns := b load: LLVMType i8 from: (b gepI8: da offset: 7) align: 1.
-	dtally := b load: LLVMType i64 from: (b gepI8: da offset: 8) align: 8.
-	darr := b load: LLVMType i64 from: (b gepI8: da offset: 16) align: 8.
+	dh := b load: LLVMType i32 from: da align: 4 tbaa: self module tbaaSpurHeaderId.
+	dns := b load: LLVMType i8 from: (b gepI8: da offset: 7) align: 1 tbaa: self module tbaaSpurHeaderId.
+	dtally := b load: LLVMType i64 from: (b gepI8: da offset: 8) align: 8 tbaa: self module tbaaSpurPayloadId.
+	darr := b load: LLVMType i64 from: (b gepI8: da offset: 16) align: 8 tbaa: self module tbaaSpurPayloadId.
 	rci := b and: dh and: (LLVMValue i32: LLVMAOTFrameModel spurClassIndexMask).
 	df := b
 		      and: (b lshr: dh by: (LLVMValue i32: LLVMAOTFrameModel spurFormatShift))
@@ -2825,7 +2863,7 @@ LLVMAOTFastLoopEmitter >> emitKvdGuardsFallbackTo: pc0Block [
 
 	b positionAtEnd: lit1Blk.
 	mPtr := b intToPtr: self methodArg type: LLVMType ptr.
-	lit1 := b load: LLVMType i64 from: (b gepI8: mPtr offset: (LLVMAOTFrameModel literalByteOffset: 1)) align: 8.
+	lit1 := b load: LLVMType i64 from: (b gepI8: mPtr offset: (LLVMAOTFrameModel literalByteOffset: 1)) align: 8 tbaa: self module tbaaSpurPayloadId.
 	self
 		emitByteSymbolMatch: lit1
 		string: 'associationsDo:'
@@ -2834,7 +2872,7 @@ LLVMAOTFastLoopEmitter >> emitKvdGuardsFallbackTo: pc0Block [
 		okBlock: lit0Blk.
 
 	b positionAtEnd: lit0Blk.
-	lit0 := b load: LLVMType i64 from: (b gepI8: mPtr offset: (LLVMAOTFrameModel literalByteOffset: 0)) align: 8.
+	lit0 := b load: LLVMType i64 from: (b gepI8: mPtr offset: (LLVMAOTFrameModel literalByteOffset: 0)) align: 8 tbaa: self module tbaaSpurPayloadId.
 	icbPtr := self
 		          emitInnerCompiledBlockMatch: lit0
 		          expectedBytes: self class dictionaryKeysAndValuesDoInnerBlockBytecodes
@@ -2844,7 +2882,7 @@ LLVMAOTFastLoopEmitter >> emitKvdGuardsFallbackTo: pc0Block [
 
 	b positionAtEnd: icbKBlk.
 	self
-		emitByteSymbolMatch: (b load: LLVMType i64 from: (b gepI8: icbPtr offset: (LLVMAOTFrameModel literalByteOffset: 0)) align: 8)
+		emitByteSymbolMatch: (b load: LLVMType i64 from: (b gepI8: icbPtr offset: (LLVMAOTFrameModel literalByteOffset: 0)) align: 8 tbaa: self module tbaaSpurPayloadId)
 		string: 'key'
 		prefix: 'fk_ik'
 		failBlock: pc0Block
@@ -2852,7 +2890,7 @@ LLVMAOTFastLoopEmitter >> emitKvdGuardsFallbackTo: pc0Block [
 
 	b positionAtEnd: icbVvBlk.
 	self
-		emitByteSymbolMatch: (b load: LLVMType i64 from: (b gepI8: icbPtr offset: (LLVMAOTFrameModel literalByteOffset: 1)) align: 8)
+		emitByteSymbolMatch: (b load: LLVMType i64 from: (b gepI8: icbPtr offset: (LLVMAOTFrameModel literalByteOffset: 1)) align: 8 tbaa: self module tbaaSpurPayloadId)
 		string: 'value:value:'
 		prefix: 'fk_ivv'
 		failBlock: pc0Block
@@ -2889,8 +2927,8 @@ LLVMAOTFastLoopEmitter >> emitKvdGuardsFallbackTo: pc0Block [
 	b positionAtEnd: prepBlk.
 	parts := self emitLoadClosurePartsFor: blk0 prefix: 'fk'.
 	cbPtr := b intToPtr: parts first type: LLVMType ptr.
-	cbh := b load: LLVMType i32 from: cbPtr align: 4.
-	cbns := b load: LLVMType i8 from: (b gepI8: cbPtr offset: 7) align: 1.
+	cbh := b load: LLVMType i32 from: cbPtr align: 4 tbaa: self module tbaaSpurHeaderId.
+	cbns := b load: LLVMType i8 from: (b gepI8: cbPtr offset: 7) align: 1 tbaa: self module tbaaSpurHeaderId.
 	cbLen := b
 		         sub: (b add: (b shl: (b zext: cbns to: LLVMType i32) by: (LLVMValue i32: 3)) and: (LLVMValue i32: 8))
 		         and: (b and: (b lshr: cbh by: (LLVMValue i32: LLVMAOTFrameModel spurFormatShift)) and: (LLVMValue i32: 7)).
@@ -2924,20 +2962,21 @@ LLVMAOTFastLoopEmitter >> emitKvdGuardsFallbackTo: pc0Block [
 LLVMAOTFastLoopEmitter >> emitKvdPattern2From: p2ChkBlk guards: guards fallbackPureBlock: chkPureBlk pc0Block: pc0Block [
 	"Match 9-byte Pattern-2 `[:k :v | s := s + v/k]` block and emit transactional register loop."
 
-	| b fn parts c0 bcPtr w0 b0 ri ti arg b4 b5 b6 b7 b8 isKey patOk tvChkBlk p2InitBlk riOff s0 p2HdrBlk |
+	| b tbaaPay fn parts c0 bcPtr w0 b0 ri ti arg b4 b5 b6 b7 b8 isKey patOk tvChkBlk p2InitBlk riOff s0 p2HdrBlk |
 	b := self builder.
+	tbaaPay := self module tbaaSpurPayloadId.
 	fn := self function.
 	parts := guards at: #parts.
 	c0 := parts third.
 
 	b positionAtEnd: p2ChkBlk.
 	bcPtr := b gepI8: (guards at: #cbPtr) offset: (b zext: (guards at: #fkBcs) to: LLVMType i64).
-	w0 := b load: LLVMType i32 from: bcPtr align: 1.
-	b4 := b zext: (b load: LLVMType i8 from: (b gepI8: bcPtr offset: 4) align: 1) to: LLVMType i32.
-	b5 := b zext: (b load: LLVMType i8 from: (b gepI8: bcPtr offset: 5) align: 1) to: LLVMType i32.
-	b6 := b zext: (b load: LLVMType i8 from: (b gepI8: bcPtr offset: 6) align: 1) to: LLVMType i32.
-	b7 := b zext: (b load: LLVMType i8 from: (b gepI8: bcPtr offset: 7) align: 1) to: LLVMType i32.
-	b8 := b zext: (b load: LLVMType i8 from: (b gepI8: bcPtr offset: 8) align: 1) to: LLVMType i32.
+	w0 := b load: LLVMType i32 from: bcPtr align: 1 tbaa: tbaaPay.
+	b4 := b zext: (b load: LLVMType i8 from: (b gepI8: bcPtr offset: 4) align: 1 tbaa: tbaaPay) to: LLVMType i32.
+	b5 := b zext: (b load: LLVMType i8 from: (b gepI8: bcPtr offset: 5) align: 1 tbaa: tbaaPay) to: LLVMType i32.
+	b6 := b zext: (b load: LLVMType i8 from: (b gepI8: bcPtr offset: 6) align: 1 tbaa: tbaaPay) to: LLVMType i32.
+	b7 := b zext: (b load: LLVMType i8 from: (b gepI8: bcPtr offset: 7) align: 1 tbaa: tbaaPay) to: LLVMType i32.
+	b8 := b zext: (b load: LLVMType i8 from: (b gepI8: bcPtr offset: 8) align: 1 tbaa: tbaaPay) to: LLVMType i32.
 	b0 := b and: w0 and: (LLVMValue i32: 255).
 	ri := b and: (b lshr: w0 by: (LLVMValue i32: 8)) and: (LLVMValue i32: 255).
 	ti := b and: (b lshr: w0 by: (LLVMValue i32: 16)) and: (LLVMValue i32: 255).
@@ -2973,7 +3012,7 @@ LLVMAOTFastLoopEmitter >> emitKvdPattern2From: p2ChkBlk guards: guards fallbackP
 
 	b positionAtEnd: p2InitBlk.
 	riOff := b add: (b shl: (b zext: ri to: LLVMType i64) by: (LLVMValue i64: 3)) and: (LLVMValue i64: 8).
-	s0 := b load: LLVMType i64 from: (b gepI8: (b intToPtr: c0 type: LLVMType ptr) offset: riOff) align: 8.
+	s0 := b load: LLVMType i64 from: (b gepI8: (b intToPtr: c0 type: LLVMType ptr) offset: riOff) align: 8 tbaa: tbaaPay.
 	b
 		condBr: (b
 				 icmp: #eq
@@ -3005,7 +3044,7 @@ LLVMAOTFastLoopEmitter >> emitKvdPattern2HeartbeatAt: hbCallBlk rcvr: rcvrPhi da
 	hbBailBlk := fn appendBlock: 'fl_kvd_p2_hb_bail'.
 	b positionAtEnd: hbCallBlk.
 	self emitSpillTemps.
-	preTally := b load: LLVMType i64 from: (b gepI8: (b intToPtr: rcvrPhi type: LLVMType ptr) offset: 8) align: 8.
+	preTally := b load: LLVMType i64 from: (b gepI8: (b intToPtr: rcvrPhi type: LLVMType ptr) offset: 8) align: 8 tbaa: self module tbaaSpurPayloadId.
 	preArrHash := self emitLoadSpurIdentityHash22FromPtr: (b intToPtr: darrPhi type: LLVMType ptr).
 	self
 		emitEventsHeartbeatCallAtPc: 0
@@ -3135,7 +3174,8 @@ LLVMAOTFastLoopEmitter >> emitKvdPattern2LoopWithGuards: guards pc0Block: pc0Blo
 	el := b
 		      load: LLVMType i64
 		      from: (b gepI8: (b intToPtr: darrBody type: LLVMType ptr) offset: (b add: (b shl: iPhi by: (LLVMValue i64: 3)) and: (LLVMValue i64: 8)))
-		      align: 8.
+		      align: 8
+		      tbaa: self module tbaaSpurPayloadId.
 	asBlk := fn appendBlock: 'fl_kvd_p2_as'.
 	ashBlk := fn appendBlock: 'fl_kvd_p2_ash'.
 	addBlk := fn appendBlock: 'fl_kvd_p2_add'.
@@ -3148,7 +3188,7 @@ LLVMAOTFastLoopEmitter >> emitKvdPattern2LoopWithGuards: guards pc0Block: pc0Blo
 
 	b positionAtEnd: ashBlk.
 	asPtr := b intToPtr: el type: LLVMType ptr.
-	ash := b load: LLVMType i32 from: asPtr align: 4.
+	ash := b load: LLVMType i32 from: asPtr align: 4 tbaa: self module tbaaSpurHeaderId.
 	b
 		condBr: (b icmp: #eq lhs: (b and: ash and: (LLVMValue i32: LLVMAOTFrameModel spurClassIndexMask)) rhs: (guards at: #aci))
 		then: addBlk
@@ -3157,7 +3197,7 @@ LLVMAOTFastLoopEmitter >> emitKvdPattern2LoopWithGuards: guards pc0Block: pc0Blo
 
 	b positionAtEnd: addBlk.
 	valOff := b select: (guards at: #isKey) then: (LLVMValue i64: 8) else: (LLVMValue i64: 16).
-	val := b load: LLVMType i64 from: (b gepI8: asPtr offset: valOff) align: 8.
+	val := b load: LLVMType i64 from: (b gepI8: asPtr offset: valOff) align: 8 tbaa: self module tbaaSpurPayloadId.
 	b
 		condBr: (b icmp: #ne lhs: (b and: val and: (LLVMValue i64: 1)) rhs: (LLVMValue i64: 0))
 		then: sumBlk
@@ -3165,7 +3205,7 @@ LLVMAOTFastLoopEmitter >> emitKvdPattern2LoopWithGuards: guards pc0Block: pc0Blo
 		branchWeights: self emitBranchWeightsLikely.
 
 	b positionAtEnd: sumBlk.
-	ovPair := b saddWithOverflow: accBody and: (b add: val and: (LLVMValue i64: -1)).
+	ovPair := b saddWithOverflow64: accBody and: (b add: val and: (LLVMValue i64: -1)).
 	sumVal := b extractValue: ovPair index: 0.
 	b condBr: (b extractValue: ovPair index: 1) then: pc0Block else: stepBlk branchWeights: self emitBranchWeightsUnlikely.
 
@@ -3196,7 +3236,7 @@ LLVMAOTFastLoopEmitter >> emitKvdPattern2LoopWithGuards: guards pc0Block: pc0Blo
 			curMBody -> stepBlk }.
 
 	b positionAtEnd: commitBlk.
-	b store: accPhi to: (b gepI8: (b intToPtr: tvPhi type: LLVMType ptr) offset: (guards at: #riOff)) align: 8.
+	b store: accPhi to: (b gepI8: (b intToPtr: tvPhi type: LLVMType ptr) offset: (guards at: #riOff)) align: 8 tbaa: self module tbaaSpurPayloadId.
 	self emitFastLoopReturn: rcvrPhi atPc: 6 methodValue: curMPhi prefix: 'fkp'
 ]
 
@@ -3211,7 +3251,7 @@ LLVMAOTFastLoopEmitter >> emitKvdPureLeafHeartbeatAt: hbCallBlk rcvr: rcvrPhi da
 	hbBailBlk := fn appendBlock: 'fl_kvd_hb_bail'.
 	b positionAtEnd: hbCallBlk.
 	self emitSpillTemps.
-	preTally := b load: LLVMType i64 from: (b gepI8: (b intToPtr: rcvrPhi type: LLVMType ptr) offset: 8) align: 8.
+	preTally := b load: LLVMType i64 from: (b gepI8: (b intToPtr: rcvrPhi type: LLVMType ptr) offset: 8) align: 8 tbaa: self module tbaaSpurPayloadId.
 	preArrHash := self emitLoadSpurIdentityHash22FromPtr: (b intToPtr: darrPhi type: LLVMType ptr).
 	self
 		emitEventsHeartbeatCallAtPc: 0
@@ -3367,7 +3407,8 @@ LLVMAOTFastLoopEmitter >> emitKvdPureLeafLoopFrom: chkPureBlk guards: guards don
 	el := b
 		      load: LLVMType i64
 		      from: (b gepI8: (b intToPtr: darrBody type: LLVMType ptr) offset: (b add: (b shl: iPhi by: (LLVMValue i64: 3)) and: (LLVMValue i64: 8)))
-		      align: 8.
+		      align: 8
+		      tbaa: self module tbaaSpurPayloadId.
 	b condBr: (b icmp: #eq lhs: el rhs: self vmNil) then: stepBlk else: chkAsBlk.
 
 	b positionAtEnd: chkAsBlk.
@@ -3375,7 +3416,7 @@ LLVMAOTFastLoopEmitter >> emitKvdPureLeafLoopFrom: chkPureBlk guards: guards don
 
 	b positionAtEnd: ashBlk.
 	asPtr := b intToPtr: el type: LLVMType ptr.
-	ash := b load: LLVMType i32 from: asPtr align: 4.
+	ash := b load: LLVMType i32 from: asPtr align: 4 tbaa: self module tbaaSpurHeaderId.
 	b
 		condBr: (b icmp: #eq lhs: (b and: ash and: (LLVMValue i32: LLVMAOTFrameModel spurClassIndexMask)) rhs: (guards at: #aci))
 		then: callBlk
@@ -3383,8 +3424,8 @@ LLVMAOTFastLoopEmitter >> emitKvdPureLeafLoopFrom: chkPureBlk guards: guards don
 		branchWeights: self emitBranchWeightsLikely.
 
 	b positionAtEnd: callBlk.
-	asK := b load: LLVMType i64 from: (b gepI8: asPtr offset: 8) align: 8.
-	asV := b load: LLVMType i64 from: (b gepI8: asPtr offset: 16) align: 8.
+	asK := b load: LLVMType i64 from: (b gepI8: asPtr offset: 8) align: 8 tbaa: self module tbaaSpurPayloadId.
+	asV := b load: LLVMType i64 from: (b gepI8: asPtr offset: 16) align: 8 tbaa: self module tbaaSpurPayloadId.
 	evalRes := b
 		           call: 'llvmir_aot_eval_leaf'
 		           returnType: LLVMType i64

@@ -271,6 +271,12 @@ LLVMTargetLayout class >> expectedAbiVersion [
 	^ 1
 ]
 
+{ #category : 'constants' }
+LLVMTargetLayout class >> supportedAbiVersions [
+
+	^ #( 1 2 )
+]
+
 { #category : 'instance creation' }
 LLVMTargetLayout class >> fromPrimitiveResult: aTwoElementArray [
 	"Construct from LLVMOrcPlugin>>primitiveVMLayout -> #(layoutIntsArray symbolNamesArray)."
@@ -876,13 +882,13 @@ LLVMTargetLayout >> targetTriple: aStringOrNil [
 { #category : 'validation' }
 LLVMTargetLayout >> validateAbiVersion [
 
-	abiVersion = self class expectedAbiVersion ifFalse: [
+	(self class supportedAbiVersions includes: abiVersion) ifFalse: [
 		LLVMOrcError
 			signalPrimitive: 'primitiveVMLayout'
 			errorCode: nil
 			pluginMessage:
-				'LLVMOrcPlugin ABI version mismatch: expected '
-				, self class expectedAbiVersion asString , ', got '
+				'LLVMOrcPlugin ABI version mismatch: expected one of '
+				, self class supportedAbiVersions printString , ', got '
 				, abiVersion asString ].
 	^ self
 ]

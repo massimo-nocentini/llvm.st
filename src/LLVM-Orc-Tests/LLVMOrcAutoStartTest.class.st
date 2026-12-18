@@ -413,6 +413,7 @@ LLVMOrcAutoStartTest >> testCoBootstrappedIdleWorkerEnqueuesExistingAndNewAotPra
 	eng instVarNamed: #enqueuedMethods put: OrderedCollection new.
 	eng instVarNamed: #bgCompiles put: OrderedCollection new.
 	eng instVarNamed: #syncCompiles put: OrderedCollection new.
+	eng useAsyncCompile: false.
 
 	eng configureCoBootstrappedDefaults.
 	eng handleSessionStartUp.

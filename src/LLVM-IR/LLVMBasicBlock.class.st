@@ -23,6 +23,13 @@ LLVMBasicBlock class >> named: aLabelString in: anLLVMFunction [
 ]
 
 { #category : 'building' }
+LLVMBasicBlock >> addEntryAllocaInstruction: anIRLineString [
+	"Insert a static alloca at the beginning of this entry block so it dominates the entire function and promotes cleanly under mem2reg."
+
+	instructions addFirst: anIRLineString
+]
+
+{ #category : 'building' }
 LLVMBasicBlock >> addInstruction: anIRLineString [
 
 	isTerminated ifTrue: [

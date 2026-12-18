@@ -16,7 +16,14 @@ Class {
 		'globals',
 		'globalNames',
 		'functions',
-		'namedMetadata'
+		'namedMetadata',
+		'likelyBranchWeightsId',
+		'unlikelyBranchWeightsId',
+		'tbaaRootId',
+		'tbaaVmHotStateId',
+		'tbaaStackFrameId',
+		'tbaaSpurHeaderId',
+		'tbaaSpurPayloadId'
 	],
 	#category : 'LLVM-IR',
 	#package : 'LLVM-IR'
@@ -54,6 +61,23 @@ LLVMModule >> addAotEntryNamed: fnNameString headerOopHex: headerHexString fnv1a
 		ifNil: [
 			namedMetadata add:
 				'llvmir.aot.entries' -> (OrderedCollection with: nodeId) ]
+		ifNotNil: [ existing value add: nodeId ].
+	^ nodeId
+]
+
+{ #category : 'metadata' }
+LLVMModule >> addAotSpeculativeEpoch: anEpochInteger [
+	"Emit the exact `!llvmir.aot.speculative` module metadata contract expected by LLVMOrcPlugin for epoch-guarded speculative units."
+
+	| nodeId existing |
+	nodeId := self addMetadataNode: '!{i64 ' , anEpochInteger asString , '}'.
+	existing := namedMetadata
+		            detect: [ :assoc | assoc key = 'llvmir.aot.speculative' ]
+		            ifNone: [ nil ].
+	existing
+		ifNil: [
+			namedMetadata add:
+				'llvmir.aot.speculative' -> (OrderedCollection with: nodeId) ]
 		ifNotNil: [ existing value add: nodeId ].
 	^ nodeId
 ]
@@ -114,6 +138,90 @@ LLVMModule >> addNamedMetadata: aNameString nodeIds: anIntegerCollection [
 			namedMetadata add: aNameString -> anIntegerCollection asOrderedCollection ]
 		ifNotNil: [ existing value addAll: anIntegerCollection ].
 	^ existing
+]
+
+{ #category : 'metadata' }
+LLVMModule >> ensureLikelyBranchWeightsId [
+	"Lazily register and cache `!{!""branch_weights"", i32 2000, i32 1}` and return its 0-based id."
+
+	likelyBranchWeightsId ifNotNil: [ ^ likelyBranchWeightsId ].
+	likelyBranchWeightsId := self ensureMetadataNode: '!{!"branch_weights", i32 2000, i32 1}'.
+	^ likelyBranchWeightsId
+]
+
+{ #category : 'metadata' }
+LLVMModule >> ensureMetadataNode: aContentString [
+	"Return the 0-based id of an existing metadata node matching `aContentString`, or register a new one."
+
+	| idx |
+	idx := context metadataNodes indexOf: aContentString.
+	idx > 0 ifTrue: [ ^ idx - 1 ].
+	^ self addMetadataNode: aContentString
+]
+
+{ #category : 'metadata' }
+LLVMModule >> ensureSpur64TbaaTree [
+	"Lazily emit the 4-leaf disjoint Spur64 TBAA tree deterministically:
+	 - vm_hot_state: fields of LLVMIRHotState accessed through %vm (and VM runtime state pointers)
+	 - stack_frame:  StackPage temps/args/eval stack slots accessed through %fp/%sp
+	 - spur_header:  8-byte Spur64 object header word at offset 0 (and hidden overflow size at -8)
+	 - spur_payload: Spur64 object payload words/bytes/floats at offset >= 8 (unsubdivided for soundness)"
+
+	| vmType sfType hdrType payType |
+	tbaaRootId ifNotNil: [ ^ self ].
+	tbaaRootId := self ensureMetadataNode: '!{!"Spur64 TBAA"}'.
+	vmType := self ensureMetadataNode: '!{!"vm_hot_state", !' , tbaaRootId asString , ', i64 0}'.
+	tbaaVmHotStateId := self ensureMetadataNode: '!{!' , vmType asString , ', !' , vmType asString , ', i64 0}'.
+	sfType := self ensureMetadataNode: '!{!"stack_frame", !' , tbaaRootId asString , ', i64 0}'.
+	tbaaStackFrameId := self ensureMetadataNode: '!{!' , sfType asString , ', !' , sfType asString , ', i64 0}'.
+	hdrType := self ensureMetadataNode: '!{!"spur_header", !' , tbaaRootId asString , ', i64 0}'.
+	tbaaSpurHeaderId := self ensureMetadataNode: '!{!' , hdrType asString , ', !' , hdrType asString , ', i64 0}'.
+	payType := self ensureMetadataNode: '!{!"spur_payload", !' , tbaaRootId asString , ', i64 0}'.
+	tbaaSpurPayloadId := self ensureMetadataNode: '!{!' , payType asString , ', !' , payType asString , ', i64 0}'
+]
+
+{ #category : 'metadata' }
+LLVMModule >> ensureUnlikelyBranchWeightsId [
+	"Lazily register and cache `!{!""branch_weights"", i32 1, i32 2000}` and return its 0-based id."
+
+	unlikelyBranchWeightsId ifNotNil: [ ^ unlikelyBranchWeightsId ].
+	unlikelyBranchWeightsId := self ensureMetadataNode: '!{!"branch_weights", i32 1, i32 2000}'.
+	^ unlikelyBranchWeightsId
+]
+
+{ #category : 'metadata' }
+LLVMModule >> tbaaRootId [
+
+	self ensureSpur64TbaaTree.
+	^ tbaaRootId
+]
+
+{ #category : 'metadata' }
+LLVMModule >> tbaaSpurHeaderId [
+
+	self ensureSpur64TbaaTree.
+	^ tbaaSpurHeaderId
+]
+
+{ #category : 'metadata' }
+LLVMModule >> tbaaSpurPayloadId [
+
+	self ensureSpur64TbaaTree.
+	^ tbaaSpurPayloadId
+]
+
+{ #category : 'metadata' }
+LLVMModule >> tbaaStackFrameId [
+
+	self ensureSpur64TbaaTree.
+	^ tbaaStackFrameId
+]
+
+{ #category : 'metadata' }
+LLVMModule >> tbaaVmHotStateId [
+
+	self ensureSpur64TbaaTree.
+	^ tbaaVmHotStateId
 ]
 
 { #category : 'accessing' }
