@@ -82,12 +82,12 @@ LLVMWorkbenchPresenter >> buildBenchmarkTabLayout [
 
 	| targetBar controlsBar |
 	targetBar := SpBoxLayout newLeftToRight
-		             spacing: 8;
+		             spacing: 6;
 		             vAlignCenter;
-		             add: (self newLabel label: 'Target Method:') expand: false;
+		             add: (self newLabel label: 'Target:') expand: false;
 		             add: benchMethodInput expand: true;
-		             add: (self newLabel label: 'Iterations:') expand: false;
-		             add: benchIterationsInput width: 95;
+		             add: (self newLabel label: 'Iters:') expand: false;
+		             add: benchIterationsInput width: 78;
 		             add: (self newLabel label: 'Opt:') expand: false;
 		             add: benchOptDropList width: 64;
 		             add: runBenchButton expand: false;
@@ -109,7 +109,7 @@ LLVMWorkbenchPresenter >> buildCacheTabLayout [
 
 	| cacheControls tables |
 	cacheControls := SpBoxLayout newLeftToRight
-		                 spacing: 8;
+		                 spacing: 6;
 		                 vAlignCenter;
 		                 add: (self newLabel label: 'Cache Dir:') expand: false;
 		                 add: cacheDirInput expand: true;
@@ -134,12 +134,12 @@ LLVMWorkbenchPresenter >> buildHotMethodsTabLayout [
 
 	| filterBar split |
 	filterBar := SpBoxLayout newLeftToRight
-		             spacing: 8;
+		             spacing: 6;
 		             vAlignCenter;
 		             add: (self newLabel label: 'Top N:') expand: false;
-		             add: topNInput width: 60;
-		             add: (self newLabel label: 'Min Score:') expand: false;
-		             add: minScoreInput width: 70;
+		             add: topNInput width: 52;
+		             add: (self newLabel label: 'Min:') expand: false;
+		             add: minScoreInput width: 52;
 		             add: refreshHotButton expand: false;
 		             add: promoteHotButton expand: false;
 		             add: retireHotButton expand: false;
@@ -174,7 +174,7 @@ LLVMWorkbenchPresenter >> defaultLayout [
 
 	| headerBar |
 	headerBar := SpBoxLayout newLeftToRight
-		             spacing: 8;
+		             spacing: 6;
 		             vAlignCenter;
 		             add: headerLabel expand: true;
 		             add: toggleOrcButton expand: false;
@@ -250,6 +250,21 @@ LLVMWorkbenchPresenter >> formatBytes: anInteger [
 	^ anInteger printString , ' B'
 ]
 
+{ #category : 'private - formatting' }
+LLVMWorkbenchPresenter >> formatSpeedup: aSpeedupFloat deltaPercent: aDeltaFloat [
+
+	| sign tag |
+	aDeltaFloat < -0.05 ifTrue: [
+		sign := ''.
+		tag := 'faster' ] ifFalse: [
+		aDeltaFloat > 0.05 ifTrue: [
+			sign := '+'.
+			tag := 'slower' ] ifFalse: [
+			^ (aSpeedupFloat printShowingDecimalPlaces: 3) , 'x (0.0% tie)' ] ].
+	^ (aSpeedupFloat printShowingDecimalPlaces: 3) , 'x (' , sign
+	  , (aDeltaFloat printShowingDecimalPlaces: 1) , '% time, ' , tag , ')'
+]
+
 { #category : 'accessing' }
 LLVMWorkbenchPresenter >> hotMethodsTable [
 
@@ -273,7 +288,7 @@ LLVMWorkbenchPresenter >> initializeBenchmarkPresenters [
 		                 text: '1071 gcd: 462';
 		                 yourself.
 	runBenchButton := self newButton
-		                  label: 'Run A/B Benchmark';
+		                  label: 'Run A/B';
 		                  action: [ self runABBenchmark ];
 		                  yourself.
 	benchResultsTable := self newTable
@@ -344,7 +359,7 @@ LLVMWorkbenchPresenter >> initializeHotMethodsPresenters [
 	topNInput := self newTextInput text: '50'.
 	minScoreInput := self newTextInput text: '1'.
 	refreshHotButton := self newButton
-		                    label: 'Refresh Hot';
+		                    label: 'Refresh';
 		                    action: [ self refreshHotMethods ];
 		                    yourself.
 	promoteHotButton := self newButton
@@ -356,11 +371,11 @@ LLVMWorkbenchPresenter >> initializeHotMethodsPresenters [
 		                   action: [ self retireSelectedHotMethod ];
 		                   yourself.
 	inspectHotButton := self newButton
-		                    label: 'Inspect Method';
+		                    label: 'Inspect';
 		                    action: [ self inspectSelectedHotMethod ];
 		                    yourself.
 	sendToBenchButton := self newButton
-		                     label: 'Send to A/B Bench';
+		                     label: 'Send to A/B';
 		                     action: [ self sendSelectedToBenchmark ];
 		                     yourself.
 
@@ -407,11 +422,11 @@ LLVMWorkbenchPresenter >> initializePresenters [
 		                   action: [ self toggleOrcEnabled ];
 		                   yourself.
 	reclaimButton := self newButton
-		                 label: 'Reclaim Retired';
+		                 label: 'Reclaim';
 		                 action: [ self reclaimRetired ];
 		                 yourself.
 	resetTelemetryButton := self newButton
-		                        label: 'Reset Telemetry';
+		                        label: 'Reset Stats';
 		                        action: [ self resetTelemetry ];
 		                        yourself.
 	refreshAllButton := self newButton
@@ -700,8 +715,7 @@ LLVMWorkbenchPresenter >> benchmarkRowsFromResult: res targetMethod: targetMetho
 		  { 'Speedup (Pass 2 / ORC)'. ((res at: #speedup)
 				     ifNil: [ 'N/A' ]
 				     ifNotNil: [ :s |
-					     (s printShowingDecimalPlaces: 3) , 'x ('
-					     , ((res at: #deltaPercent) printShowingDecimalPlaces: 1) , '%)' ]) }.
+					     self formatSpeedup: s deltaPercent: (res at: #deltaPercent) ]) }.
 		  { 'Pass 2 Result'. (res at: #pass2Result) printString }.
 		  { 'Live ORC Result'. ((res at: #orcMs)
 				     ifNil: [ 'N/A' ]

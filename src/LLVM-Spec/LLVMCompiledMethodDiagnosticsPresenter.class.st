@@ -36,7 +36,7 @@ LLVMCompiledMethodDiagnosticsPresenter >> defaultLayout [
 
 	| toolbar tables |
 	toolbar := SpBoxLayout newLeftToRight
-		           spacing: 8;
+		           spacing: 6;
 		           vAlignCenter;
 		           add: verdictLabel expand: true;
 		           add: promoteButton expand: false;
@@ -70,11 +70,11 @@ LLVMCompiledMethodDiagnosticsPresenter >> initializePresenters [
 	actionStatusLabel := self newLabel label: ''.
 
 	promoteButton := self newButton
-		                 label: 'Promote to ORC (-O3)';
+		                 label: 'Promote (-O3)';
 		                 action: [ self promoteMethod ];
 		                 yourself.
 	retireButton := self newButton
-		                label: 'Retire from ORC';
+		                label: 'Retire';
 		                action: [ self retireMethod ];
 		                yourself.
 	refreshButton := self newButton
@@ -82,7 +82,7 @@ LLVMCompiledMethodDiagnosticsPresenter >> initializePresenters [
 		                 action: [ self refresh ];
 		                 yourself.
 	workbenchButton := self newButton
-		                   label: 'Open in Workbench';
+		                   label: 'Workbench';
 		                   action: [ self openInWorkbench ];
 		                   yourself.
 

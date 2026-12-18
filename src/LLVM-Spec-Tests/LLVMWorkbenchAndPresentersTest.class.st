@@ -60,3 +60,19 @@ LLVMWorkbenchAndPresentersTest >> testAsyncBenchmarkErrorDoesNotRaiseBlockCannot
 	World doOneCycleNow.
 	self assert: ((wb instVarNamed: #statusBar) label includesSubstring: 'Benchmark error:')
 ]
+
+{ #category : 'tests' }
+LLVMWorkbenchAndPresentersTest >> testFormatSpeedupDeltaPercentSignsAndLabels [
+
+	| wb |
+	wb := LLVMWorkbenchPresenter new.
+	self
+		assert: (wb formatSpeedup: 1.85 deltaPercent: -45.94)
+		equals: '1.850x (-45.9% time, faster)'.
+	self
+		assert: (wb formatSpeedup: 0.746 deltaPercent: 34.12)
+		equals: '0.746x (+34.1% time, slower)'.
+	self
+		assert: (wb formatSpeedup: 1.0 deltaPercent: 0.01)
+		equals: '1.000x (0.0% tie)'
+]
