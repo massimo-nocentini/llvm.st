@@ -31,6 +31,25 @@ LLVMSistaDecoder class >> decodeBytecodes: aByteArray [
 ]
 
 { #category : 'instance creation' }
+LLVMSistaDecoder class >> decodeInstructionsOnlyForMethod: aCompiledMethod [
+	"Decode raw SistaV1 instructions without CFG/stack-depth rejection (for X-Ray inspection of ineligible/primitive methods)."
+
+	| start end bytes |
+	start := aCompiledMethod initialPC.
+	end := aCompiledMethod endPC.
+	bytes := end < start
+		         ifTrue: [ ByteArray new ]
+		         ifFalse: [
+			         | ba |
+			         ba := ByteArray new: end - start + 1.
+			         start to: end do: [ :i | ba at: i - start + 1 put: (aCompiledMethod at: i) ].
+			         ba ].
+	^ self new
+		  decodeInstructionsOnlyFromBytecodes: bytes;
+		  yourself
+]
+
+{ #category : 'instance creation' }
 LLVMSistaDecoder class >> decodeMethod: aCompiledMethod [
 
 	| start end bytes |
@@ -229,9 +248,18 @@ LLVMSistaDecoder >> computeStackDepthsAndCFG [
 { #category : 'decoding' }
 LLVMSistaDecoder >> decodeBytecodes: aByteArray [
 
+	self decodeInstructionsOnlyFromBytecodes: aByteArray.
+	self computeStackDepthsAndCFG
+]
+
+{ #category : 'decoding' }
+LLVMSistaDecoder >> decodeInstructionsOnlyFromBytecodes: aByteArray [
+
 	| n pc |
 	bytecodes := aByteArray.
 	n := aByteArray size.
+	depthAt := Dictionary new.
+	backEdgeTargets := #(  ).
 	n = 0 ifTrue: [
 		LLVMOrcUnsupportedMethod signal: 'Empty bytecode array' ].
 	instructions := OrderedCollection new.
@@ -323,8 +351,7 @@ LLVMSistaDecoder >> decodeBytecodes: aByteArray [
 			       yourself.
 		instructions add: ins.
 		byPc at: startPc put: ins.
-		pc := startPc + blen ].
-	self computeStackDepthsAndCFG
+		pc := startPc + blen ]
 ]
 
 { #category : 'accessing' }
