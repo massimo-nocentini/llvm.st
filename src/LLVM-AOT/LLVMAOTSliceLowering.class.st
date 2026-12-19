@@ -61,7 +61,10 @@ Class {
 		'collectionEmitter',
 		'specializationPass',
 		'fastLoopEmitter',
-		'speculativeInliner'
+		'speculativeInliner',
+		'escapeAnalyzer',
+		'sroaPointSlots',
+		'sroaRectSlots'
 	],
 	#category : 'LLVM-AOT',
 	#package : 'LLVM-AOT'
@@ -670,6 +673,7 @@ LLVMAOTSliceLowering >> emitEntryAndOSRProlog [
 		             builder alloca: LLVMType i64 name: 'tmp.' , i asString align: 8 ].
 	stackSlots := (0 to: decoder maxStackDepth) collect: [ :s |
 		              builder alloca: LLVMType i64 name: 'stk.' , s asString align: 8 ].
+	self emitSroaEntryAllocas.
 
 	"Sound Spur64 ABI entry assumptions: %vm (64B-aligned LLVMIRHotState) and %sp/%fp (8B-aligned StackPage pointers) are non-null and 8-byte aligned on x86_64, aarch64, and wasm64."
 	builder
@@ -930,10 +934,131 @@ LLVMAOTSliceLowering >> lowerConditionalJump: ins inDepth: inDepth wantTrue: wan
 	builder condBrLikely: isOther trueBlock: fallBlock falseBlock: bailBlock
 ]
 
+{ #category : 'private - sroa' }
+LLVMAOTSliceLowering >> emitSroaEntryAllocas [
+
+	sroaPointSlots := Dictionary new.
+	sroaRectSlots := Dictionary new.
+	escapeAnalyzer ifNil: [ ^ self ].
+	escapeAnalyzer pointSites asArray sorted do: [ :pc |
+		| xSlot ySlot |
+		xSlot := builder alloca: LLVMType i64 name: 'sroa.pt.' , pc asString , '.x' align: 8.
+		ySlot := builder alloca: LLVMType i64 name: 'sroa.pt.' , pc asString , '.y' align: 8.
+		sroaPointSlots at: pc put: { xSlot. ySlot } ].
+	escapeAnalyzer rectSites asArray sorted do: [ :pc |
+		| ox oy cx cy |
+		ox := builder alloca: LLVMType i64 name: 'sroa.rc.' , pc asString , '.ox' align: 8.
+		oy := builder alloca: LLVMType i64 name: 'sroa.rc.' , pc asString , '.oy' align: 8.
+		cx := builder alloca: LLVMType i64 name: 'sroa.rc.' , pc asString , '.cx' align: 8.
+		cy := builder alloca: LLVMType i64 name: 'sroa.rc.' , pc asString , '.cy' align: 8.
+		sroaRectSlots at: pc put: { ox. oy. cx. cy } ]
+]
+
+{ #category : 'private - sroa' }
+LLVMAOTSliceLowering >> loadSroaPointCoordFromSource: srcArray isY: isYBool [
+
+	| kind siteId |
+	kind := srcArray first.
+	siteId := srcArray second.
+	kind == #point ifTrue: [
+		| pair |
+		pair := sroaPointSlots at: siteId.
+		^ builder load: LLVMType i64 from: (isYBool ifTrue: [ pair second ] ifFalse: [ pair first ]) align: 8 ].
+	kind == #rectOrigin ifTrue: [
+		| quad |
+		quad := sroaRectSlots at: siteId.
+		^ builder load: LLVMType i64 from: (isYBool ifTrue: [ quad at: 2 ] ifFalse: [ quad at: 1 ]) align: 8 ].
+	kind == #rectCorner ifTrue: [
+		| quad |
+		quad := sroaRectSlots at: siteId.
+		^ builder load: LLVMType i64 from: (isYBool ifTrue: [ quad at: 4 ] ifFalse: [ quad at: 3 ]) align: 8 ].
+	self error: 'Unexpected SROA Point source: ' , srcArray printString
+]
+
+{ #category : 'private - sroa' }
+LLVMAOTSliceLowering >> tryLowerSroaLiteralSend: ins inDepth: inDepth nextBlock: rawNextBlk [
+
+	| consumer kind |
+	escapeAnalyzer ifNil: [ ^ false ].
+	consumer := escapeAnalyzer consumerAtPc: ins pc.
+	consumer ifNil: [ ^ false ].
+	kind := consumer at: #kind.
+	kind == #makeRect ifTrue: [
+		| quad origSrc cornSrc ox oy cx cy |
+		quad := sroaRectSlots at: (consumer at: #allocPc).
+		origSrc := consumer at: #originSource.
+		cornSrc := consumer at: #cornerSource.
+		ox := self loadSroaPointCoordFromSource: origSrc isY: false.
+		oy := self loadSroaPointCoordFromSource: origSrc isY: true.
+		cx := self loadSroaPointCoordFromSource: cornSrc isY: false.
+		cy := self loadSroaPointCoordFromSource: cornSrc isY: true.
+		builder store: ox to: (quad at: 1) align: 8.
+		builder store: oy to: (quad at: 2) align: 8.
+		builder store: cx to: (quad at: 3) align: 8.
+		builder store: cy to: (quad at: 4) align: 8.
+		builder store: vmNil to: (stackSlots at: inDepth - 1) align: 8.
+		builder br: rawNextBlk.
+		^ true ].
+	kind == #rectAccessor ifTrue: [
+		| sel quad val |
+		sel := consumer at: #selector.
+		quad := sroaRectSlots at: (consumer at: #source) second.
+		(sel == #origin or: [ sel == #corner ]) ifTrue: [
+			builder store: vmNil to: (stackSlots at: inDepth) align: 8.
+			builder br: rawNextBlk.
+			^ true ].
+		val := sel == #left
+			       ifTrue: [ builder load: LLVMType i64 from: (quad at: 1) align: 8 ]
+			       ifFalse: [
+				       sel == #top
+					       ifTrue: [ builder load: LLVMType i64 from: (quad at: 2) align: 8 ]
+					       ifFalse: [
+						       sel == #right
+							       ifTrue: [ builder load: LLVMType i64 from: (quad at: 3) align: 8 ]
+							       ifFalse: [ builder load: LLVMType i64 from: (quad at: 4) align: 8 ] ] ].
+		builder store: val to: (stackSlots at: inDepth) align: 8.
+		builder br: rawNextBlk.
+		^ true ].
+	^ false
+]
+
+{ #category : 'private - sroa' }
+LLVMAOTSliceLowering >> tryLowerSroaSpecialSend: ins inDepth: inDepth nextBlock: rawNextBlk [
+
+	| op |
+	escapeAnalyzer ifNil: [ ^ false ].
+	op := ins opcode.
+	(op = 107 and: [ escapeAnalyzer isScalarizedPointSite: ins pc ]) ifTrue: [
+		| failBlk x y pair |
+		failBlk := self bailBlockForPc: ins pc depth: inDepth.
+		x := builder load: LLVMType i64 from: (stackSlots at: inDepth - 1) align: 8.
+		y := builder load: LLVMType i64 from: (stackSlots at: inDepth) align: 8.
+		collectionEmitter emitCheckPointCoord: x label: 'sroa_mpx' failBlock: failBlk.
+		collectionEmitter emitCheckPointCoord: y label: 'sroa_mpy' failBlock: failBlk.
+		pair := sroaPointSlots at: ins pc.
+		builder store: x to: pair first align: 8.
+		builder store: y to: pair second align: 8.
+		builder store: vmNil to: (stackSlots at: inDepth - 1) align: 8.
+		builder br: rawNextBlk.
+		^ true ].
+	(op = 126 or: [ op = 127 ]) ifTrue: [
+		| consumer val |
+		consumer := escapeAnalyzer consumerAtPc: ins pc.
+		(consumer notNil and: [ (consumer at: #kind) == #pointCoord ]) ifTrue: [
+			val := self
+				       loadSroaPointCoordFromSource: (consumer at: #source)
+				       isY: (consumer at: #isY).
+			builder store: val to: (stackSlots at: inDepth) align: 8.
+			builder br: rawNextBlk.
+			^ true ] ].
+	^ false
+]
+
 { #category : 'private' }
 LLVMAOTSliceLowering >> lowerDelegatedKnownOrLiteralSend: ins inDepth: inDepth nextBlock: rawNextBlk safepointNextBlock: safepointNextBlk [
 
 	| na rcvrType argTypes ks specFastNextBlk |
+	(self tryLowerSroaLiteralSend: ins inDepth: inDepth nextBlock: rawNextBlk) ifTrue: [ ^ self ].
 	na := ins sendNumArgs.
 	rcvrType := specializationPass stackTypeAtPc: ins pc slot: inDepth - na.
 	argTypes := (1 to: na) collect: [ :k |
@@ -976,6 +1101,7 @@ LLVMAOTSliceLowering >> lowerDelegatedKnownOrLiteralSend: ins inDepth: inDepth n
 LLVMAOTSliceLowering >> lowerDelegatedSpecialSend: ins inDepth: inDepth nextBlock: rawNextBlk safepointNextBlock: safepointNextBlk [
 
 	| op na rcvrType argTypes nextTarget specFastNextBlk |
+	(self tryLowerSroaSpecialSend: ins inDepth: inDepth nextBlock: rawNextBlk) ifTrue: [ ^ self ].
 	op := ins opcode.
 	na := LLVMSistaDecoder specialSelectorArgCounts at: op - 96 + 1.
 	rcvrType := specializationPass stackTypeAtPc: ins pc slot: inDepth - na.
@@ -1192,6 +1318,10 @@ LLVMAOTSliceLowering >> lowerMethod: aCompiledMethod [
 	speculativeInliner := LLVMAOTSpeculativeInliner on: self.
 	specializationPass := LLVMAOTSpecializationAndVectorPass on: self.
 	specializationPass prepareFromLowering.
+	escapeAnalyzer := LLVMAOTEscapeAnalyzer
+		                  analyzeMethod: method
+		                  decoder: decoder
+		                  numTemps: numTemps.
 	fastLoopEmitter := LLVMAOTFastLoopEmitter on: self.
 
 	"Emit entry/normal/OSR prolog FIRST so 'entry:' is always the function's entry block."

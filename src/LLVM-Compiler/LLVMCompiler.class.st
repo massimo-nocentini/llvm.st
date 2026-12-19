@@ -154,6 +154,22 @@ LLVMCompiler class >> configureCompiler: anOpalCompiler [
 ]
 
 { #category : 'analysis' }
+LLVMCompiler class >> generatorAnnotatedMethods [
+	"Answer all installed local methods on registered classes and traits carrying <llvmGenerator>"
+
+	| result |
+	result := OrderedCollection new.
+	Smalltalk globals allClassesAndTraits do: [ :classOrTrait |
+		{ classOrTrait. classOrTrait classSide } do: [ :behavior |
+			behavior localMethods do: [ :method |
+				(LLVMGeneratorPlugin isGeneratorMethod: method) ifTrue: [
+					result add: method ] ] ] ].
+	^ result sorted: [ :a :b |
+		  (LLVMAOTProfileExporter methodDisplayNameFor: a)
+		  <= (LLVMAOTProfileExporter methodDisplayNameFor: b) ]
+]
+
+{ #category : 'analysis' }
 LLVMCompiler class >> inlineSelfAnnotatedMethods [
 	"Answer all installed local methods on registered classes and traits carrying a valid <llvmInlineSelf:> or <llvmInlineSelf:mode:> pragma"
 
@@ -211,7 +227,7 @@ LLVMCompiler class >> jitHintsFor: aCompiledMethod [
 LLVMCompiler class >> plugins [
 	"Ordered list of all OpalCompiler AST plugins managed by llvm.st"
 
-	^ { LLVMInlineSelfPlugin. LLVMTailRecursionPlugin. LLVMAOTPragmaPlugin. LLVMJitPragmaPlugin }
+	^ { LLVMInlineSelfPlugin. LLVMTailRecursionPlugin. LLVMGeneratorPlugin. LLVMAOTPragmaPlugin. LLVMJitPragmaPlugin }
 ]
 
 { #category : 'compiling' }
