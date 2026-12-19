@@ -76,3 +76,43 @@ LLVMWorkbenchAndPresentersTest >> testFormatSpeedupDeltaPercentSignsAndLabels [
 		assert: (wb formatSpeedup: 1.0 deltaPercent: 0.01)
 		equals: '1.000x (0.0% tie)'
 ]
+
+{ #category : 'tests' }
+LLVMWorkbenchAndPresentersTest >> testIRTextDisablesWordWrapAndGalleryExamplesLowerCleanly [
+
+	| builder irPres inst clampModel fmaModel dotModel specModel dotVal |
+	builder := SpPresenter new.
+	irPres := (SmallInteger >> #gcd:) inspectionLLVMSistaIR: builder.
+	self deny: irPres irText isWrapWord.
+
+	inst := LLVMXRayExamples defaultInstance.
+	self assert: (inst sumTo: 100) equals: 5050.
+	self assert: (inst fib: 10) equals: 55.
+	self assert: (inst clampBranchless: 42 to: 1023) equals: 6.
+	self assert: (inst clampBranchless: 1023 to: 42) equals: 10.
+	self assert: (inst fmaFast: 1.5 b: 2.5 c: 3.5) equals: 7.25.
+	self assert: (inst speculativeBitLoop: 10) equals: 29.
+	dotVal := inst
+		          f64DotFast: LLVMXRayExamples sampleFloat64ArrayA
+		          with: LLVMXRayExamples sampleFloat64ArrayB.
+	self assert: (dotVal - 716.8768) abs < 1.0e-6.
+
+	clampModel := LLVMXRayModel forMethod: (LLVMXRayExamples >> #clampBranchless:to:).
+	self assert: clampModel isEligible.
+	self assert: (clampModel irString includesSubstring: '@llvm.smin.i64').
+	self assert: (clampModel irString includesSubstring: '@llvm.smax.i64').
+	self assert: (clampModel irString includesSubstring: '!unpredictable').
+	self assert: (clampModel irString includesSubstring: '@llvm.assume').
+
+	fmaModel := LLVMXRayModel forMethod: (LLVMXRayExamples >> #fmaFast:b:c:).
+	self assert: fmaModel isEligible.
+	self assert: (fmaModel irString includesSubstring: 'reassoc contract').
+
+	dotModel := LLVMXRayModel forMethod: (LLVMXRayExamples >> #f64DotFast:with:).
+	self assert: dotModel isEligible.
+	self assert: (dotModel irString includesSubstring: 'reassoc contract').
+
+	specModel := LLVMXRayModel forMethod: (LLVMXRayExamples >> #speculativeBitLoop:).
+	self assert: specModel isEligible.
+	self assert: (specModel irString includesSubstring: '@llvm.assume')
+]

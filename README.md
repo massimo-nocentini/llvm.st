@@ -193,11 +193,37 @@ LLVMCompiler aotEligibilityFor: SmallInteger >> #+.
 - **Pass 2 Copy-and-Patch JIT** (`pharo-vm`): `<llvmJit: #eager>` / `<llvmJit: #never>` / `<llvmJitNoOSR>` (done), `<llvmJitInline>`
 - **Slang / Stage 3 SIMD** (`pharo-vm`): `<llvmSimd:>`, `<llvmIntrinsic:>`, `<llvmNoAlias>`, `<llvmCold>`, `<llvmFPContract:>`
 
+## Phase 2 IR / ORC Pack & `LLVM-Spec` X-Ray Tool
+
+- **Wave 2A IR wins (`LLVM-IR`, `LLVM-AOT`, `LLVM-Compiler`)**:
+  - Hardware intrinsics for `bitCount` (`@llvm.ctpop.i64`), `highBit` (`@llvm.ctlz.i64`), `lowBit` (`@llvm.cttz.i64`), `abs` (`@llvm.smax.i64`/`@llvm.fabs.f64`), and `min:`/`max:` (`@llvm.smin.i64`/`@llvm.smax.i64`, `@llvm.minnum.f64`/`@llvm.maxnum.f64` under `<llvmFastMath>`).
+  - Opt-in `<llvmFastMath>` (`reassoc contract` FMF for FMA & SIMD float reductions, strict IEEE-754 by default) and `<llvmBranchless>` (`!unpredictable` on user conditional branches while preserving `!prof` on all VM guards).
+  - Sound Spur64 metadata (`!tbaa`, `!prof`, `!invariant.load`, `!range`, entry `@llvm.assume` alignment/nonnull, fine-grained `memory(...)` helper attributes).
+- **Wave 2B ORC latency & calling conventions (`LLVM-Orc`, `LLVM-AOT`, `LLVM-VMBackend`)**:
+  - Custom trimmed `'spur64'` `PassBuilder` pipeline (1.16×–1.29× lower cold `-O3` compile latency), `HotColdSplitting`, Disk `ObjectCache` v3, `preserve_mostcc` on the 7 AOT-only cold helpers (`@llvmir_aot_abi_preserve_most_v1` handshake), and explicit widenable speculative guards (`@llvm.experimental.widenable.condition()` feeding `GuardWidening` + `LoopPredication`).
+- **`LLVM-Spec` X-Ray Tool (`Spec` / `SpecTests` groups)**:
+  - `CompiledMethod` Inspector tabs (**`SistaV1 <-> LLVM IR`** split view + **`LLVM / ORC & PICs`** diagnostics with one-click Promote/Retire).
+  - `LLVMWorkbenchPresenter` (**Hot Methods & PICs**, **Disk ObjectCache & Installed**, and **Pass 2 vs Live ORC A/B Benchmark**).
+  - Runnable Phase 1 & Phase 2 showcase kernels and launchers in `LLVMXRayExamples` + live Light-Theme screenshots in [**docs/gallery.md**](docs/gallery.md):
+
+```smalltalk
+LLVMXRayExamples inspectGcdXRay.
+LLVMXRayExamples inspectWave2AIntrinsicsAndFastMath.
+LLVMXRayExamples inspectWave2BPreserveMostAndGuards.
+LLVMXRayExamples openWorkbenchOnDotProductAB.
+```
+
+![Wave 2A Intrinsics & FastMath IR](docs/images/phase2-wave2a-intrinsics-fastmath.png)
+
+![Wave 2B Live 'spur64' ORC 297.4x Vectorized Dot Product A/B Benchmark](docs/images/phase2-wave2b-workbench-spur64.png)
+
 ## Packages & Groups
 
-- `LLVM-Compiler` (group `Core`): `LLVMCompiler`, `LLVMPragmaPlugin`, `LLVMInlineSelfPlugin`, `LLVMTailRecursionPlugin`, `LLVMAOTPragmaPlugin`, `LLVMJitPragmaPlugin`, `LLVMAOTEligibility`, `LLVMAOTProfileExporter`, `LLVMAOTProfileAuditor`
-- `LLVM-Compiler-Tests` (group `Tests`): `LLVMInlineSelfPluginTest`, `LLVMTailRecursionPluginTest`, `LLVMAOTEligibilityTest`, `LLVMAOTProfileExporterTest`, `LLVMAOTProfileAuditorTest`, `LLVMAOTSpecializationTest`, `LLVMAOTVectorizationTest`, `LLVMJitPragmaPluginTest`, `LLVMRealWorldKernelsTest`
-- `default`: `Core` and `Tests`
+- `LLVM-Compiler` (`Core`): `LLVMCompiler`, `LLVMPragmaPlugin`, `LLVMInlineSelfPlugin`, `LLVMTailRecursionPlugin`, `LLVMAOTPragmaPlugin`, `LLVMJitPragmaPlugin`, `LLVMAOTEligibility`, `LLVMAOTProfileExporter`, `LLVMAOTProfileAuditor`
+- `LLVM-IR` / `LLVM-AOT` / `LLVM-VMBackend` / `LLVM-Orc` (`default`): pure-Smalltalk LLVM IR builder/printer, Pass 1/2/3 lowering, IR verifier, live ORC JIT engine, Pass 2 PIC telemetry, async background compilation, and persistent disk `ObjectCache`
+- `LLVM-Spec` (`Spec`): `LLVMXRayModel`, `LLVMCompiledMethodIRPresenter`, `LLVMCompiledMethodDiagnosticsPresenter`, `LLVMMicroBenchmarkRunner`, `LLVMWorkbenchPresenter`, `LLVMXRayExamples`
+- `LLVM-Compiler-Tests`, `LLVM-Orc-Tests`, `LLVM-VMBackend-Tests` (`Tests`) and `LLVM-Spec-Tests` (`SpecTests`)
+- `default`: `Core`, `IR`, `AOT`, `VMBackend`, `Orc`, and `Tests` (load `'Spec'` and `'SpecTests'` for UI tools)
 
 ## License
 

@@ -106,7 +106,7 @@ LLVMCompiledMethodIRPresenter >> initializePresenters [
 
 	irText := self newText
 		          beNotEditable;
-		          beWrapWord;
+		          beNotWrapWord;
 		          yourself
 ]
 
