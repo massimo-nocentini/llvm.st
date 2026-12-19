@@ -1091,3 +1091,50 @@ LLVMIRBuilderTest >> testFastMathFlagsValidationRejectsPoisonUBFlags [
 		should: [ b fadd: x and: y fastMath: 42 ]
 		raise: Error
 ]
+
+{ #category : 'tests' }
+LLVMIRBuilderTest >> testMaskedLoadStoreAndSimdPragmas [
+
+	| mod fn b p m vecTy loaded ir cls cm hints |
+	mod := LLVMModule named: 'masked_simd_test'.
+	vecTy := LLVMType vector: LLVMType i8 length: 16.
+	fn := mod
+		      defineFunction: 'masked_copy'
+		      returnType: LLVMType void
+		      paramTypes: {
+				      LLVMType ptr.
+				      (LLVMType vector: LLVMType i1 length: 16) }
+		      paramNames: #( 'p' 'mask' ).
+	p := fn argumentAt: 1.
+	m := fn argumentAt: 2.
+	b := LLVMIRBuilder new.
+	b positionAtEnd: (fn appendBlock: 'entry').
+	loaded := b maskedLoad: p type: vecTy align: 1 mask: m passThru: nil.
+	b maskedStore: p value: loaded align: 1 mask: m.
+	b retVoid.
+	ir := mod printIR.
+	self assert: (ir includesSubstring: 'declare <16 x i8> @llvm.masked.load.v16i8.p0(ptr, <16 x i1>, <16 x i8>)').
+	self assert: (ir includesSubstring: 'declare void @llvm.masked.store.v16i8.p0(<16 x i8>, ptr, <16 x i1>)').
+	self assert: (ir includesSubstring: '@llvm.masked.load.v16i8.p0(ptr align 1 %p').
+	self assert: (ir includesSubstring: '@llvm.masked.store.v16i8.p0(<16 x i8> %mload').
+
+	cls := Object newAnonymousSubclass.
+	cm := LLVMCompiler
+		      compile: 'simdKernel
+	<simd: #v16u8>
+	<llvmIntrinsic: #shufflevector>
+	<llvmIntrinsic: #maskedTail>
+	^ 1'
+		      in: cls.
+	hints := LLVMAOTPragmaPlugin aotHintsForMethod: cm.
+	self assert: (hints at: #simd) equals: #v16u8.
+	self assert: (hints at: #intrinsics) equals: #( #shufflevector #maskedTail ).
+	self
+		should: [
+			LLVMCompiler
+				compile: 'badSimd
+	<simd: #v99u8>
+	^ 1'
+				in: cls ]
+		raise: Error
+]

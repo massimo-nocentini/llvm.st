@@ -988,6 +988,8 @@ LLVMIRVerifierPass3AndSimd class >> simdExpectedExports [
 		  'llvmir_simd_find_first_in_set'
 		  'llvmir_simd_find_substring'
 		  'llvmir_simd_copy_bytes_fwd'
+		  'llvmir_simd_reverse_bytes'
+		  'llvmir_simd_masked_copy_tail_u8'
 		  'llvmir_simd_f32_add_array'
 		  'llvmir_simd_f32_sub_array'
 		  'llvmir_simd_f32_mul_array'
@@ -998,6 +1000,9 @@ LLVMIRVerifierPass3AndSimd class >> simdExpectedExports [
 		  'llvmir_simd_f32_mul_scalar'
 		  'llvmir_simd_f32_equal'
 		  'llvmir_simd_f32_hash'
+		  'llvmir_simd_f32_dot'
+		  'llvmir_simd_f64_add_array'
+		  'llvmir_simd_f64_dot'
 	  )
 ]
 
@@ -1005,7 +1010,7 @@ LLVMIRVerifierPass3AndSimd class >> simdExpectedExports [
 LLVMIRVerifierPass3AndSimd class >> simdPerFnVecReq [
 
 	| d |
-	d := Dictionary new: 24.
+	d := Dictionary new: 32.
 	d
 		at: 'llvmir_simd_first_diff_u8' put: 'i8';
 		at: 'llvmir_simd_bytes_equal' put: 'i8';
@@ -1013,6 +1018,7 @@ LLVMIRVerifierPass3AndSimd class >> simdPerFnVecReq [
 		at: 'llvmir_simd_find_first_in_set' put: 'i8';
 		at: 'llvmir_simd_find_substring' put: 'i8';
 		at: 'llvmir_simd_copy_bytes_fwd' put: 'i8';
+		at: 'llvmir_simd_reverse_bytes' put: 'i8';
 		at: 'llvmir_simd_f32_add_array' put: 'f32';
 		at: 'llvmir_simd_f32_sub_array' put: 'f32';
 		at: 'llvmir_simd_f32_mul_array' put: 'f32';
@@ -1022,7 +1028,10 @@ LLVMIRVerifierPass3AndSimd class >> simdPerFnVecReq [
 		at: 'llvmir_simd_f32_sub_scalar' put: 'f64';
 		at: 'llvmir_simd_f32_mul_scalar' put: 'f64';
 		at: 'llvmir_simd_f32_equal' put: 'f32';
-		at: 'llvmir_simd_f32_hash' put: 'i32'.
+		at: 'llvmir_simd_f32_hash' put: 'i32';
+		at: 'llvmir_simd_f32_dot' put: 'f32';
+		at: 'llvmir_simd_f64_add_array' put: 'f64';
+		at: 'llvmir_simd_f64_dot' put: 'f64'.
 	^ d
 ]
 

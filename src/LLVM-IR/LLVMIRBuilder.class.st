@@ -1321,6 +1321,68 @@ LLVMIRBuilder >> shl: lhsValue by: rhsValue [
 ]
 
 { #category : 'vector' }
+LLVMIRBuilder >> intrinsicVectorSuffixFor: aVectorType [
+
+	| elem suffix |
+	aVectorType isVector ifFalse: [
+		self error: 'Expected vector LLVMType, got ' , aVectorType irString ].
+	elem := aVectorType elementType irString.
+	suffix := elem = 'float'
+		          ifTrue: [ 'f32' ]
+		          ifFalse: [
+			          elem = 'double'
+				          ifTrue: [ 'f64' ]
+				          ifFalse: [ elem ] ].
+	^ 'v' , aVectorType vectorLength asString , suffix
+]
+
+{ #category : 'vector' }
+LLVMIRBuilder >> maskedLoad: ptrValue type: vectorType align: alignInteger mask: maskValue passThru: passThruValueOrNil [
+	"Emit LLVM 23 `@llvm.masked.load.<vty>.p0(ptr align N %p, <N x i1> %mask, <vty> %passthru)`."
+
+	| maskType passThru suffix intrName reg |
+	vectorType isVector ifFalse: [
+		self error: 'maskedLoad: expects vector type, got ' , vectorType irString ].
+	maskType := LLVMType vector: LLVMType i1 length: vectorType vectorLength.
+	passThru := passThruValueOrNil ifNil: [ LLVMValue zeroInitializer: vectorType ].
+	suffix := self intrinsicVectorSuffixFor: vectorType.
+	intrName := 'llvm.masked.load.' , suffix , '.p0'.
+	self currentModule
+		declareFunction: intrName
+		returnType: vectorType
+		paramTypes: { LLVMType ptr. maskType. vectorType }.
+	reg := self newRegisterPrefixed: 'mload' type: vectorType.
+	currentBlock addInstruction:
+		reg irOperand , ' = call ' , vectorType irString , ' @' , intrName
+		, '(ptr align ' , (alignInteger ifNil: [ 1 ]) asString , ' ' , ptrValue irOperand
+		, ', ' , maskValue typedOperand
+		, ', ' , passThru typedOperand , ')'.
+	^ reg
+]
+
+{ #category : 'vector' }
+LLVMIRBuilder >> maskedStore: ptrValue value: vecValue align: alignInteger mask: maskValue [
+	"Emit LLVM 23 `@llvm.masked.store.<vty>.p0(<vty> %val, ptr align N %p, <N x i1> %mask)`."
+
+	| vectorType maskType suffix intrName |
+	vectorType := vecValue type.
+	vectorType isVector ifFalse: [
+		self error: 'maskedStore: expects vector value, got ' , vectorType irString ].
+	maskType := LLVMType vector: LLVMType i1 length: vectorType vectorLength.
+	suffix := self intrinsicVectorSuffixFor: vectorType.
+	intrName := 'llvm.masked.store.' , suffix , '.p0'.
+	self currentModule
+		declareFunction: intrName
+		returnType: LLVMType void
+		paramTypes: { vectorType. LLVMType ptr. maskType }.
+	currentBlock addInstruction:
+		'call void @' , intrName
+		, '(' , vecValue typedOperand
+		, ', ptr align ' , (alignInteger ifNil: [ 1 ]) asString , ' ' , ptrValue irOperand
+		, ', ' , maskValue typedOperand , ')'
+]
+
+{ #category : 'vector' }
 LLVMIRBuilder >> shuffleVector: vec1Value with: vec2Value mask: maskArrayOrValue [
 
 	| v2 elemTy maskTypedStr outLen outType reg |

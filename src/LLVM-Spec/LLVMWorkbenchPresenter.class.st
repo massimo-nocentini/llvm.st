@@ -16,6 +16,7 @@ Class {
 		'headerLabel',
 		'toggleOrcButton',
 		'reclaimButton',
+		'revertPrimitivesButton',
 		'resetTelemetryButton',
 		'refreshAllButton',
 		'notebook',
@@ -179,6 +180,7 @@ LLVMWorkbenchPresenter >> defaultLayout [
 		             add: headerLabel expand: true;
 		             add: toggleOrcButton expand: false;
 		             add: reclaimButton expand: false;
+		             add: revertPrimitivesButton expand: false;
 		             add: resetTelemetryButton expand: false;
 		             add: refreshAllButton expand: false;
 		             yourself.
@@ -425,6 +427,10 @@ LLVMWorkbenchPresenter >> initializePresenters [
 		                 label: 'Reclaim';
 		                 action: [ self reclaimRetired ];
 		                 yourself.
+	revertPrimitivesButton := self newButton
+		                          label: 'Revert Prims';
+		                          action: [ self revertAllPrimitives ];
+		                          yourself.
 	resetTelemetryButton := self newButton
 		                        label: 'Reset Stats';
 		                        action: [ self resetTelemetry ];
@@ -463,6 +469,18 @@ LLVMWorkbenchPresenter >> initializeWindow: aWindowPresenter [
 	aWindowPresenter
 		title: 'LLVM X-Ray Workbench';
 		initialExtent: 1120 @ 740
+]
+
+{ #category : 'actions - hot' }
+LLVMWorkbenchPresenter >> revertAllPrimitives [
+
+	[
+	| n |
+	n := self engine revertAllPrimitives.
+	self setStatus: 'Reverted ' , n printString , ' live ORC primitive override(s).' ]
+		on: Error
+		do: [ :ex | self setStatus: 'Revert primitives failed: ' , ex messageText ].
+	self refreshAll
 ]
 
 { #category : 'actions - hot' }

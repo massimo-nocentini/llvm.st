@@ -24,6 +24,7 @@ Class {
 		'vectorize',
 		'fastMath',
 		'branchless',
+		'stackAllocClasses',
 		'specializations',
 		'knownSendMap'
 	],
@@ -34,7 +35,7 @@ Class {
 { #category : 'constants' }
 LLVMAOTMethodSpec class >> allowedSpecKeys [
 
-	^ #( 'types' 'unroll' 'vectorize' 'fastMath' 'branchless' 'sources' )
+	^ #( 'types' 'unroll' 'vectorize' 'fastMath' 'branchless' 'stackAlloc' 'sources' )
 ]
 
 { #category : 'constants' }
@@ -228,6 +229,12 @@ LLVMAOTMethodSpec >> selector [
 LLVMAOTMethodSpec >> specializations [
 
 	^ specializations
+]
+
+{ #category : 'accessing' }
+LLVMAOTMethodSpec >> stackAllocClasses [
+
+	^ stackAllocClasses ifNil: [ #(  ) ]
 ]
 
 { #category : 'accessing' }
@@ -693,5 +700,25 @@ LLVMAOTMethodSpec >> validateTargetAndLoopHintsFrom: aDictionary label: label [
 				rawBL := aDictionary at: 'branchless'.
 				(rawBL == true or: [ rawBL == false ]) ifFalse: [
 					self error: 'Invalid branchless ' , rawBL printString , ' in ' , label , ' (must be bool)' ].
-				branchless := rawBL ] ]
+				branchless := rawBL ] ].
+
+	stackAllocClasses := #(  ).
+	(aDictionary includesKey: 'aot_stack_alloc')
+		ifTrue: [
+			| rawSA |
+			rawSA := aDictionary at: 'aot_stack_alloc'.
+			((self isListCollection: rawSA) and: [
+				 rawSA allSatisfy: [ :c | #( 'Point' 'Rectangle' ) includes: c asString ] ])
+				ifFalse: [
+					self error: 'Invalid aot_stack_alloc ' , rawSA printString , ' in ' , label ].
+			stackAllocClasses := (rawSA collect: [ :c | c asSymbol ]) asArray ]
+		ifFalse: [
+			(aDictionary includesKey: 'stackAlloc') ifTrue: [
+				| rawSA |
+				rawSA := aDictionary at: 'stackAlloc'.
+				((self isListCollection: rawSA) and: [
+					 rawSA allSatisfy: [ :c | #( 'Point' 'Rectangle' ) includes: c asString ] ])
+					ifFalse: [
+						self error: 'Invalid stackAlloc ' , rawSA printString , ' in ' , label ].
+				stackAllocClasses := (rawSA collect: [ :c | c asSymbol ]) asArray ] ]
 ]

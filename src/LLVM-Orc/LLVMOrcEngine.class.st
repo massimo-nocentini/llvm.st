@@ -17,6 +17,7 @@ Class {
 		'cachedTelemetrySession',
 		'activeUnits',
 		'installedBySlot',
+		'primitiveOverrides',
 		'inFlightAsyncJobs',
 		'idleInFlightAsyncJobs',
 		'hooksInstalled',
@@ -1114,7 +1115,11 @@ LLVMOrcEngine >> handleSessionShutDown: quitting [
 		do: [ :ignore | ].
 	[ self disableAutoCompileOnIdle ]
 		on: Error
-		do: [ :ignore | ]
+		do: [ :ignore | ].
+	quitting == true ifTrue: [
+		[ self revertAllPrimitives ]
+			on: Error
+			do: [ :ignore | ] ]
 ]
 
 { #category : 'system startup' }
@@ -1162,8 +1167,10 @@ LLVMOrcEngine >> handleSessionStartUp [
 		installsInFlight := 0.
 		activeUnits values do: [ :u | u markRetired ].
 		installedBySlot values do: [ :m | m markRetired ].
+		self primitiveOverrides values do: [ :po | po markReverted ].
 		activeUnits := Dictionary new.
 		installedBySlot := Dictionary new.
+		primitiveOverrides := Dictionary new.
 		inFlightAsyncJobs := Dictionary new.
 		idleInFlightAsyncJobs := Dictionary new.
 		self pendingTierUpQueue removeAll.
@@ -1256,6 +1263,7 @@ LLVMOrcEngine >> initialize [
 	lock := Monitor new.
 	activeUnits := Dictionary new.
 	installedBySlot := Dictionary new.
+	primitiveOverrides := Dictionary new.
 	inFlightAsyncJobs := Dictionary new.
 	idleInFlightAsyncJobs := Dictionary new.
 	hooksInstalled := false.
@@ -2904,6 +2912,287 @@ LLVMOrcEngine >> primitiveSlotStats: slotHandleOrRawIndex [
 ]
 
 { #category : 'primitives' }
+LLVMOrcEngine >> primitiveCompilePrimitive: irString symbol: symbolNameString name: unitNameString opt: optLevel [
+
+	<primitive: 'primitiveCompilePrimitive' module: 'LLVMOrcPlugin' error: ec>
+	self signalPrimitiveFailure: 'primitiveCompilePrimitive' errorCode: ec
+]
+
+{ #category : 'primitives' }
+LLVMOrcEngine >> primitiveListPrimitiveOverrides [
+
+	<primitive: 'primitiveListPrimitiveOverrides' module: 'LLVMOrcPlugin' error: ec>
+	self signalPrimitiveFailure: 'primitiveListPrimitiveOverrides' errorCode: ec
+]
+
+{ #category : 'primitives' }
+LLVMOrcEngine >> primitiveRegisterNamedPrimitive: unitHandle module: moduleNameString name: primNameString [
+
+	<primitive: 'primitiveRegisterNamedPrimitive' module: 'LLVMOrcPlugin' error: ec>
+	self signalPrimitiveFailure: 'primitiveRegisterNamedPrimitive' errorCode: ec
+]
+
+{ #category : 'primitives' }
+LLVMOrcEngine >> primitiveRegisterNumberedPrimitive: unitHandle index: primIndexInteger [
+
+	<primitive: 'primitiveRegisterNumberedPrimitive' module: 'LLVMOrcPlugin' error: ec>
+	self signalPrimitiveFailure: 'primitiveRegisterNumberedPrimitive' errorCode: ec
+]
+
+{ #category : 'primitives' }
+LLVMOrcEngine >> primitiveUnregisterAllPrimitives [
+
+	<primitive: 'primitiveUnregisterAllPrimitives' module: 'LLVMOrcPlugin' error: ec>
+	self signalPrimitiveFailure: 'primitiveUnregisterAllPrimitives' errorCode: ec
+]
+
+{ #category : 'primitives' }
+LLVMOrcEngine >> primitiveUnregisterNamedPrimitive: moduleNameString name: primNameString [
+
+	<primitive: 'primitiveUnregisterNamedPrimitive' module: 'LLVMOrcPlugin' error: ec>
+	self signalPrimitiveFailure: 'primitiveUnregisterNamedPrimitive' errorCode: ec
+]
+
+{ #category : 'primitives' }
+LLVMOrcEngine >> primitiveUnregisterNumberedPrimitive: primIndexInteger [
+
+	<primitive: 'primitiveUnregisterNumberedPrimitive' module: 'LLVMOrcPlugin' error: ec>
+	self signalPrimitiveFailure: 'primitiveUnregisterNumberedPrimitive' errorCode: ec
+]
+
+{ #category : 'live primitives' }
+LLVMOrcEngine >> activePrimitiveOverrides [
+
+	^ self lock critical: [
+		  self primitiveOverrides values select: [ :each | each isValid ] ]
+]
+
+{ #category : 'live primitives' }
+LLVMOrcEngine >> compilePrimitiveIR: anIRString symbol: symbolNameString name: unitNameString optLevel: optLevel [
+
+	^ self lock critical: [
+		  | handle unit |
+		  handle := self
+			            primitiveCompilePrimitive: anIRString
+			            symbol: symbolNameString asString
+			            name: (unitNameString ifNil: [ '' ]) asString
+			            opt: optLevel.
+		  unit := LLVMOrcCodeUnit
+			          engine: self
+			          handle: handle
+			          name: ((unitNameString isNil or: [ unitNameString isEmpty ])
+					           ifTrue: [ 'live_prim_' , symbolNameString asString ]
+					           ifFalse: [ unitNameString asString ])
+			          optLevel: optLevel.
+		  activeUnits at: handle put: unit.
+		  unit ]
+]
+
+{ #category : 'live primitives' }
+LLVMOrcEngine >> installNamedPrimitive: primNameString module: moduleNameString ir: anIRString symbol: symbolNameString [
+
+	^ self
+		  installNamedPrimitive: primNameString
+		  module: moduleNameString
+		  ir: anIRString
+		  symbol: symbolNameString
+		  optLevel: 2
+]
+
+{ #category : 'live primitives' }
+LLVMOrcEngine >> installNamedPrimitive: primNameString module: moduleNameString ir: anIRString symbol: symbolNameString optLevel: optLevel [
+	"Compile a leaf/SIMD C-ABI primitive in LLVM IR via ORC and hot-swap the named primitive (moduleNameString, primNameString). Answers an LLVMOrcPrimitiveOverride supporting one-click #revert."
+
+	^ self lock critical: [
+		  | modStr primStr key unit override old |
+		  modStr := moduleNameString asString.
+		  primStr := primNameString asString.
+		  key := { #named. modStr. primStr }.
+		  unit := self
+			          compilePrimitiveIR: anIRString
+			          symbol: symbolNameString
+			          name: 'prim_' , modStr , '_' , primStr
+			          optLevel: optLevel.
+		  [
+			  self
+				  primitiveRegisterNamedPrimitive: unit handle
+				  module: modStr
+				  name: primStr ]
+			  on: Error
+			  do: [ :ex |
+				  [ self retireCodeUnit: unit ] on: Error do: [ :ignore | ].
+				  ex pass ].
+		  old := self primitiveOverrides at: key ifAbsent: [ nil ].
+		  old ifNotNil: [
+			  old markReverted.
+			  (old unit notNil and: [ old unit ~~ unit ]) ifTrue: [
+				  [ self retireCodeUnit: old unit ] on: Error do: [ :ignore | ] ] ].
+		  override := LLVMOrcPrimitiveOverride
+			              engine: self
+			              unit: unit
+			              named: primStr
+			              module: modStr
+			              symbol: symbolNameString
+			              ir: anIRString.
+		  self primitiveOverrides at: key put: override.
+		  override ]
+]
+
+{ #category : 'live primitives' }
+LLVMOrcEngine >> installNumberedPrimitive: primIndexInteger ir: anIRString symbol: symbolNameString [
+
+	^ self
+		  installNumberedPrimitive: primIndexInteger
+		  ir: anIRString
+		  symbol: symbolNameString
+		  optLevel: 2
+]
+
+{ #category : 'live primitives' }
+LLVMOrcEngine >> installNumberedPrimitive: primIndexInteger ir: anIRString symbol: symbolNameString optLevel: optLevel [
+	"Compile a leaf/SIMD C-ABI primitive in LLVM IR via ORC and hot-swap numbered VM primitive primIndexInteger. Answers an LLVMOrcPrimitiveOverride supporting one-click #revert."
+
+	^ self lock critical: [
+		  | key unit override old |
+		  key := { #numbered. primIndexInteger }.
+		  unit := self
+			          compilePrimitiveIR: anIRString
+			          symbol: symbolNameString
+			          name: 'prim_num_' , primIndexInteger asString
+			          optLevel: optLevel.
+		  [ self primitiveRegisterNumberedPrimitive: unit handle index: primIndexInteger ]
+			  on: Error
+			  do: [ :ex |
+				  [ self retireCodeUnit: unit ] on: Error do: [ :ignore | ].
+				  ex pass ].
+		  old := self primitiveOverrides at: key ifAbsent: [ nil ].
+		  old ifNotNil: [
+			  old markReverted.
+			  (old unit notNil and: [ old unit ~~ unit ]) ifTrue: [
+				  [ self retireCodeUnit: old unit ] on: Error do: [ :ignore | ] ] ].
+		  override := LLVMOrcPrimitiveOverride
+			              engine: self
+			              unit: unit
+			              numbered: primIndexInteger
+			              symbol: symbolNameString
+			              ir: anIRString.
+		  self primitiveOverrides at: key put: override.
+		  override ]
+]
+
+{ #category : 'live primitives' }
+LLVMOrcEngine >> isPrimitiveOverrideSupported [
+
+	| info |
+	self isAvailable ifFalse: [ ^ false ].
+	info := [ self info ] on: Error do: [ :ignore | ^ false ].
+	^ (info at: #abiVersion ifAbsent: [ 0 ]) >= 3
+]
+
+{ #category : 'private' }
+LLVMOrcEngine >> primitiveOverrides [
+
+	^ primitiveOverrides ifNil: [ primitiveOverrides := Dictionary new ]
+]
+
+{ #category : 'live primitives' }
+LLVMOrcEngine >> revertAllPrimitives [
+	"One-click revert of every active live primitive override back to the VM's built-in implementations."
+
+	^ self lock critical: [
+		  | overrides count |
+		  overrides := self primitiveOverrides values asArray.
+		  count := overrides size.
+		  self isPrimitiveOverrideSupported ifTrue: [
+			  [ self primitiveUnregisterAllPrimitives ] on: Error do: [ :ignore | ] ].
+		  overrides do: [ :po |
+			  po markReverted.
+			  po unit ifNotNil: [ :u |
+				  [ self retireCodeUnit: u ] on: Error do: [ :ignore | ] ] ].
+		  self primitiveOverrides removeAll.
+		  count ]
+]
+
+{ #category : 'live primitives' }
+LLVMOrcEngine >> revertNamedPrimitive: primNameString module: moduleNameString [
+
+	^ self lock critical: [
+		  | modStr primStr key po removed |
+		  modStr := moduleNameString asString.
+		  primStr := primNameString asString.
+		  key := { #named. modStr. primStr }.
+		  removed := self isPrimitiveOverrideSupported
+			             ifTrue: [
+				             self
+					             primitiveUnregisterNamedPrimitive: modStr
+					             name: primStr ]
+			             ifFalse: [ false ].
+		  po := self primitiveOverrides removeKey: key ifAbsent: [ nil ].
+		  po ifNotNil: [
+			  po markReverted.
+			  po unit ifNotNil: [ :u |
+				  [ self retireCodeUnit: u ] on: Error do: [ :ignore | ] ] ].
+		  removed == true or: [ po notNil ] ]
+]
+
+{ #category : 'live primitives' }
+LLVMOrcEngine >> revertNumberedPrimitive: primIndexInteger [
+
+	^ self lock critical: [
+		  | key po removed |
+		  key := { #numbered. primIndexInteger }.
+		  removed := self isPrimitiveOverrideSupported
+			             ifTrue: [ self primitiveUnregisterNumberedPrimitive: primIndexInteger ]
+			             ifFalse: [ false ].
+		  po := self primitiveOverrides removeKey: key ifAbsent: [ nil ].
+		  po ifNotNil: [
+			  po markReverted.
+			  po unit ifNotNil: [ :u |
+				  [ self retireCodeUnit: u ] on: Error do: [ :ignore | ] ] ].
+		  removed == true or: [ po notNil ] ]
+]
+
+{ #category : 'live primitives' }
+LLVMOrcEngine >> revertPrimitiveOverride: anOverride [
+
+	anOverride ifNil: [ ^ false ].
+	anOverride isValid ifFalse: [ ^ false ].
+	^ self lock critical: [
+		  | cur |
+		  cur := self primitiveOverrides at: anOverride key ifAbsent: [ nil ].
+		  cur == anOverride ifFalse: [
+			  anOverride markReverted.
+			  ^ false ].
+		  anOverride isNumbered
+			  ifTrue: [ self revertNumberedPrimitive: anOverride primitiveNumber ]
+			  ifFalse: [
+				  self
+					  revertNamedPrimitive: anOverride primitiveName
+					  module: anOverride moduleName ] ]
+]
+
+{ #category : 'live primitives' }
+LLVMOrcEngine >> vmPrimitiveOverrides [
+	"Query the live VM ABI v3 override table directly and answer an Array of Dictionaries."
+
+	| raw |
+	self isPrimitiveOverrideSupported ifFalse: [ ^ #(  ) ].
+	raw := self primitiveListPrimitiveOverrides.
+	^ raw collect: [ :tuple |
+		  | kindCode |
+		  kindCode := tuple at: 1.
+		  Dictionary new
+			  at: #kind put: (kindCode = 1
+					   ifTrue: [ #numbered ]
+					   ifFalse: [ #named ]);
+			  at: #primitiveNumber put: (tuple at: 2);
+			  at: #unitId put: (tuple at: 3);
+			  at: #moduleName put: (tuple at: 4);
+			  at: #primitiveName put: (tuple at: 5);
+			  yourself ]
+]
+
+{ #category : 'primitives' }
 LLVMOrcEngine >> primitiveVMLayout [
 
 	<primitive: 'primitiveVMLayout' module: 'LLVMOrcPlugin' error: ec>
@@ -3030,7 +3319,10 @@ LLVMOrcEngine >> retireCodeUnit: aCodeUnit [
 				  aCodeUnit markRetired.
 				  activeUnits removeKey: aCodeUnit handle ifAbsent: [ ].
 				  aCodeUnit installedMethods do: [ :m |
-					  installedBySlot removeKey: m slotHandle ifAbsent: [ ] ] ].
+					  installedBySlot removeKey: m slotHandle ifAbsent: [ ] ].
+				  (self primitiveOverrides keys select: [ :k |
+					   (self primitiveOverrides at: k) unit == aCodeUnit ]) do: [ :k |
+					  (self primitiveOverrides removeKey: k) markReverted ] ].
 		  count ]
 ]
 

@@ -58,7 +58,7 @@ LLVMAOTPragmaPlugin class >> aotDiscoveryPragmaSelectors [
 { #category : 'accessing' }
 LLVMAOTPragmaPlugin class >> aotHintPragmaSelectors [
 
-	^ #( #llvmAotType:as: #llvmAotUnroll: #llvmAotVectorize #llvmFastMath #llvmBranchless )
+	^ #( #llvmAotType:as: #llvmAotUnroll: #llvmAotVectorize #llvmFastMath #llvmBranchless #simd: #llvmIntrinsic: #llvmStackAlloc: )
 ]
 
 { #category : 'accessing' }
@@ -79,7 +79,7 @@ LLVMAOTPragmaPlugin class >> aotHintsForMethod: aCompiledMethod [
 LLVMAOTPragmaPlugin class >> aotHintsForMethod: aCompiledMethod ifInvalid: invalidBlock [
 	"Validate and extract Pass 3 AOT and codegen pragmas from aCompiledMethod, answering a Dictionary (#target, #types, #unroll, #vectorize, #fastMath, #branchless), or the value of invalidBlock with a diagnostic message if malformed or unresolvable"
 
-	| target typePragmas unrollPragmas vecPragmas fastMathPragmas branchlessPragmas typesDict unrollVal vecVal fastMathVal branchlessVal argNames |
+	| target typePragmas unrollPragmas vecPragmas fastMathPragmas branchlessPragmas simdPragmas intrinsicPragmas stackAllocPragmas typesDict unrollVal vecVal fastMathVal branchlessVal simdVal intrinsicVals stackAllocVals argNames result |
 	target := self
 		          aotTargetForMethod: aCompiledMethod
 		          ifInvalid: [ :msg | ^ invalidBlock value: msg ].
@@ -88,6 +88,9 @@ LLVMAOTPragmaPlugin class >> aotHintsForMethod: aCompiledMethod ifInvalid: inval
 	vecPragmas := aCompiledMethod pragmas select: [ :p | p selector == #llvmAotVectorize ].
 	fastMathPragmas := aCompiledMethod pragmas select: [ :p | p selector == #llvmFastMath ].
 	branchlessPragmas := aCompiledMethod pragmas select: [ :p | p selector == #llvmBranchless ].
+	simdPragmas := aCompiledMethod pragmas select: [ :p | p selector == #simd: ].
+	intrinsicPragmas := aCompiledMethod pragmas select: [ :p | p selector == #llvmIntrinsic: ].
+	stackAllocPragmas := aCompiledMethod pragmas select: [ :p | p selector == #llvmStackAlloc: ].
 
 	(target isNil and: [
 		 typePragmas notEmpty or: [ unrollPragmas notEmpty or: [ vecPragmas notEmpty ] ] ])
@@ -121,6 +124,45 @@ LLVMAOTPragmaPlugin class >> aotHintsForMethod: aCompiledMethod ifInvalid: inval
 	branchlessPragmas size > 1 ifTrue: [
 		^ invalidBlock value: 'Duplicate <llvmBranchless> pragma' ].
 	branchlessPragmas size = 1 ifTrue: [ branchlessVal := true ].
+
+	simdVal := nil.
+	simdPragmas size > 1 ifTrue: [
+		^ invalidBlock value: 'Duplicate <simd:> pragma' ].
+	simdPragmas size = 1 ifTrue: [
+		| sv |
+		sv := simdPragmas first arguments first.
+		(self validSimdVectorKinds identityIncludes: sv) ifFalse: [
+			^ invalidBlock value:
+				  'Invalid <simd:> vector kind: expected one of '
+				  , (', ' join: (self validSimdVectorKinds collect: #printString))
+				  , ', got ' , sv printString ].
+		simdVal := sv ].
+
+	intrinsicVals := OrderedCollection new.
+	intrinsicPragmas do: [ :ip |
+		| iv |
+		iv := ip arguments first.
+		(self validIntrinsicKinds identityIncludes: iv) ifFalse: [
+			^ invalidBlock value:
+				  'Invalid <llvmIntrinsic:> kind: expected one of '
+				  , (', ' join: (self validIntrinsicKinds collect: #printString))
+				  , ', got ' , iv printString ].
+		(intrinsicVals identityIncludes: iv) ifFalse: [ intrinsicVals add: iv ] ].
+
+	stackAllocVals := OrderedCollection new.
+	stackAllocPragmas size > 1 ifTrue: [
+		^ invalidBlock value: 'Duplicate <llvmStackAlloc:> pragma' ].
+	stackAllocPragmas size = 1 ifTrue: [
+		| arr |
+		arr := stackAllocPragmas first arguments first.
+		((arr isKindOf: Array) and: [ arr isNotEmpty ]) ifFalse: [
+			^ invalidBlock value:
+				  'Invalid <llvmStackAlloc:> argument: expected non-empty Array of class Symbols (#Point, #Rectangle)' ].
+		arr do: [ :clsSym |
+			(self validStackAllocClasses identityIncludes: clsSym) ifFalse: [
+				^ invalidBlock value:
+					  'Invalid <llvmStackAlloc:> class: expected #Point or #Rectangle, got ' , clsSym printString ].
+			(stackAllocVals identityIncludes: clsSym) ifFalse: [ stackAllocVals add: clsSym ] ] ].
 
 	typesDict := Dictionary new.
 	argNames := nil.
@@ -164,14 +206,18 @@ LLVMAOTPragmaPlugin class >> aotHintsForMethod: aCompiledMethod ifInvalid: inval
 				  'Duplicate <llvmAotType:as:> pragma for parameter ' , param printString ].
 		typesDict at: paramKey put: typeName asString ].
 
-	^ Dictionary new
-		  at: #target put: target;
-		  at: #types put: typesDict;
-		  at: #unroll put: unrollVal;
-		  at: #vectorize put: vecVal;
-		  at: #fastMath put: fastMathVal;
-		  at: #branchless put: branchlessVal;
-		  yourself
+	result := Dictionary new
+		          at: #target put: target;
+		          at: #types put: typesDict;
+		          at: #unroll put: unrollVal;
+		          at: #vectorize put: vecVal;
+		          at: #fastMath put: fastMathVal;
+		          at: #branchless put: branchlessVal;
+		          yourself.
+	simdVal ifNotNil: [ result at: #simd put: simdVal ].
+	intrinsicVals isNotEmpty ifTrue: [ result at: #intrinsics put: intrinsicVals asArray ].
+	stackAllocVals isNotEmpty ifTrue: [ result at: #stackAlloc put: stackAllocVals asArray ].
+	^ result
 ]
 
 { #category : 'inspecting' }
@@ -286,7 +332,43 @@ LLVMAOTPragmaPlugin class >> minUnrollCount [
 { #category : 'accessing' }
 LLVMAOTPragmaPlugin class >> pragmaSelectors [
 
-	^ #( #llvmAot #llvmAot: #llvmAotType:as: #llvmAotUnroll: #llvmAotVectorize #llvmFastMath #llvmBranchless )
+	^ #( #llvmAot #llvmAot: #llvmAotType:as: #llvmAotUnroll: #llvmAotVectorize #llvmFastMath #llvmBranchless #simd: #llvmIntrinsic: #llvmStackAlloc: )
+]
+
+{ #category : 'inspecting' }
+LLVMAOTPragmaPlugin class >> simdKindForMethod: aCompiledMethod [
+
+	| hints |
+	hints := self aotHintsForMethod: aCompiledMethod.
+	hints ifNil: [ ^ nil ].
+	^ hints at: #simd ifAbsent: [ nil ]
+]
+
+{ #category : 'inspecting' }
+LLVMAOTPragmaPlugin class >> stackAllocClassesForMethod: aCompiledMethod [
+
+	| hints |
+	hints := self aotHintsForMethod: aCompiledMethod.
+	hints ifNil: [ ^ #(  ) ].
+	^ hints at: #stackAlloc ifAbsent: [ #(  ) ]
+]
+
+{ #category : 'constants' }
+LLVMAOTPragmaPlugin class >> validIntrinsicKinds [
+
+	^ #( #shufflevector #maskedTail #reduceOr )
+]
+
+{ #category : 'constants' }
+LLVMAOTPragmaPlugin class >> validSimdVectorKinds [
+
+	^ #( #v16u8 #v4f32 #v2f64 )
+]
+
+{ #category : 'constants' }
+LLVMAOTPragmaPlugin class >> validStackAllocClasses [
+
+	^ #( #Point #Rectangle )
 ]
 
 { #category : 'installing' }
@@ -339,7 +421,7 @@ LLVMAOTPragmaPlugin class >> validTypeNames [
 { #category : 'transforming' }
 LLVMAOTPragmaPlugin >> transform [
 
-	| aotPragmas typePragmas unrollPragmas vecPragmas fastMathPragmas branchlessPragmas aotRequiredHintPragmas hintPragmas pragma argNode target |
+	| aotPragmas typePragmas unrollPragmas vecPragmas fastMathPragmas branchlessPragmas simdPragmas intrinsicPragmas stackAllocPragmas aotRequiredHintPragmas hintPragmas pragma argNode target |
 	ast isMethod ifFalse: [ ^ self ].
 	(#( #DoIt #DoItIn: ) includes: ast selector) ifTrue: [ ^ self ].
 
@@ -349,6 +431,9 @@ LLVMAOTPragmaPlugin >> transform [
 	vecPragmas := self pragmasNamedAnyOf: #( #llvmAotVectorize ) in: ast.
 	fastMathPragmas := self pragmasNamedAnyOf: #( #llvmFastMath ) in: ast.
 	branchlessPragmas := self pragmasNamedAnyOf: #( #llvmBranchless ) in: ast.
+	simdPragmas := self pragmasNamedAnyOf: #( #simd: ) in: ast.
+	intrinsicPragmas := self pragmasNamedAnyOf: #( #llvmIntrinsic: ) in: ast.
+	stackAllocPragmas := self pragmasNamedAnyOf: #( #llvmStackAlloc: ) in: ast.
 	aotRequiredHintPragmas := self pragmasNamedAnyOf: self class aotRequiredHintPragmaSelectors in: ast.
 	hintPragmas := self pragmasNamedAnyOf: self class aotHintPragmaSelectors in: ast.
 
@@ -386,7 +471,10 @@ LLVMAOTPragmaPlugin >> transform [
 	self validateUnrollPragmas: unrollPragmas.
 	self validateVectorizePragmas: vecPragmas.
 	self validateFastMathPragmas: fastMathPragmas.
-	self validateBranchlessPragmas: branchlessPragmas
+	self validateBranchlessPragmas: branchlessPragmas.
+	self validateSimdPragmas: simdPragmas.
+	self validateIntrinsicPragmas: intrinsicPragmas.
+	self validateStackAllocPragmas: stackAllocPragmas
 ]
 
 { #category : 'private' }
@@ -493,6 +581,75 @@ LLVMAOTPragmaPlugin >> validateFastMathPragmas: fastMathPragmas [
 
 	fastMathPragmas size > 1 ifTrue: [
 		self signalCompileError: 'Duplicate <llvmFastMath> pragma' on: fastMathPragmas second ]
+]
+
+{ #category : 'private' }
+LLVMAOTPragmaPlugin >> validateIntrinsicPragmas: intrinsicPragmas [
+
+	intrinsicPragmas do: [ :pragma |
+		| argNode val |
+		argNode := pragma arguments first.
+		val := argNode isLiteralNode
+			       ifTrue: [ argNode value ]
+			       ifFalse: [ nil ].
+		(self class validIntrinsicKinds identityIncludes: val) ifFalse: [
+			self
+				signalCompileError:
+					'Invalid <llvmIntrinsic:> kind: expected one of '
+					, (', ' join: (self class validIntrinsicKinds collect: #printString))
+					, ', got ' , argNode formattedCode
+				on: pragma ] ]
+]
+
+{ #category : 'private' }
+LLVMAOTPragmaPlugin >> validateSimdPragmas: simdPragmas [
+
+	| pragma argNode val |
+	simdPragmas isEmpty ifTrue: [ ^ self ].
+	simdPragmas size > 1 ifTrue: [
+		self signalCompileError: 'Duplicate <simd:> pragma' on: simdPragmas second.
+		^ self ].
+	pragma := simdPragmas first.
+	argNode := pragma arguments first.
+	val := argNode isLiteralNode
+		       ifTrue: [ argNode value ]
+		       ifFalse: [ nil ].
+	(self class validSimdVectorKinds identityIncludes: val) ifFalse: [
+		self
+			signalCompileError:
+				'Invalid <simd:> vector kind: expected one of '
+				, (', ' join: (self class validSimdVectorKinds collect: #printString))
+				, ', got ' , argNode formattedCode
+			on: pragma ]
+]
+
+{ #category : 'private' }
+LLVMAOTPragmaPlugin >> validateStackAllocPragmas: stackAllocPragmas [
+
+	| pragma argNode val |
+	stackAllocPragmas isEmpty ifTrue: [ ^ self ].
+	stackAllocPragmas size > 1 ifTrue: [
+		self signalCompileError: 'Duplicate <llvmStackAlloc:> pragma' on: stackAllocPragmas second.
+		^ self ].
+	pragma := stackAllocPragmas first.
+	argNode := pragma arguments first.
+	val := argNode isLiteralNode
+		       ifTrue: [ argNode value ]
+		       ifFalse: [ nil ].
+	((val isKindOf: Array) and: [ val isNotEmpty ]) ifFalse: [
+		self
+			signalCompileError:
+				'Invalid <llvmStackAlloc:> argument: expected non-empty Array of class Symbols (#Point, #Rectangle), got '
+				, argNode formattedCode
+			on: pragma.
+		^ self ].
+	val do: [ :clsSym |
+		(self class validStackAllocClasses identityIncludes: clsSym) ifFalse: [
+			self
+				signalCompileError:
+					'Invalid <llvmStackAlloc:> class: expected #Point or #Rectangle, got '
+					, clsSym printString
+				on: pragma ] ]
 ]
 
 { #category : 'private' }
