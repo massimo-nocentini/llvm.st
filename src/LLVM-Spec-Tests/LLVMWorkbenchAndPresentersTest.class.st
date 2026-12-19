@@ -116,3 +116,77 @@ LLVMWorkbenchAndPresentersTest >> testIRTextDisablesWordWrapAndGalleryExamplesLo
 	self assert: specModel isEligible.
 	self assert: (specModel irString includesSubstring: '@llvm.assume')
 ]
+
+{ #category : 'tests' }
+LLVMWorkbenchAndPresentersTest >> testLLVMIRTextStylerHighlightsAllTokenKinds [
+
+	| sample lightText darkText idx colorAt |
+	sample := '; ModuleID = ''demo''' , String lf
+	          , 'target triple = "x86_64-unknown-linux-gnu"' , String lf
+	          , 'define i64 @orc_demo(ptr %vm, i64 %a) {' , String lf
+	          , 'entry:' , String lf
+	          , '  %sroa.rc.15.ox = alloca i64, align 8' , String lf
+	          , '  call preserve_mostcc void @llvmir_rt_aot_events(ptr %vm), !tbaa !1' , String lf
+	          , '  ret i64 42' , String lf
+	          , '}'.
+	lightText := LLVMIRTextStyler style: sample palette: LLVMIRTextStyler lightPalette.
+	darkText := LLVMIRTextStyler style: sample palette: LLVMIRTextStyler darkPalette.
+	self assert: lightText asString equals: sample.
+	self assert: darkText asString equals: sample.
+
+	colorAt := [ :txt :needle |
+		idx := txt asString findString: needle startingAt: 1.
+		self assert: idx > 0.
+		(txt attributesAt: idx)
+			detect: [ :attr | attr isKindOf: TextColor ]
+			ifNone: [ nil ] ].
+
+	self assert: (colorAt value: lightText value: '; ModuleID') color equals: (LLVMIRTextStyler lightPalette at: #comment) first.
+	self assert: (colorAt value: lightText value: '"x86_64-unknown-linux-gnu"') color equals: (LLVMIRTextStyler lightPalette at: #string) first.
+	self assert: (colorAt value: lightText value: 'define') color equals: (LLVMIRTextStyler lightPalette at: #keyword) first.
+	self assert: (colorAt value: lightText value: 'i64') color equals: (LLVMIRTextStyler lightPalette at: #type) first.
+	self assert: (colorAt value: lightText value: '@orc_demo') color equals: (LLVMIRTextStyler lightPalette at: #global) first.
+	self assert: (colorAt value: lightText value: '%sroa.rc.15.ox') color equals: (LLVMIRTextStyler lightPalette at: #local) first.
+	self assert: (colorAt value: lightText value: 'entry:') color equals: (LLVMIRTextStyler lightPalette at: #label) first.
+	self assert: (colorAt value: lightText value: 'preserve_mostcc') color equals: (LLVMIRTextStyler lightPalette at: #attribute) first.
+	self assert: (colorAt value: lightText value: '!tbaa') color equals: (LLVMIRTextStyler lightPalette at: #metadata) first.
+	self assert: (colorAt value: lightText value: '42') color equals: (LLVMIRTextStyler lightPalette at: #number) first.
+	self assert: (colorAt value: darkText value: 'alloca') color equals: (LLVMIRTextStyler darkPalette at: #keyword) first
+]
+
+{ #category : 'tests' }
+LLVMWorkbenchAndPresentersTest >> testConsistentSyntaxHighlightingAcrossAllLLVMPresenters [
+
+	| builder irPres wb benchCode gf gfPres ov ovPres |
+	builder := SpPresenter new.
+	irPres := (SmallInteger >> #gcd:) inspectionLLVMSistaIR: builder.
+	self assert: (irPres irText isKindOf: SpCodePresenter).
+	self deny: irPres irText isWrapWord.
+	self assert: ((irPres irText text runs values anySatisfy: [ :attrs |
+			 attrs anySatisfy: [ :a | a isKindOf: TextColor ] ])).
+
+	wb := LLVMWorkbenchPresenter new.
+	benchCode := wb instVarNamed: #benchCodeText.
+	self assert: (benchCode isKindOf: SpCodePresenter).
+	self assert: ((wb instVarNamed: #headerLabel) label includesSubstring: 'Installed:').
+	self assert: ((wb instVarNamed: #headerLabel) label includesSubstring: 'Prim Overrides:').
+
+	gf := LLVMGenericFunction named: #stylerTest arity: 2.
+	gf when: { SmallInteger. SmallInteger } do: [ :a :b | a + b ].
+	gfPres := gf inspectionLLVMIR: builder.
+	self assert: (gfPres isKindOf: SpCodePresenter).
+	self deny: gfPres isWrapWord.
+	self assert: (gfPres text asString includesSubstring: '; Not compiled yet').
+
+	ov := LLVMOrcPrimitiveOverride
+		      engine: LLVMOrcEngine default
+		      unit: nil
+		      numbered: 599
+		      symbol: 'demo_sym'
+		      ir: 'define i64 @demo_sym() { entry: ret i64 1 }'.
+	ovPres := ov inspectionLLVMIR: builder.
+	self assert: (ovPres isKindOf: SpCodePresenter).
+	self deny: ovPres isWrapWord.
+	self assert: (ovPres text runs values anySatisfy: [ :attrs |
+			 attrs anySatisfy: [ :a | a isKindOf: TextColor ] ])
+]

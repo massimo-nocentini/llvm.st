@@ -104,10 +104,7 @@ LLVMCompiledMethodIRPresenter >> initializePresenters [
 			                 self onBytecodeSelectionChanged: selection selectedItem ];
 		                 yourself.
 
-	irText := self newText
-		          beNotEditable;
-		          beNotWrapWord;
-		          yourself
+	irText := LLVMIRTextStyler newIRCodePresenterOn: self
 ]
 
 { #category : 'accessing' }
@@ -183,12 +180,12 @@ LLVMCompiledMethodIRPresenter >> syncFromModel [
 LLVMCompiledMethodIRPresenter >> updateIRPane [
 
 	model ifNil: [
-		irText text: ''.
+		irText text: '' asText.
 		^ self ].
 	(filterPcCheck state and: [ selectedPc notNil ])
-		ifTrue: [ irText text: (model irSliceForPC: selectedPc) ]
+		ifTrue: [ irText text: (LLVMIRTextStyler style: (model irSliceForPC: selectedPc)) ]
 		ifFalse: [
-			irText text: model irString.
+			irText text: (LLVMIRTextStyler style: model irString).
 			selectedPc ifNotNil: [ :pc |
 				(model irSelectionIntervalForPC: pc) ifNotNil: [ :interval |
 					[ irText selectionInterval: interval ] on: Error do: [ ] ] ] ]

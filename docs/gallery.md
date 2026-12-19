@@ -1,4 +1,4 @@
-# `llvm.st` — X-Ray Tool & Phase 2 Visual Gallery (Light Theme)
+# `llvm.st` — X-Ray Tool, Phase 2, Phase 3 & Phase 4 Visual Gallery (Light Theme)
 
 Captured live in Pharo 15 with **ModernMorphic Light Theme** (Noto Sans / Noto Sans Mono + Material Symbols) on the **Hybrid Unified LLVM-IR ThinLTO VM (`Pass 1 + Pass 2 JIT + Pass 3 AOT`) + live `libLLVMOrcPlugin.so` sidecar** (Clang 23.1.7).
 
@@ -85,3 +85,58 @@ LLVMXRayExamples openWorkbenchOnDotProductAB.
 ```
 
 ![Wave 2B — LLVMWorkbenchPresenter 297.4x Live 'spur64' ORC A/B Benchmark and Cache v3](images/phase2-wave2b-workbench-spur64.png)
+
+---
+
+## Phase 3 — Portable Slang SIMD & Live-Editable VM Primitives
+
+### 7. Phase 3A — Portable Smalltalk Slang SIMD (`LLVMIRSimdPrimitives` -> `simd_prims.c`)
+- **Left (Method-Mode Smalltalk Slang)**: `LLVMIRSimdPrimitives>>#f32Dot:with:length:` authored once in Smalltalk with `<simd: #v4f32>`, `<llvmIntrinsic: #shufflevector>`, and `<llvmIntrinsic: #maskedTail>`.
+- **Top-Right (Generated C99, Tree-sitter Highlighted)**: `src/llvmir/src/simd_prims.c` generated deterministically by `LLVMIRSimdCCodeGenerator` (`scripts/generate-llvmir-simd.sh --check --test`), targeting x86-64 SSE2, scalar, AArch64 NEON, and Wasm SIMD128.
+- **Bottom-Right (CI Parity Summary)**: All 22 portable SIMD kernels verified byte-for-byte (`LLVMIRSimdPrimitivesTest: 8 passed, 0 failed`).
+
+![Phase 3A — Portable Smalltalk Slang SIMD and Generated C99](images/p34-01-slang-simd.png)
+
+---
+
+### 8. Phase 3B — Live-Editable VM Primitives via ORC ABI v3 & Upgraded Workbench
+- **Left (Runnable Playground)**: Hot-swapping numbered primitive `#580` (`42 -> 142 -> 42`) and named SIMD primitive `primitiveDemoLiveReverse` (`#fallback -> #[8 7 6 5 4 3 2 1] -> #fallback`) via `LLVMOrcEngine>>#installNumberedPrimitive:ir:symbol:optLevel:` and `#installNamedPrimitive:module:ir:symbol:optLevel:` with one-click `#revert`.
+- **Top-Right (`LLVMWorkbenchPresenter`)**: Untruncated 2-row header showing live `Prim Overrides:` alongside `Revert Prims` and the persistent Disk `ObjectCache` tab (`Cached Entries: 1`, `22.0 KiB`).
+- **Bottom-Right (Live Inspector)**: `ORC ABI Version: 3`, `Primitive Override Supported: true`, and exact before/live/reverted proof.
+
+![Phase 3B — Live-Editable VM Primitives and LLVM X-Ray Workbench](images/p34-02-live-prim-override.png)
+
+---
+
+## Phase 4 — Native OS & Tiny C99 Plugins (Track 4A) + Language Expressiveness (Track 4B)
+
+### 9. Track 4A — Isolated `LibUVPlugin` (`1.53.0`) + `libuv.st`
+- Dedicated `uv_run` OS thread + lock-free completion ring + single external semaphore (core `aioPoll` untouched).
+- Live Inspector confirms `uv_spawn` (`exitStatus = 0`), async `writeFile:` / `readFile:` / `stat:` / `scandir:`, async DNS (`127.0.0.1`), and `uv_fs_event` (`true`).
+
+![Track 4A — Isolated LibUVPlugin 1.53.0 and libuv.st](images/p34-03-libuv-plugin.png)
+
+---
+
+### 10. Track 4A — Wasm-Compatible C99 Plugins (`Monocypher 4.0.3` & `Utf8Proc 2.12.0`)
+- **`MonocypherPlugin 4.0.3`**: BLAKE2b, XChaCha20-Poly1305 AEAD + constant-time tamper rejection, Ed25519 RFC 8032, and Argon2id.
+- **`Utf8ProcPlugin 2.12.0` (`Unicode 18.0.0`)**: NFC/NFKC/casefold, UAX #29 ZWJ family & flag grapheme counts (`1`), and East Asian display width (`4`).
+
+![Track 4A — MonocypherPlugin 4.0.3 and Utf8ProcPlugin 2.12.0](images/p34-04-monocypher-utf8proc.png)
+
+---
+
+### 11. Track 4B — Escape-Analyzed `<llvmStackAlloc:>` SROA (Styled LLVM IR) & `<llvmGenerator>`
+- **Left (`SistaV1 <-> LLVM IR` with `LLVMIRTextStyler`)**: O(N) theme-aware LLVM IR syntax highlighting showing scalarized `%sroa.pt.11.{x,y}`, `%sroa.pt.14.{x,y}`, and `%sroa.rc.15.{ox,oy}` entry-block allocas (`alloca i64, align 8`) with zero `Point`/`Rectangle` heap allocations.
+- **Top-Right (Method-Mode Smalltalk Sources)**: `Phase4BDemo>>#rectPerimeter:` (`<llvmAot> <llvmStackAlloc: #(Point Rectangle)>`) and `Phase4BDemo>>#fibonacci` (`<llvmGenerator>` pure-Opal state machine).
+- **Bottom-Right (Live Inspector)**: `rectPerimeter: 1000 = 50000`, `SROA IR scalarized Point/Rect = true`, `fibonacci take: 10`, `reset + take: 5`, `filterEvenUntil: 12`, and mid-generator GC survival.
+
+![Track 4B — Styled LLVM IR SROA and Pure-Opal Generator](images/p34-05-stackalloc-generator.png)
+
+---
+
+### 12. Track 4B — O(1) `delimcc.st` `StackPage` Slicing & `LLVMGenericFunction` (Matching `LLVM IR` Tab)
+- **Left Column (`delimcc.st`)**: O(1) married `StackPage` capture (`true`), lazy divorce on `k context` (`false`, resumes to `42`), multi-shot trace `#(true 101 false 102)`, and `control0:` + GC + `valueOnce: 32 -> 42`.
+- **Right Column (`LLVMGenericFunction`)**: Epoch-guarded multi-arg `switch i64` compiled via ORC ABI v3, displayed in `LLVMGenericFunction`'s `LLVM IR` Inspector tab with the exact same `LLVMIRTextStyler` palette and line-numbered monospace `SpCodePresenter` (`(10, 32) -> 42`, `(7, 'hi') -> 'hi:7'`, `(2.5, 4) -> 10.0`, `#default`, and epoch-6 redefinition `(2, 3) -> 50`).
+
+![Track 4B — O(1) delimcc.st StackPage Slicing and LLVMGenericFunction](images/p34-06-delimcc-genericfn.png)

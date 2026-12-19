@@ -173,11 +173,10 @@ LLVMWorkbenchPresenter >> clearDiskCache [
 { #category : 'layout' }
 LLVMWorkbenchPresenter >> defaultLayout [
 
-	| headerBar |
-	headerBar := SpBoxLayout newLeftToRight
+	| buttonBar |
+	buttonBar := SpBoxLayout newLeftToRight
 		             spacing: 6;
 		             vAlignCenter;
-		             add: headerLabel expand: true;
 		             add: toggleOrcButton expand: false;
 		             add: reclaimButton expand: false;
 		             add: revertPrimitivesButton expand: false;
@@ -186,7 +185,8 @@ LLVMWorkbenchPresenter >> defaultLayout [
 		             yourself.
 	^ SpBoxLayout newTopToBottom
 		  spacing: 6;
-		  add: headerBar expand: false;
+		  add: headerLabel expand: false;
+		  add: buttonBar expand: false;
 		  add: notebook;
 		  add: statusBar expand: false;
 		  yourself
@@ -286,7 +286,9 @@ LLVMWorkbenchPresenter >> initializeBenchmarkPresenters [
 		                    display: [ :lvl | '-O' , lvl printString ];
 		                    selectItem: 3;
 		                    yourself.
-	benchCodeText := self newText
+	benchCodeText := self newCode
+		                 beForScripting;
+		                 withSyntaxHighlight;
 		                 text: '1071 gcd: 462';
 		                 yourself.
 	runBenchButton := self newButton
@@ -605,19 +607,24 @@ LLVMWorkbenchPresenter >> refreshCacheTab [
 { #category : 'refreshing' }
 LLVMWorkbenchPresenter >> refreshHeader [
 
-	| avail enabled instCount telemetry |
+	| avail enabled instCount primCount telemetry |
 	avail := self engine isAvailable.
 	enabled := avail and: [ self engine isEnabled ].
 	telemetry := avail and: [ self engine isTelemetrySupported ].
 	instCount := (self engine installedMethods select: #isValid) size.
+	primCount := [ self engine activePrimitiveOverrides size ]
+		             on: Error
+		             do: [ 0 ].
 	headerLabel label:
 		'LLVM ORC: ' , (avail ifTrue: [ enabled ifTrue: [ 'ENABLED' ] ifFalse: [ 'DISABLED' ] ] ifFalse: [ 'UNAVAILABLE (Offline Preview)' ])
 		, '  |  Telemetry: ' , (telemetry ifTrue: [ 'LIVE' ] ifFalse: [ 'Off' ])
-		, '  |  Installed: ' , instCount printString.
+		, '  |  Installed: ' , instCount printString
+		, '  |  Prim Overrides: ' , primCount printString.
 	toggleOrcButton
 		label: (enabled ifTrue: [ 'Disable ORC' ] ifFalse: [ 'Enable ORC' ]);
 		enabled: avail.
 	reclaimButton enabled: avail.
+	revertPrimitivesButton enabled: avail.
 	enableCacheButton enabled: avail.
 	disableCacheButton enabled: avail.
 	clearCacheButton enabled: avail.
