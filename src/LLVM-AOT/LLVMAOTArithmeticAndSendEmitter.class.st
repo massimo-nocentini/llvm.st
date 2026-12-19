@@ -92,6 +92,79 @@ LLVMAOTArithmeticAndSendEmitter >> targetLayout [
 		  ifNotNil: [ lowering targetLayout ]
 ]
 
+{ #category : 'testing - hints' }
+LLVMAOTArithmeticAndSendEmitter >> fastMathFlagsOrNil [
+
+	^ (lowering notNil and: [ lowering specializationPass notNil ])
+		  ifTrue: [ lowering specializationPass fastMathFlagsOrNil ]
+		  ifFalse: [ nil ]
+]
+
+{ #category : 'testing - hints' }
+LLVMAOTArithmeticAndSendEmitter >> isBranchlessEnabled [
+	"Delegate to `lowering specializationPass` as the single cached source of truth for the active variant."
+
+	^ lowering notNil and: [
+		  lowering specializationPass notNil and: [
+			  lowering specializationPass isBranchlessEnabled ] ]
+]
+
+{ #category : 'testing - hints' }
+LLVMAOTArithmeticAndSendEmitter >> isFastMathEnabled [
+	"Delegate to `lowering specializationPass` as the single cached source of truth for the active variant."
+
+	^ lowering notNil and: [
+		  lowering specializationPass notNil and: [
+			  lowering specializationPass isFastMathEnabled ] ]
+]
+
+{ #category : 'private - branchless' }
+LLVMAOTArithmeticAndSendEmitter >> isLoopExitJumpInstruction: jmpIns [
+	"Answer true when forward conditional jump `jmpIns` exits a natural loop (jumps past a backward jump spanning `jmpIns`)."
+
+	^ self decoder reachableInstructions anySatisfy: [ :bIns |
+		  bIns isBackwardJump
+			  and: [ bIns jumpTarget <= jmpIns pc
+			  and: [ bIns pc >= jmpIns nextPc
+			  and: [ jmpIns jumpTarget > bIns pc ] ] ] ]
+]
+
+{ #category : 'private - branchless' }
+LLVMAOTArithmeticAndSendEmitter >> tryEmitBranchlessFusedJumpForIns: insOrNil cond: condI1 [
+	"When `<llvmBranchless>` is active and comparison `insOrNil` is immediately followed by a non-loop-exit forward conditional jump, fuse the comparison directly into a `condBr:trueBlock:falseBlock:unpredictable: true` terminator."
+
+	| dec nextIns nextOp isJumpTrue isJumpFalse takenBlk fallBlk |
+	(insOrNil notNil and: [ self isBranchlessEnabled ]) ifFalse: [ ^ false ].
+	(lowering forceBailSupport == true or: [ lowering forceBailAtPC notNil ]) ifTrue: [ ^ false ].
+	dec := self decoder.
+	dec ifNil: [ ^ false ].
+	nextIns := dec byPc at: insOrNil nextPc ifAbsent: [ ^ false ].
+	nextOp := nextIns opcode.
+	isJumpTrue := (nextOp between: 184 and: 191) or: [ nextOp = 238 ].
+	isJumpFalse := (nextOp between: 192 and: 199) or: [ nextOp = 239 ].
+	(isJumpTrue or: [ isJumpFalse ]) ifFalse: [ ^ false ].
+	nextIns isBackwardJump ifTrue: [ ^ false ].
+	(dec osrPCs includes: nextIns pc) ifTrue: [ ^ false ].
+	(dec osrPCs includes: nextIns jumpTarget) ifTrue: [ ^ false ].
+	(self isLoopExitJumpInstruction: nextIns) ifTrue: [ ^ false ].
+	takenBlk := self pcEntryBlocks at: nextIns jumpTarget ifAbsent: [ ^ false ].
+	fallBlk := self pcEntryBlocks at: nextIns nextPc ifAbsent: [ ^ false ].
+	isJumpTrue
+		ifTrue: [
+			self builder
+				condBr: condI1
+				trueBlock: takenBlk
+				falseBlock: fallBlk
+				unpredictable: true ]
+		ifFalse: [
+			self builder
+				condBr: condI1
+				trueBlock: fallBlk
+				falseBlock: takenBlk
+				unpredictable: true ].
+	^ true
+]
+
 { #category : 'public' }
 LLVMAOTArithmeticAndSendEmitter >> lowerLiteralSend: ins inDepth: inDepth nextBlock: nextBlk [
 
@@ -307,6 +380,7 @@ LLVMAOTArithmeticAndSendEmitter >> lowerBinaryArithOrCmp: ins opcode: op inDepth
 	(rType = 'SmallInteger' and: [ aType = 'SmallInteger' ]) ifTrue: [
 		^ self
 			  emitSmiBinaryOp: op
+			  ins: ins
 			  lhs: rv
 			  rhs: av
 			  inDepth: inDepth
@@ -440,6 +514,7 @@ LLVMAOTArithmeticAndSendEmitter >> emitDynamicSmiFloatOrMixed: ins opcode: op lh
 		ifFalse: [
 			self
 				emitSmiBinaryOp: op
+				ins: ins
 				lhs: rv
 				rhs: av
 				inDepth: inDepth
@@ -649,6 +724,19 @@ LLVMAOTArithmeticAndSendEmitter >> emitBitShiftPos: rraw amount: nraw inDepth: i
 { #category : 'private - arithmetic' }
 LLVMAOTArithmeticAndSendEmitter >> emitSmiBinaryOp: op lhs: rv rhs: av inDepth: inDepth nextBlock: nextBlk bailBlock: bailBlk [
 
+	^ self
+		  emitSmiBinaryOp: op
+		  ins: nil
+		  lhs: rv
+		  rhs: av
+		  inDepth: inDepth
+		  nextBlock: nextBlk
+		  bailBlock: bailBlk
+]
+
+{ #category : 'private - arithmetic' }
+LLVMAOTArithmeticAndSendEmitter >> emitSmiBinaryOp: op ins: insOrNil lhs: rv rhs: av inDepth: inDepth nextBlock: nextBlk bailBlock: bailBlk [
+
 	| b |
 	b := self builder.
 	(op = 96 or: [ op = 97 ]) ifTrue: [
@@ -683,6 +771,7 @@ LLVMAOTArithmeticAndSendEmitter >> emitSmiBinaryOp: op lhs: rv rhs: av inDepth: 
 		| pred cmp res |
 		pred := #( slt sgt sle sge eq ne ) at: op - 97.
 		cmp := b icmp: pred lhs: rv rhs: av.
+		(self tryEmitBranchlessFusedJumpForIns: insOrNil cond: cmp) ifTrue: [ ^ self ].
 		res := b select: cmp then: self vmTrue else: self vmFalse.
 		self store: res toStackAt: inDepth - 1.
 		^ b br: nextBlk ].
@@ -746,7 +835,7 @@ LLVMAOTArithmeticAndSendEmitter >> emitFloatBinaryOp: op lhs: rv rhs: av lhsType
 { #category : 'private - arithmetic' }
 LLVMAOTArithmeticAndSendEmitter >> emitFloatBinaryOp: op ins: insOrNil lhs: rv rhs: av lhsType: lType rhsType: rType inDepth: inDepth nextBlock: nextBlk bailBlock: bailBlk [
 
-	| b dx dy fres boxBlk enc |
+	| b dx dy fmFlags fres boxBlk enc |
 	b := self builder.
 	dx := self emitUnboxOperandToDouble: rv typeName: lType bailBlock: bailBlk.
 	dy := self emitUnboxOperandToDouble: av typeName: rType bailBlock: bailBlk.
@@ -762,19 +851,21 @@ LLVMAOTArithmeticAndSendEmitter >> emitFloatBinaryOp: op ins: insOrNil lhs: rv r
 		| fpred fcmp res |
 		fpred := #( olt ogt ole oge oeq une ) at: op - 97.
 		fcmp := b fcmp: fpred lhs: dx rhs: dy.
+		(self tryEmitBranchlessFusedJumpForIns: insOrNil cond: fcmp) ifTrue: [ ^ self ].
 		res := b select: fcmp then: self vmTrue else: self vmFalse.
 		self store: res toStackAt: inDepth - 1.
 		^ b br: nextBlk ].
 
+	fmFlags := self fastMathFlagsOrNil.
 	fres := op = 96
-		        ifTrue: [ b fadd: dx and: dy ]
+		        ifTrue: [ b fadd: dx and: dy fastMath: fmFlags ]
 		        ifFalse: [
 			        op = 97
-				        ifTrue: [ b fsub: dx and: dy ]
+				        ifTrue: [ b fsub: dx and: dy fastMath: fmFlags ]
 				        ifFalse: [
 					        op = 104
-						        ifTrue: [ b fmul: dx and: dy ]
-						        ifFalse: [ b fdiv: dx and: dy ] ] ].
+						        ifTrue: [ b fmul: dx and: dy fastMath: fmFlags ]
+						        ifFalse: [ b fdiv: dx and: dy fastMath: fmFlags ] ] ].
 	boxBlk := insOrNil
 		          ifNil: [ bailBlk ]
 		          ifNotNil: [ self function appendBlock: 'sf_box' ].
@@ -982,6 +1073,7 @@ LLVMAOTArithmeticAndSendEmitter >> lowerIdentical: ins inDepth: inDepth nextBloc
 		       icmp: (isEqual ifTrue: [ #eq ] ifFalse: [ #ne ])
 		       lhs: rcvrVal
 		       rhs: argVal.
+	(self tryEmitBranchlessFusedJumpForIns: ins cond: cmp) ifTrue: [ ^ self ].
 	res := b select: cmp then: self vmTrue else: self vmFalse.
 	self store: res toStackAt: inDepth - 1.
 	b br: nextBlk

@@ -22,6 +22,8 @@ Class {
 		'aotTarget',
 		'unroll',
 		'vectorize',
+		'fastMath',
+		'branchless',
 		'specializations',
 		'knownSendMap'
 	],
@@ -32,7 +34,7 @@ Class {
 { #category : 'constants' }
 LLVMAOTMethodSpec class >> allowedSpecKeys [
 
-	^ #( 'types' 'unroll' 'vectorize' 'sources' )
+	^ #( 'types' 'unroll' 'vectorize' 'fastMath' 'branchless' 'sources' )
 ]
 
 { #category : 'constants' }
@@ -87,6 +89,12 @@ LLVMAOTMethodSpec >> bcStart [
 ]
 
 { #category : 'accessing' }
+LLVMAOTMethodSpec >> branchless [
+
+	^ branchless == true
+]
+
+{ #category : 'accessing' }
 LLVMAOTMethodSpec >> bytecodes [
 
 	^ bytecodes
@@ -102,6 +110,12 @@ LLVMAOTMethodSpec >> className [
 LLVMAOTMethodSpec >> displayName [
 
 	^ name
+]
+
+{ #category : 'accessing' }
+LLVMAOTMethodSpec >> fastMath [
+
+	^ fastMath == true
 ]
 
 { #category : 'accessing' }
@@ -580,6 +594,18 @@ LLVMAOTMethodSpec >> validateSingleSpecialization: sp atIndex: spIdx label: labe
 		(spV == true or: [ spV == false ]) ifFalse: [
 			self error: 'Invalid specialization vectorize ' , spV printString , ' in ' , label , ' (must be bool)' ] ].
 
+	(sp includesKey: 'fastMath') ifTrue: [
+		| spFM |
+		spFM := sp at: 'fastMath'.
+		(spFM == true or: [ spFM == false ]) ifFalse: [
+			self error: 'Invalid specialization fastMath ' , spFM printString , ' in ' , label , ' (must be bool)' ] ].
+
+	(sp includesKey: 'branchless') ifTrue: [
+		| spBL |
+		spBL := sp at: 'branchless'.
+		(spBL == true or: [ spBL == false ]) ifFalse: [
+			self error: 'Invalid specialization branchless ' , spBL printString , ' in ' , label , ' (must be bool)' ] ].
+
 	(sp includesKey: 'sources') ifTrue: [
 		| spS |
 		spS := sp at: 'sources'.
@@ -635,5 +661,37 @@ LLVMAOTMethodSpec >> validateTargetAndLoopHintsFrom: aDictionary label: label [
 		rawV := aDictionary at: 'aot_vectorize'.
 		(rawV == true or: [ rawV == false ]) ifFalse: [
 			self error: 'Invalid aot_vectorize ' , rawV printString , ' in ' , label , ' (must be bool)' ].
-		vectorize := rawV ]
+		vectorize := rawV ].
+
+	fastMath := false.
+	(aDictionary includesKey: 'aot_fast_math')
+		ifTrue: [
+			| rawFM |
+			rawFM := aDictionary at: 'aot_fast_math'.
+			(rawFM == true or: [ rawFM == false ]) ifFalse: [
+				self error: 'Invalid aot_fast_math ' , rawFM printString , ' in ' , label , ' (must be bool)' ].
+			fastMath := rawFM ]
+		ifFalse: [
+			(aDictionary includesKey: 'fastMath') ifTrue: [
+				| rawFM |
+				rawFM := aDictionary at: 'fastMath'.
+				(rawFM == true or: [ rawFM == false ]) ifFalse: [
+					self error: 'Invalid fastMath ' , rawFM printString , ' in ' , label , ' (must be bool)' ].
+				fastMath := rawFM ] ].
+
+	branchless := false.
+	(aDictionary includesKey: 'aot_branchless')
+		ifTrue: [
+			| rawBL |
+			rawBL := aDictionary at: 'aot_branchless'.
+			(rawBL == true or: [ rawBL == false ]) ifFalse: [
+				self error: 'Invalid aot_branchless ' , rawBL printString , ' in ' , label , ' (must be bool)' ].
+			branchless := rawBL ]
+		ifFalse: [
+			(aDictionary includesKey: 'branchless') ifTrue: [
+				| rawBL |
+				rawBL := aDictionary at: 'branchless'.
+				(rawBL == true or: [ rawBL == false ]) ifFalse: [
+					self error: 'Invalid branchless ' , rawBL printString , ' in ' , label , ' (must be bool)' ].
+				branchless := rawBL ] ]
 ]

@@ -770,3 +770,278 @@ LLVMAOTSpecializationTest >> testTargetFilterSkipsInvalidHintsOnOtherTargets [
 	self assert: expWasm entries isEmpty.
 	self assert: expWasm skipped size equals: 1
 ]
+
+{ #category : 'tests' }
+LLVMAOTSpecializationTest >> testFastMathAndBranchlessPragmasStandaloneAotExportAndMethodSpec [
+	"Wave 2A: <llvmFastMath> and <llvmBranchless> work both standalone (for live ORC) and alongside <llvmAot>/<llvmAotType:as:>, reject duplicates, omit false fields in JSON, and round-trip cleanly through LLVMAOTProfileExporter and LLVMAOTMethodSpec."
+
+	| cls errClass cmSolo cmAotUntyped cmAotTyped cmPlain sysExp expUntyped expTyped expPlain jsonUntyped jsonTyped jsonPlain mergedExp parsedUntyped parsedTyped specUntyped specTyped badSpecRec badSpecInner |
+	LLVMCompiler install.
+	errClass := LLVMPragmaPlugin compileErrorClass.
+	cls := self newNamedSubclassOf: Object named: #LLVMAOTFastMathBranchlessFixture.
+
+	"1. Standalone <llvmFastMath> and <llvmBranchless> (no <llvmAot>) compile cleanly for live ORC"
+	cls compile: 'soloOrc: x
+	<llvmFastMath>
+	<llvmBranchless>
+	^ x + 1'.
+	cmSolo := cls >> #soloOrc:.
+	self assert: (LLVMAOTPragmaPlugin isFastMathMethod: cmSolo).
+	self assert: (LLVMAOTPragmaPlugin isBranchlessMethod: cmSolo).
+	self assert: ((LLVMCompiler aotHintsFor: cmSolo) at: #target) isNil.
+	self assert: ((LLVMCompiler aotHintsFor: cmSolo) at: #fastMath).
+	self assert: ((LLVMCompiler aotHintsFor: cmSolo) at: #branchless).
+
+	"Standalone ORC-only methods must NOT be swept into offline system AOT export"
+	sysExp := LLVMCompiler exportAOTProfileForTarget: #all sourceTag: 'sys'.
+	self deny: (sysExp entries anySatisfy: [ :e | (e at: 'name') = 'LLVMAOTFastMathBranchlessFixture>>#soloOrc:' ]).
+
+	"2. Duplicate <llvmFastMath> or <llvmBranchless> signal Opal compile error (both standalone and with <llvmAot>)"
+	#(
+		'dupFmSolo: x
+	<llvmFastMath>
+	<llvmFastMath>
+	^ x + 1'
+		'dupBlSolo: x
+	<llvmBranchless>
+	<llvmBranchless>
+	^ x + 1'
+		'dupFmAot: x
+	<llvmAot>
+	<llvmFastMath>
+	<llvmFastMath>
+	^ x + 1'
+		'dupBlAot: x
+	<llvmAot>
+	<llvmBranchless>
+	<llvmBranchless>
+	^ x + 1'
+	) do: [ :badSrc |
+		self
+			should: [ LLVMAOTPragmaPlugin compile: badSrc in: cls ]
+			raise: errClass ].
+
+	"3. Alongside <llvmAot> (untyped & typed) and plain <llvmAot> (omitted when false)"
+	cls compile: 'aotUntyped: x
+	<llvmAot>
+	<llvmFastMath>
+	<llvmBranchless>
+	^ x + 2'.
+	cls compile: 'aotTyped: x
+	<llvmAot>
+	<llvmAotType: #x as: #SmallFloat64>
+	<llvmFastMath>
+	<llvmBranchless>
+	^ x * x + 3'.
+	cls compile: 'aotPlain: x
+	<llvmAot>
+	^ x + 4'.
+	cmAotUntyped := cls >> #aotUntyped:.
+	cmAotTyped := cls >> #aotTyped:.
+	cmPlain := cls >> #aotPlain:.
+
+	expUntyped := LLVMAOTProfileExporter forMethods: { cmAotUntyped } target: #all sourceTag: 'fm'.
+	jsonUntyped := expUntyped toJSONString.
+	self assert: (jsonUntyped includesSubstring: '"aot_fast_math": true').
+	self assert: (jsonUntyped includesSubstring: '"aot_branchless": true').
+	self deny: (jsonUntyped includesSubstring: '"specializations"').
+
+	expTyped := LLVMAOTProfileExporter forMethods: { cmAotTyped } target: #all sourceTag: 'fm'.
+	jsonTyped := expTyped toJSONString.
+	self assert: (jsonTyped includesSubstring: '"fastMath": true').
+	self assert: (jsonTyped includesSubstring: '"branchless": true').
+	self assert: (jsonTyped includesSubstring: '"aot_fast_math": true').
+	self deny: (jsonTyped includesSubstring: '"aot_branchless"').
+
+	expPlain := LLVMAOTProfileExporter forMethods: { cmPlain } target: #all sourceTag: 'fm'.
+	jsonPlain := expPlain toJSONString.
+	self deny: (jsonPlain includesSubstring: 'fast_math').
+	self deny: (jsonPlain includesSubstring: 'fastMath').
+	self deny: (jsonPlain includesSubstring: 'branchless').
+
+	"4. Round-trip through mergeProfileJSON: and LLVMAOTMethodSpec"
+	mergedExp := LLVMAOTProfileExporter new
+		             mergeProfileJSON: jsonUntyped;
+		             mergeProfileJSON: jsonTyped;
+		             yourself.
+	self assert: mergedExp entries size equals: 2.
+
+	parsedUntyped := (LLVMAOTProfileAuditor parseJSONString: jsonUntyped) at: 'methods'.
+	parsedTyped := (LLVMAOTProfileAuditor parseJSONString: jsonTyped) at: 'methods'.
+	Smalltalk globals at: #LLVMAOTMethodSpec ifPresent: [ :specClass |
+		specUntyped := specClass fromProfileRecord: parsedUntyped first.
+		self assert: specUntyped fastMath.
+		self assert: specUntyped branchless.
+
+		specTyped := specClass fromProfileRecord: parsedTyped first.
+		self assert: specTyped fastMath.
+		self deny: specTyped branchless.
+		self assert: (specTyped specializations first at: 'fastMath').
+		self assert: (specTyped specializations first at: 'branchless').
+
+		"5. LLVMAOTMethodSpec rejects non-boolean fastMath / branchless cleanly"
+		badSpecRec := parsedUntyped first copy.
+		badSpecRec at: 'aot_fast_math' put: 'yes'.
+		self should: [ specClass fromProfileRecord: badSpecRec ] raise: Error.
+
+		badSpecRec := parsedUntyped first copy.
+		badSpecRec at: 'aot_branchless' put: 1.
+		self should: [ specClass fromProfileRecord: badSpecRec ] raise: Error.
+
+		badSpecInner := parsedTyped first copy.
+		badSpecInner
+			at: 'specializations'
+			put: { (parsedTyped first at: 'specializations') first copy
+					 at: 'fastMath' put: 1;
+					 yourself }.
+		self should: [ specClass fromProfileRecord: badSpecInner ] raise: Error.
+
+		badSpecInner := parsedTyped first copy.
+		badSpecInner
+			at: 'specializations'
+			put: { (parsedTyped first at: 'specializations') first copy
+					 at: 'branchless' put: 'true';
+					 yourself }.
+		self should: [ specClass fromProfileRecord: badSpecInner ] raise: Error ]
+]
+
+{ #category : 'tests' }
+LLVMAOTSpecializationTest >> testFastMathProfileMergeAuthoritativeLiveAndOfflineAnd [
+	"Wave 2A M3: live image pragma is authoritative for fastMath (stale fastMath: true is dropped when removed from live image), offline merges combine fastMath with logical AND (never silently widening), while branchless keeps logical OR."
+
+	| cls oldTypedJson oldUntypedJson liveExp liveEntry liveSpec revExp revEntry jsonTrue jsonFalse mergeAB mergeBA eAB eBA dupSpecJson dupExp |
+	LLVMCompiler install.
+	cls := self newNamedSubclassOf: Object named: #LLVMAOTFastMathMergeFixture.
+
+	"1. Export typed & untyped methods WITH <llvmFastMath> + <llvmBranchless> as older profile JSON"
+	cls compile: 'typedKernel: a
+	<llvmAot>
+	<llvmAotType: #a as: #Float64Array>
+	<llvmFastMath>
+	<llvmBranchless>
+	^ a size'.
+	cls compile: 'untypedKernel: x
+	<llvmAot>
+	<llvmFastMath>
+	<llvmBranchless>
+	^ x + 1'.
+	oldTypedJson := (LLVMAOTProfileExporter forMethods: { cls >> #typedKernel: } target: #all sourceTag: 'old') toJSONString.
+	oldUntypedJson := (LLVMAOTProfileExporter forMethods: { cls >> #untypedKernel: } target: #all sourceTag: 'old') toJSONString.
+	self assert: (oldTypedJson includesSubstring: '"aot_fast_math": true').
+	self assert: (oldTypedJson includesSubstring: '"fastMath": true').
+	self assert: (oldUntypedJson includesSubstring: '"aot_fast_math": true').
+
+	"2. User removes <llvmFastMath> from live image methods; merging stale profile JSON MUST NOT revive fastMath: true"
+	cls compile: 'typedKernel: a
+	<llvmAot>
+	<llvmAotType: #a as: #Float64Array>
+	^ a size'.
+	cls compile: 'untypedKernel: x
+	<llvmAot>
+	^ x + 1'.
+
+	liveExp := LLVMAOTProfileExporter
+		           forMethods: { cls >> #typedKernel:. cls >> #untypedKernel: }
+		           target: #all
+		           sourceTag: 'live'.
+	liveExp mergeProfileJSON: oldTypedJson defaultSourceTag: 'old'.
+	liveExp mergeProfileJSON: oldUntypedJson defaultSourceTag: 'old'.
+	self assert: liveExp entries size equals: 2.
+	liveEntry := liveExp entries detect: [ :e | (e at: 'name') endsWith: '#typedKernel:' ].
+	self deny: (liveEntry includesKey: 'aot_fast_math').
+	liveSpec := (liveEntry at: 'specializations') first.
+	self deny: (liveSpec includesKey: 'fastMath').
+	self assert: (liveSpec at: 'branchless') description: 'branchless remains logical OR'.
+	liveEntry := liveExp entries detect: [ :e | (e at: 'name') endsWith: '#untypedKernel:' ].
+	self deny: (liveEntry includesKey: 'aot_fast_math').
+	self assert: (liveEntry at: 'aot_branchless') description: 'branchless remains logical OR'.
+
+	"2b. Same when stale JSON was merged first and live method without <llvmFastMath> is processed afterward"
+	revExp := LLVMAOTProfileExporter new.
+	revExp mergeProfileJSON: oldTypedJson defaultSourceTag: 'old'.
+	revExp processMethod: cls >> #typedKernel:.
+	revExp rebuildEntries.
+	revEntry := revExp entries first.
+	self deny: (revEntry includesKey: 'aot_fast_math').
+	self deny: ((revEntry at: 'specializations') first includesKey: 'fastMath').
+
+	"3. Merging two offline JSON entries: fastMath: true + fastMath: false -> false in BOTH orders (logical AND); branchless: true + false -> true (logical OR)"
+	jsonTrue := oldTypedJson.
+	jsonFalse := (LLVMAOTProfileExporter forMethods: { cls >> #typedKernel: } target: #all sourceTag: 'strict') toJSONString.
+	self deny: (jsonFalse includesSubstring: 'fast_math').
+	self deny: (jsonFalse includesSubstring: 'fastMath').
+
+	mergeAB := LLVMAOTProfileExporter mergeProfileJSONStrings: { jsonTrue. jsonFalse }.
+	mergeBA := LLVMAOTProfileExporter mergeProfileJSONStrings: { jsonFalse. jsonTrue }.
+	eAB := mergeAB entries first.
+	eBA := mergeBA entries first.
+	{ eAB. eBA } do: [ :entry |
+		| sp |
+		self deny: (entry includesKey: 'aot_fast_math').
+		sp := (entry at: 'specializations') first.
+		self deny: (sp includesKey: 'fastMath').
+		self assert: (sp at: 'branchless') ].
+
+	"4. Duplicate specialization signature inside a single JSON entry: fastMath: true + fastMath: false -> explicit fastMath: false (must not inherit aot_fast_math: true)"
+	cls compile: 'floatKernel: x
+	<llvmAot>
+	<llvmAotType: #x as: #SmallFloat64>
+	<llvmFastMath>
+	^ x + x'.
+	dupSpecJson := (LLVMAOTProfileExporter forMethods: { cls >> #floatKernel: } target: #all sourceTag: 'old') toJSONString
+		               copyReplaceAll: '"sources": [' , String lf , '            "old"' , String lf , '          ]' , String lf , '        }'
+		               with: '"sources": [' , String lf , '            "old"' , String lf , '          ]' , String lf , '        },' , String lf
+			               , '        {' , String lf
+			               , '          "types": {' , String lf
+			               , '            "0": "SmallFloat64"' , String lf
+			               , '          },' , String lf
+			               , '          "fastMath": false' , String lf
+			               , '        }'.
+	dupExp := LLVMAOTProfileExporter new mergeProfileJSON: dupSpecJson.
+	self assert: dupExp entries size equals: 1.
+	self assert: ((dupExp entries first at: 'aot_fast_math') == true).
+	self assert: ((((dupExp entries first at: 'specializations') first) at: 'fastMath') == false).
+	(Smalltalk globals at: #LLVMAOTMethodSpec ifAbsent: [ nil ]) ifNotNil: [ :specCls |
+		| mSpec lowerCls |
+		mSpec := specCls fromProfileRecord: dupExp entries first.
+		self assert: mSpec fastMath.
+		self assert: ((mSpec specializations first at: 'fastMath') == false).
+		lowerCls := Smalltalk globals at: #LLVMAOTSliceLowering ifAbsent: [ nil ].
+		lowerCls ifNotNil: [
+			| art ir v1Pos v1End sfDyPos sfDyEnd v1Block sfDyBlock |
+			art := (lowerCls new
+				        targetLayout: (Smalltalk globals at: #LLVMTargetLayout) defaultNativeX86_64LinuxWithJIT;
+				        yourself) lowerMethod: mSpec.
+			ir := art irString.
+			v1Pos := ir findString: 'v1_pc_2_entry:' startingAt: 1.
+			v1End := ir findString: 'v1_pc_3_entry:' startingAt: v1Pos.
+			sfDyPos := ir findString: 'sf_dy:' startingAt: 1.
+			sfDyEnd := ir findString: 'ar_mix:' startingAt: sfDyPos.
+			self assert: (v1Pos > 0 and: [ v1End > v1Pos ]).
+			self assert: (sfDyPos > 0 and: [ sfDyEnd > sfDyPos ]).
+			v1Block := ir copyFrom: v1Pos to: v1End - 1.
+			sfDyBlock := ir copyFrom: sfDyPos to: sfDyEnd - 1.
+			"Generic body (sf_dy:) has aot_fast_math: true, while variant v1 (v1_pc_2_entry:) explicitly has fastMath: false."
+			self assert: (sfDyBlock includesSubstring: 'fadd reassoc contract double').
+			self assert: (v1Block includesSubstring: 'fadd double').
+			self deny: (v1Block includesSubstring: 'reassoc') ] ].
+
+	"5. Two aliased live methods with identical bytecodes (one typed with <llvmFastMath>, one without): BOTH orders must strip fastMath from method AND specialization (N1)"
+	cls compile: 'aliasFast: x
+	<llvmAot>
+	<llvmAotType: #x as: #SmallFloat64>
+	<llvmFastMath>
+	^ x + 1.0'.
+	cls compile: 'aliasStrict: x
+	<llvmAot>
+	^ x + 1.0'.
+	{ { cls >> #aliasFast:. cls >> #aliasStrict: }.
+	  { cls >> #aliasStrict:. cls >> #aliasFast: } } do: [ :pair |
+		| exp entry sp |
+		exp := LLVMAOTProfileExporter forMethods: pair target: #all sourceTag: 'live'.
+		self assert: exp entries size equals: 1.
+		entry := exp entries first.
+		self deny: (entry includesKey: 'aot_fast_math').
+		sp := (entry at: 'specializations') first.
+		self deny: (sp includesKey: 'fastMath') ]
+]

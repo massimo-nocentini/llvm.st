@@ -28,6 +28,13 @@ LLVMAOTFrameModel class >> bcStartForHeaderOop: headerOop [
 ]
 
 { #category : 'constants' }
+LLVMAOTFrameModel class >> aotSelFlagsRangeHigh [
+	"Exclusive upper bound for vm->aotSelFlags (uint32_t bitmask of <= 16 known-selector bits matching llvmir_aot_ksel[16] / LLVMIR_KSEL_COUNT = 11)."
+
+	^ 65536
+]
+
+{ #category : 'constants' }
 LLVMAOTFrameModel class >> foxCallerIP [
 
 	^ 8
@@ -50,6 +57,13 @@ LLVMAOTFrameModel class >> foxIFrameHasContextByteOffset [
 	"Little-endian byte offset of IFrameHasContextBit (0x10000 -> bit 16 -> byte 2 of FoxIFrameFlags at fp - 24)."
 
 	^ -22
+]
+
+{ #category : 'constants' }
+LLVMAOTFrameModel class >> foxIFrameHasContextRangeHigh [
+	"Exclusive upper bound for *(uint8_t*)(fp - 22): strictly 0 (unmarried) or 1 (married via setIFrameHasContext:)."
+
+	^ 2
 ]
 
 { #category : 'constants' }

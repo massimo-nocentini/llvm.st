@@ -1,8 +1,8 @@
 "
-I verify Pack B Lane C first-class LLVM metadata and hardware overflow intrinsics:
-- `LLVMModule` lazy, deduplicated, deterministic 4-leaf disjoint Spur64 TBAA hierarchy (`vm_hot_state`, `stack_frame`, `spur_header`, `spur_payload`) and cached `!prof` branch weights;
-- `LLVMIRBuilder` `!tbaa` load/store, `!prof` conditional branch, `extractValue:type:index:resultType:name:`, and `saddWithOverflow64:` / `ssubWithOverflow64:` / `smulWithOverflow64:` helpers;
-- Live `LLVM-AOT` lowering (`LLVMAOTSliceLowering`, `LLVMAOTArithmeticAndSendEmitter`, `LLVMAOTCollectionAndClosureEmitter`, `LLVMAOTFastLoopEmitter`, `LLVMAOTRuntimeABI`) emitting valid `!tbaa`, `!prof`, and overflow intrinsics with zero `!invariant.load` and preserved volatile heartbeat loads;
+I verify first-class LLVM metadata, hardware overflow intrinsics, and Spur64 soundness invariants:
+- `LLVMModule` lazy, deduplicated, deterministic 4-leaf disjoint Spur64 TBAA hierarchy (`vm_hot_state`, `stack_frame`, `spur_header`, `spur_payload`), cached `!prof` branch weights, `!invariant.load`, `!unpredictable`, and `!range`;
+- `LLVMIRBuilder` `!tbaa` / `!invariant.load` / `!range` loads, `@llvm.assume` nonnull & alignment, `!prof` & `!unpredictable` conditional branches, `extractValue:type:index:resultType:name:`, and `saddWithOverflow64:` / `ssubWithOverflow64:` / `smulWithOverflow64:` helpers;
+- Live `LLVM-AOT` lowering (`LLVMAOTSliceLowering`, `LLVMAOTRuntimeABI`, `LLVMAOTFrameModel`, etc.) emitting sound `!invariant.load` ONLY on VM-lifetime-immutable `LLVMIRHotState` slots (`nilObj`, `trueObj`, `falseObj`, `aotEpochPtr` pointer — never on `spur_header`, `spur_payload`, `stack_frame`, `*aotEpochPtr`, `aotSelFlags`, or volatile `stackLimit`), sound `!range` (`[0, 2)` on `FoxIFrameHasContext`, `[0, 65536)` on `aotSelFlags`), `@llvm.assume` nonnull/8-byte alignment on `%vm`/`%sp`/`%fp`, sound helper `memory(...)` attributes, and `<llvmBranchless>` `!unpredictable` on user conditional jumps only;
 - `opt -passes=verify`, `opt -passes='default<O3>'` (including TBAA load hoisting), `llc` (`x86_64`, `aarch64`, `wasm64`), `LLVMAOTProfileCompiler`, and `LLVMIRVerifier` (`pass3-aot`);
 - Exact Spur64 61-bit SmallInteger boundary overflow semantics in IR and live ORC execution when `LLVMOrcPlugin` is available.
 "
@@ -32,6 +32,101 @@ LLVMIRMetadataAndIntrinsicsTest >> tearDown [
 				cls removeFromSystem ] ] ].
 	temporaryClasses := nil.
 	super tearDown
+]
+
+{ #category : 'helpers' }
+LLVMIRMetadataAndIntrinsicsTest >> assertEntryAssumeNonNullAndAlignedInIr: irString [
+	"Verify entry-block @llvm.assume nonnull and 8-byte alignment assumptions for %vm, %sp, and %fp."
+
+	self assert: (irString includesSubstring: 'declare void @llvm.assume(i1)').
+	#( '%vm' '%sp' '%fp' ) do: [ :argName |
+		self
+			assert: (irString includesSubstring: 'icmp ne ptr ' , argName , ', null')
+			description: 'Missing nonnull assume predicate for ' , argName.
+		self
+			assert: (irString includesSubstring: 'ptrtoint ptr ' , argName , ' to i64')
+			description: 'Missing alignment ptrtoint for ' , argName ].
+	self assert: (irString includesSubstring: 'call void @llvm.assume(i1 ')
+]
+
+{ #category : 'helpers' }
+LLVMIRMetadataAndIntrinsicsTest >> assertSoundInvariantLoadsInIr: irString expectMinCount: minCount [
+	"Verify !invariant.load appears ONLY on non-volatile vm_hot_state loads (never on stack_frame, spur_header, spur_payload, %vm_limp, or volatile loads)."
+
+	| typeIdsByName tagIdsByName invCount vmHotIds forbiddenIds |
+	typeIdsByName := Dictionary new.
+	tagIdsByName := Dictionary new.
+	#( 'vm_hot_state' 'stack_frame' 'spur_header' 'spur_payload' ) do: [ :leaf |
+		typeIdsByName at: leaf put: Set new.
+		tagIdsByName at: leaf put: Set new ].
+
+	"Pass 1: find TBAA type descriptor node IDs (`!N = !{!""<leaf>"", !..., i64 0}`)."
+	irString linesDo: [ :rawLine |
+		| line eqIdx idStr rhs |
+		line := rawLine trimBoth.
+		(line beginsWith: '!') ifTrue: [
+			eqIdx := line findString: ' = ' startingAt: 1.
+			eqIdx > 2 ifTrue: [
+				idStr := line copyFrom: 2 to: eqIdx - 1.
+				(idStr allSatisfy: #isDigit) ifTrue: [
+					rhs := line copyFrom: eqIdx + 3 to: line size.
+					typeIdsByName keysAndValuesDo: [ :leaf :idSet |
+						(rhs beginsWith: '!{!"' , leaf , '", ') ifTrue: [
+							idSet add: idStr ] ] ] ] ] ].
+
+	"Pass 2: find TBAA access tag node IDs (`!M = !{!N, !N, i64 0}`)."
+	irString linesDo: [ :rawLine |
+		| line eqIdx idStr rhs |
+		line := rawLine trimBoth.
+		(line beginsWith: '!') ifTrue: [
+			eqIdx := line findString: ' = ' startingAt: 1.
+			eqIdx > 2 ifTrue: [
+				idStr := line copyFrom: 2 to: eqIdx - 1.
+				(idStr allSatisfy: #isDigit) ifTrue: [
+					rhs := line copyFrom: eqIdx + 3 to: line size.
+					typeIdsByName keysAndValuesDo: [ :leaf :typeIds |
+						typeIds do: [ :tid |
+							rhs = ('!{!' , tid , ', !' , tid , ', i64 0}') ifTrue: [
+								(tagIdsByName at: leaf) add: idStr ] ] ] ] ] ] ].
+
+	vmHotIds := tagIdsByName at: 'vm_hot_state'.
+	forbiddenIds := (tagIdsByName at: 'stack_frame')
+		                union: ((tagIdsByName at: 'spur_header')
+				                 union: (tagIdsByName at: 'spur_payload')).
+	self assert: vmHotIds isNotEmpty description: 'Expected vm_hot_state TBAA access tag'.
+
+	invCount := 0.
+	irString linesDo: [ :rawLine |
+		| line |
+		line := rawLine trimBoth.
+		(line includesSubstring: '!invariant.load') ifTrue: [
+			| tbaaMarker tbaaIdx idEnd tbaaId |
+			invCount := invCount + 1.
+			self
+				deny: (line includesSubstring: 'load volatile')
+				description: 'Volatile load must never carry !invariant.load: ' , line.
+			self
+				deny: (line includesSubstring: '%vm_limp')
+				description: '%vm_limp load must never carry !invariant.load: ' , line.
+			tbaaMarker := ', !tbaa !'.
+			tbaaIdx := line findString: tbaaMarker startingAt: 1.
+			self
+				assert: tbaaIdx > 0
+				description: '!invariant.load must carry vm_hot_state !tbaa: ' , line.
+			idEnd := tbaaIdx + tbaaMarker size.
+			[ idEnd <= line size and: [ (line at: idEnd) isDigit ] ] whileTrue: [
+				idEnd := idEnd + 1 ].
+			tbaaId := line copyFrom: tbaaIdx + tbaaMarker size to: idEnd - 1.
+			self
+				assert: (vmHotIds includes: tbaaId)
+				description: '!invariant.load must only appear on vm_hot_state loads, got: ' , line.
+			self
+				deny: (forbiddenIds includes: tbaaId)
+				description: '!invariant.load forbidden on stack_frame/spur_header/spur_payload: ' , line ] ].
+
+	self
+		assert: invCount >= minCount
+		description: 'Expected at least ' , minCount asString , ' sound !invariant.load sites, found ' , invCount asString
 ]
 
 { #category : 'helpers' }
@@ -334,8 +429,11 @@ LLVMIRMetadataAndIntrinsicsTest >> testSliceLoweringEmitsTbaaProfAndOverflowIntr
 		self assert: (ir includesSubstring: ', !prof !').
 		self assert: (ir includesSubstring: '!{!"branch_weights", i32 2000, i32 1}').
 		self assert: (ir includesSubstring: '!{!"branch_weights", i32 1, i32 2000}').
-		"Soundness: never emit !invariant.load and never duplicate TBAA root in one module"
-		self deny: (ir includesSubstring: '!invariant.load').
+		"Soundness: !invariant.load ONLY on immutable vm_hot_state constants, entry @llvm.assume, !range on FoxIFrameHasContext, and single TBAA root"
+		self assertSoundInvariantLoadsInIr: ir expectMinCount: 3.
+		self assertEntryAssumeNonNullAndAlignedInIr: ir.
+		self assert: (ir includesSubstring: '!range !').
+		self assert: (ir includesSubstring: '!{i8 0, i8 2}').
 		self assert: (self countOccurrencesOf: '!{!"Spur64 TBAA"}' in: ir) equals: 1 ].
 
 	"Overflow intrinsics for +, -, *"
@@ -406,7 +504,12 @@ LLVMIRMetadataAndIntrinsicsTest >> testBatchProfileCompilerAndPass3VerifierWithT
 		self assert: (ir includesSubstring: '!{!"Spur64 TBAA"}').
 		self assert: (ir includesSubstring: ', !tbaa !').
 		self assert: (ir includesSubstring: ', !prof !').
-		self deny: (ir includesSubstring: '!invariant.load').
+		self assertSoundInvariantLoadsInIr: ir expectMinCount: 12.
+		self assertEntryAssumeNonNullAndAlignedInIr: ir.
+		self assert: (ir includesSubstring: '!{i8 0, i8 2}').
+		self assert: (ir includesSubstring: (targetName = 'wasm64'
+				  ifTrue: [ 'declare i32 @llvmir_aot_is_bitxor_sel(ptr, i64) cold noinline memory(readwrite, argmem: none)' ]
+				  ifFalse: [ 'declare i32 @llvmir_aot_is_bitxor_sel(ptr, i64) cold noinline nounwind memory(readwrite, argmem: none)' ])).
 
 		res := LLVMIRVerifier
 			       verifyPass3AotIr: ir
@@ -506,4 +609,278 @@ LLVMIRMetadataAndIntrinsicsTest >> testSmallIntegerBoundaryOverflowSemanticsInIR
 		ensure: [
 			insts do: [ :im | [ im unit retire ] on: Error do: [ :ex | ] ].
 			engine uninstallSystemHooks ]
+]
+
+{ #category : 'tests' }
+LLVMIRMetadataAndIntrinsicsTest >> testSoundRuntimeABIMetadataAndHelperMemoryAttributes [
+	"Verify sound !invariant.load on vm->aotEpochPtr (never *aotEpochPtr!), sound !range on vm->aotSelFlags (never !invariant.load!), and sound helper memory(...) attributes across native and Wasm targets."
+
+	| layout nativeMod wasmMod fn entry b vm epPtr epVal selFlags nativeIr wasmIr |
+	layout := LLVMTargetLayout defaultNativeX86_64WithJIT.
+
+	nativeMod := LLVMModule named: 'abi_soundness_native'.
+	nativeMod targetTriple: 'x86_64-unknown-linux-gnu'.
+	wasmMod := LLVMModule named: 'abi_soundness_wasm'.
+	wasmMod targetTriple: 'wasm64-unknown-emscripten'.
+
+	{ nativeMod. wasmMod } do: [ :mod |
+		LLVMAOTRuntimeABI declareIsBitXorSelOn: mod.
+		LLVMAOTRuntimeABI declareVerifyKselOn: mod.
+		LLVMAOTRuntimeABI declareTryAdoptWordCiOn: mod.
+		LLVMAOTRuntimeABI declareAotEventsOn: mod.
+		LLVMAOTRuntimeABI declareAotSendMissOn: mod.
+		LLVMAOTRuntimeABI declareAotPrimOn: mod.
+		LLVMAOTRuntimeABI declareGenericOn: mod.
+		LLVMAOTRuntimeABI declareOverflowOn: mod.
+		LLVMAOTRuntimeABI declareArithMixedOn: mod.
+		LLVMAOTRuntimeABI declareFloatBoxOn: mod.
+		LLVMAOTRuntimeABI declareExecMethodOn: mod.
+		LLVMAOTRuntimeABI declareReturnOn: mod.
+		LLVMAOTRuntimeABI declareAotTierupJitOn: mod.
+		LLVMAOTRuntimeABI declareContextIvarOn: mod.
+		LLVMAOTRuntimeABI declareMarryThisContextOn: mod.
+		LLVMAOTRuntimeABI declareMarryForClosureOn: mod.
+		LLVMAOTRuntimeABI declareExecE0On: mod hasJit: true e0CC: #ghccc.
+
+		fn := mod
+			      defineFunction: 'test_epoch_and_selflags'
+			      returnType: LLVMType i64
+			      paramTypes: { LLVMType ptr }
+			      paramNames: #( 'vm' )
+			      attributes: ((LLVMAOTRuntimeABI isWasmModule: mod)
+					       ifTrue: [ '' ]
+					       ifFalse: [ 'nounwind' ]).
+		vm := fn argumentAt: 1.
+		entry := fn appendBlock: 'entry'.
+		b := LLVMIRBuilder new.
+		b positionAtEnd: entry.
+		b assumeNonNull: vm.
+		b assumeAligned: vm align: 8.
+		epPtr := LLVMAOTRuntimeABI emitLoadAotEpochPtrOn: b vm: vm layout: layout.
+		"Dereferencing *aotEpochPtr MUST be non-invariant because g_aot_epoch increments on invalidation."
+		epVal := b load: LLVMType i64 from: epPtr align: 8 tbaa: mod tbaaVmHotStateId.
+		selFlags := LLVMAOTRuntimeABI emitLoadAotSelFlagsOn: b vm: vm layout: layout.
+		b ret: (b add: epVal and: (b zext: selFlags to: LLVMType i64)) ].
+
+	nativeIr := nativeMod printIR.
+	wasmIr := wasmMod printIR.
+
+	"1. Sound memory(...) on llvmir_aot_is_bitxor_sel: NOT memory(read), YES memory(readwrite, argmem: none)."
+	self assert: (nativeIr includesSubstring:
+		 'declare i32 @llvmir_aot_is_bitxor_sel(ptr, i64) cold noinline nounwind memory(readwrite, argmem: none)').
+	self assert: (wasmIr includesSubstring:
+		 'declare i32 @llvmir_aot_is_bitxor_sel(ptr, i64) cold noinline memory(readwrite, argmem: none)').
+	self deny: (nativeIr includesSubstring: 'memory(read)').
+	self deny: (wasmIr includesSubstring: 'memory(read)').
+	self deny: (wasmIr includesSubstring: 'nounwind').
+
+	"2. All mutating/GC helpers MUST remain memory-unconstrained (no memory(...) clause on their declare lines)."
+	#(
+		'llvmir_aot_verify_ksel'
+		'llvmir_aot_try_adopt_word_ci'
+		'llvmir_rt_aot_events'
+		'llvmir_rt_aot_send_miss'
+		'llvmir_rt_aot_prim'
+		'llvmir_rt_generic'
+		'llvmir_rt_overflow'
+		'llvmir_rt_arith_mixed'
+		'llvmir_rt_float_box'
+		'llvmir_rt_exec_method'
+		'llvmir_rt_return'
+		'llvmir_rt_aot_tierup_jit'
+		'llvmir_rt_context_ivar'
+		'llvmir_rt_marry_this_context'
+		'llvmir_rt_marry_for_closure'
+		'llvmir_aot_exec_e0' ) do: [ :helperName |
+		| declLine |
+		declLine := nativeMod declarations
+			            detect: [ :ln | ln includesSubstring: '@' , helperName , '(' ]
+			            ifNone: [ nil ].
+		self assert: declLine notNil description: 'Missing declaration for ' , helperName.
+		self
+			deny: (declLine includesSubstring: 'memory(')
+			description: 'Mutating/GC helper must not restrict memory(...): ' , declLine ].
+
+	"3. Exactly 1 !invariant.load (vm->aotEpochPtr pointer), ZERO !invariant.load on *aotEpochPtr or vm->aotSelFlags, and !range [0, 65536) on aotSelFlags."
+	self assertSoundInvariantLoadsInIr: nativeIr expectMinCount: 1.
+	self assert: (self countOccurrencesOf: '!invariant.load' in: nativeIr) equals: 1.
+	self assert: (nativeIr includesSubstring: 'load ptr, ptr %gep').
+	self assert: (nativeIr includesSubstring: '!{i32 0, i32 65536}').
+	nativeIr linesDo: [ :rawLine |
+		| ln |
+		ln := rawLine trimBoth.
+		(ln includesSubstring: 'load i64, ptr ') ifTrue: [
+			self
+				deny: (ln includesSubstring: '!invariant.load')
+				description: '*aotEpochPtr dereference must never carry !invariant.load: ' , ln ].
+		(ln includesSubstring: 'load i32, ptr ') ifTrue: [
+			self
+				deny: (ln includesSubstring: '!invariant.load')
+				description: 'vm->aotSelFlags load must never carry !invariant.load: ' , ln.
+			self
+				assert: (ln includesSubstring: ', !range !')
+				description: 'vm->aotSelFlags load must carry !range metadata: ' , ln ] ].
+
+	self
+		verifyIRWithOptAndLlc: nativeIr
+		triples: #( 'x86_64-unknown-linux-gnu' 'aarch64-unknown-linux-gnu' )
+		label: 'abi_soundness_native'.
+	self
+		verifyIRWithOptAndLlc: wasmIr
+		triples: #( 'wasm64-unknown-emscripten' )
+		label: 'abi_soundness_wasm'
+]
+
+{ #category : 'tests' }
+LLVMIRMetadataAndIntrinsicsTest >> testBranchlessConditionalJumpsEmitUnpredictableOnlyOnUserBranches [
+	"Verify <llvmBranchless> attaches !unpredictable ONLY to user SistaV1 conditional jump branches (never to boolean type guards or loop safepoints), and emits zero !unpredictable when absent."
+
+	| cls normalCm branchlessCm normalIr branchlessIr unpredCount specRecord spec specIr |
+	cls := self newTempClassNamed: #LLVMBranchlessJumpFixture slots: #(  ).
+	normalCm := cls compiler
+		            source: 'selectVal: x flag: flag
+	^ flag
+		ifTrue: [ x + 1 ]
+		ifFalse: [ x - 1 ]';
+		            compile.
+	branchlessCm := cls compiler
+		                source: 'selectValBranchless: x flag: flag
+	<llvmBranchless>
+	^ flag
+		ifTrue: [ x + 1 ]
+		ifFalse: [ x - 1 ]';
+		                compile.
+
+	normalIr := (LLVMAOTSliceLowering lowerMethod: normalCm) irString.
+	branchlessIr := (LLVMAOTSliceLowering lowerMethod: branchlessCm) irString.
+
+	self deny: (normalIr includesSubstring: '!unpredictable').
+	self assert: (branchlessIr includesSubstring: '!unpredictable !').
+
+	unpredCount := 0.
+	branchlessIr linesDo: [ :rawLine |
+		| ln |
+		ln := rawLine trimBoth.
+		(ln includesSubstring: '!unpredictable') ifTrue: [
+			unpredCount := unpredCount + 1.
+			self
+				assert: (ln includesSubstring: ', label %cj_chk')
+				description: '!unpredictable must only attach to user conditional jump branches: ' , ln.
+			self
+				deny: (ln includesSubstring: '!prof')
+				description: 'User !unpredictable branch must not mix with !prof guard weights: ' , ln ].
+		(ln includesSubstring: 'label %bail_pc_') ifTrue: [
+			self
+				deny: (ln includesSubstring: '!unpredictable')
+				description: 'Guard/bail branch must never carry !unpredictable: ' , ln ] ].
+	self assert: unpredCount >= 1.
+
+	"Also verify offline LLVMAOTMethodSpec with branchless: true"
+	specRecord := Dictionary new
+		              at: 'id' put: 'm000_bl';
+		              at: 'name' put: 'LLVMBranchlessJumpFixture>>#selectVal:flag:';
+		              at: 'class' put: 'LLVMBranchlessJumpFixture';
+		              at: 'is_class_side' put: false;
+		              at: 'selector' put: 'selectVal:flag:';
+		              at: 'header_oop' put: (LLVMAOTRuntimeABI hex64: (LLVMAOTFrameModel headerOopForMethod: normalCm));
+		              at: 'bc_start' put: (LLVMAOTFrameModel bcStartForHeaderOop: (LLVMAOTFrameModel headerOopForMethod: normalCm));
+		              at: 'num_args' put: normalCm numArgs;
+		              at: 'num_temps' put: normalCm numTemps;
+		              at: 'num_literals' put: normalCm numLiterals;
+		              at: 'bytecodes' put: ((normalCm initialPC to: normalCm endPC) collect: [ :i | normalCm at: i ]) asArray;
+		              at: 'branchless' put: true;
+		              yourself.
+	specRecord
+		at: 'fnv1a_64'
+		put: (LLVMAOTRuntimeABI hex64: (LLVMAOTRuntimeABI
+				  fnv1a64ForHeaderOop: (LLVMAOTFrameModel headerOopForMethod: normalCm)
+				  bytecodes: (specRecord at: 'bytecodes') asByteArray)).
+	spec := LLVMAOTMethodSpec fromProfileRecord: specRecord.
+	specIr := (LLVMAOTSliceLowering lowerMethod: spec) irString.
+	self assert: (specIr includesSubstring: '!unpredictable !').
+
+	self
+		verifyIRWithOptAndLlc: branchlessIr
+		triples: #( 'x86_64-unknown-linux-gnu' 'aarch64-unknown-linux-gnu' 'wasm64-unknown-emscripten' )
+		label: 'branchless_cond_jump'
+]
+
+{ #category : 'tests' }
+LLVMIRMetadataAndIntrinsicsTest >> testRealLoweredKnownSendRangeAndSpeculativeEpochInvariantLoad [
+	"Verify real lowered known-send IR carries `!range !{i32 0, i32 65536}` on `vm->aotSelFlags` (and no `!invariant.load`), and real lowered speculative IR carries `!invariant.load` on `vm->aotEpochPtr` (and NEVER on `*aotEpochPtr`)."
+
+	| cls layout ksCm specCm ksArt ksIr foundSelFlagsRange dec sendPc callee litHash site specArt specIr epOffToken epGepReg epPtrReg foundEpochPtrLoad foundEpochValLoad triples |
+	layout := LLVMTargetLayout defaultNativeX86_64LinuxWithJIT.
+	cls := self newTempClassNamed: #LLVMRealLoweredAbiMetaFixture slots: #(  ).
+	cls compile: 'ksMin: a with: b ^ a min: b'.
+	cls compile: 'specAbs: x ^ x abs'.
+	ksCm := cls >> #ksMin:with:.
+	specCm := cls >> #specAbs:.
+
+	"1. Real lowered known-send IR: vm->aotSelFlags load must carry !tbaa + !range !{i32 0, i32 65536} and NO !invariant.load"
+	ksArt := (LLVMAOTSliceLowering new
+		          targetLayout: layout;
+		          yourself) lowerMethod: ksCm.
+	ksIr := ksArt irString.
+	self assert: (ksIr includesSubstring: '!{i32 0, i32 65536}').
+	self assertSoundInvariantLoadsInIr: ksIr expectMinCount: 3.
+	foundSelFlagsRange := false.
+	ksIr linesDo: [ :rawLine |
+		| ln |
+		ln := rawLine trimBoth.
+		((ln includesSubstring: 'load i32, ptr ') and: [ ln includesSubstring: ', !range !' ]) ifTrue: [
+			foundSelFlagsRange := true.
+			self assert: (ln includesSubstring: ', !tbaa !').
+			self deny: (ln includesSubstring: '!invariant.load') ] ].
+	self
+		assert: foundSelFlagsRange
+		description: 'Expected real lowered known-send IR to emit !range on vm->aotSelFlags i32 load'.
+
+	"2. Real lowered speculative IR: vm->aotEpochPtr load must carry !invariant.load, while *aotEpochPtr dereference must NOT"
+	dec := LLVMSistaDecoder decodeMethod: specCm.
+	sendPc := (dec instructions detect: [ :ins |
+		           ((ins opcode between: 128 and: 175) or: [ ins opcode = 234 ]) and: [
+			           (specCm literalAt: ins sendLiteralIndex + 1) == #abs ] ]) pc.
+	callee := SmallInteger lookupSelector: #abs.
+	litHash := LLVMAOTRuntimeABI literalHashForMethod: callee.
+	site := LLVMOrcPicSite fromPrimitiveTuple: { sendPc. 0. 1. 1. 0. 0. 0. 0. litHash }.
+	site resolvedCalleeMethod: callee.
+	specArt := (LLVMAOTSliceLowering new
+		            targetLayout: layout;
+		            picFeedback: (Dictionary new at: sendPc put: site; yourself);
+		            speculativeEpoch: 19;
+		            yourself) lowerMethod: specCm.
+	specIr := specArt irString.
+	self assert: specArt usedSpeculation.
+	self assertSoundInvariantLoadsInIr: specIr expectMinCount: 4.
+
+	epOffToken := 'getelementptr inbounds i8, ptr %vm, i64 ' , layout offAotEpochPtr asString.
+	epGepReg := nil.
+	epPtrReg := nil.
+	foundEpochPtrLoad := false.
+	foundEpochValLoad := false.
+	specIr linesDo: [ :rawLine |
+		| ln eqIdx |
+		ln := rawLine trimBoth.
+		(epGepReg isNil and: [ ln includesSubstring: epOffToken ]) ifTrue: [
+			eqIdx := ln findString: ' = ' startingAt: 1.
+			eqIdx > 1 ifTrue: [ epGepReg := ln copyFrom: 1 to: eqIdx - 1 ] ].
+		(epGepReg notNil and: [ ln includesSubstring: 'load ptr, ptr ' , epGepReg , ',' ]) ifTrue: [
+			foundEpochPtrLoad := true.
+			self assert: (ln includesSubstring: ', !tbaa !').
+			self assert: (ln includesSubstring: ', !invariant.load !').
+			eqIdx := ln findString: ' = ' startingAt: 1.
+			eqIdx > 1 ifTrue: [ epPtrReg := ln copyFrom: 1 to: eqIdx - 1 ] ].
+		(epPtrReg notNil and: [ ln includesSubstring: 'load i64, ptr ' , epPtrReg , ',' ]) ifTrue: [
+			foundEpochValLoad := true.
+			self assert: (ln includesSubstring: ', !tbaa !').
+			self
+				deny: (ln includesSubstring: '!invariant.load')
+				description: '*aotEpochPtr dereference must NEVER carry !invariant.load: ' , ln ] ].
+	self assert: foundEpochPtrLoad description: 'Expected !invariant.load on vm->aotEpochPtr in speculative IR'.
+	self assert: foundEpochValLoad description: 'Expected non-invariant load i64 on *aotEpochPtr in speculative IR'.
+
+	triples := #( 'x86_64-unknown-linux-gnu' 'aarch64-unknown-linux-gnu' 'wasm64-unknown-emscripten' ).
+	self verifyIRWithOptAndLlc: ksIr triples: triples label: 'real_ks_selflags_range'.
+	self verifyIRWithOptAndLlc: specIr triples: triples label: 'real_spec_epoch_inv'
 ]

@@ -243,6 +243,12 @@ LLVMAOTSliceLowering >> spBasePtr [
 ]
 
 { #category : 'accessing - state' }
+LLVMAOTSliceLowering >> specializationPass [
+
+	^ specializationPass
+]
+
+{ #category : 'accessing - state' }
 LLVMAOTSliceLowering >> stackSlots [
 
 	^ stackSlots
@@ -665,22 +671,31 @@ LLVMAOTSliceLowering >> emitEntryAndOSRProlog [
 	stackSlots := (0 to: decoder maxStackDepth) collect: [ :s |
 		              builder alloca: LLVMType i64 name: 'stk.' , s asString align: 8 ].
 
-	"Frame base and immutable hot VM pointers."
+	"Sound Spur64 ABI entry assumptions: %vm (64B-aligned LLVMIRHotState) and %sp/%fp (8B-aligned StackPage pointers) are non-null and 8-byte aligned on x86_64, aarch64, and wasm64."
+	builder
+		assumeNonNull: vmArg;
+		assumeAligned: vmArg align: 8;
+		assumeNonNull: spArg;
+		assumeAligned: spArg align: 8;
+		assumeNonNull: fpArg;
+		assumeAligned: fpArg align: 8.
+
+	"Frame base and VM-lifetime-immutable pinned Spur64 root oops (nilObj, trueObj, falseObj)."
 	spBasePtr := builder
 		             gepI8: fpArg
 		             offset: (LLVMAOTFrameModel spBaseFpOffsetForNumArgs: numArgs numTemps: numTemps).
 	vmNil := builder
-		         load: LLVMType i64
+		         loadInvariant: LLVMType i64
 		         from: (builder gepI8: vmArg offset: targetLayout offNilObj)
 		         align: 8
 		         tbaa: module tbaaVmHotStateId.
 	vmTrue := builder
-		          load: LLVMType i64
+		          loadInvariant: LLVMType i64
 		          from: (builder gepI8: vmArg offset: targetLayout offTrueObj)
 		          align: 8
 		          tbaa: module tbaaVmHotStateId.
 	vmFalse := builder
-		           load: LLVMType i64
+		           loadInvariant: LLVMType i64
 		           from: (builder gepI8: vmArg offset: targetLayout offFalseObj)
 		           align: 8
 		           tbaa: module tbaaVmHotStateId.
@@ -855,9 +870,27 @@ LLVMAOTSliceLowering >> emitVariantBodies: variantMaps [
 ]
 
 { #category : 'private' }
+LLVMAOTSliceLowering >> isBranchlessActive [
+	"Delegate to `specializationPass` as the single cached source of truth for the active variant."
+
+	^ specializationPass notNil and: [ specializationPass isBranchlessEnabled ]
+]
+
+{ #category : 'private' }
+LLVMAOTSliceLowering >> isLoopExitJumpInstruction: jmpIns [
+	"Answer true when forward conditional jump `jmpIns` exits a natural loop (jumps past a backward jump spanning `jmpIns`)."
+
+	^ decoder reachableInstructions anySatisfy: [ :bIns |
+		  bIns isBackwardJump
+			  and: [ bIns jumpTarget <= jmpIns pc
+			  and: [ bIns pc >= jmpIns nextPc
+			  and: [ jmpIns jumpTarget > bIns pc ] ] ] ]
+]
+
+{ #category : 'private' }
 LLVMAOTSliceLowering >> lowerConditionalJump: ins inDepth: inDepth wantTrue: wantTrue [
 
-	| cond matchVal otherVal isMatch isOther checkOtherBlock takenBlock fallBlock bailBlock targetPc |
+	| cond matchVal otherVal isMatch isOther checkOtherBlock takenBlock fallBlock bailBlock targetPc useUnpredictable |
 	cond := builder load: LLVMType i64 from: (stackSlots at: inDepth) align: 8.
 	matchVal := wantTrue
 		            ifTrue: [ vmTrue ]
@@ -869,19 +902,28 @@ LLVMAOTSliceLowering >> lowerConditionalJump: ins inDepth: inDepth wantTrue: wan
 	fallBlock := pcEntryBlocks at: ins nextPc.
 	bailBlock := self bailBlockForPc: ins pc depth: inDepth.
 	checkOtherBlock := function appendBlock: 'cj_chk'.
+	"Never attach !unpredictable to backward jumps, loop-header/OSR targets, or loop-exit conditional branches."
+	useUnpredictable := self isBranchlessActive
+		                    and: [ ins isBackwardJump not
+		                    and: [ (decoder osrPCs includes: targetPc) not
+		                    and: [ (self isLoopExitJumpInstruction: ins) not ] ] ].
 
 	isMatch := builder icmp: #eq lhs: cond rhs: matchVal.
 	ins isBackwardJump
 		ifTrue: [
 			takenBlock := function appendBlock: 'cj_back'.
-			builder condBr: isMatch then: takenBlock else: checkOtherBlock.
+			builder
+				condBr: isMatch
+				then: takenBlock
+				else: checkOtherBlock.
 			builder positionAtEnd: takenBlock.
 			self emitBackEdgeTo: targetPc depth: inDepth - 1 ]
 		ifFalse: [
 			builder
 				condBr: isMatch
-				then: (pcEntryBlocks at: targetPc)
-				else: checkOtherBlock ].
+				trueBlock: (pcEntryBlocks at: targetPc)
+				falseBlock: checkOtherBlock
+				unpredictable: useUnpredictable ].
 
 	builder positionAtEnd: checkOtherBlock.
 	isOther := builder icmp: #eq lhs: cond rhs: otherVal.
@@ -1236,7 +1278,15 @@ LLVMAOTSliceLowering >> lowerReturn: ins value: retVal inDepth: inDepth [
 	LLVMAOTRuntimeABI declareReturnOn: module.
 	tbaaSf := module tbaaStackFrameId.
 	hcPtr := builder gepI8: fpArg offset: LLVMAOTFrameModel foxIFrameHasContextByteOffset.
-	hcByte := builder load: LLVMType i8 from: hcPtr align: 1 tbaa: tbaaSf.
+	hcByte := builder
+		          load: LLVMType i8
+		          from: hcPtr
+		          align: 1
+		          tbaa: tbaaSf
+		          range: (module
+				           ensureRangeIdLow: 0
+				           high: LLVMAOTFrameModel foxIFrameHasContextRangeHigh
+				           bitWidth: 8).
 	isUnmarried := builder icmp: #eq lhs: hcByte rhs: (LLVMValue i8: 0).
 	callerFp := builder load: LLVMType ptr from: fpArg align: 8 tbaa: tbaaSf.
 	notBase := builder icmp: #ne lhs: callerFp rhs: LLVMValue nullPtr.

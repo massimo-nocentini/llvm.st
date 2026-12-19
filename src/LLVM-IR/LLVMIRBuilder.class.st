@@ -116,6 +116,53 @@ LLVMIRBuilder >> ashr: lhsValue by: rhsValue [
 	^ self binaryOp: 'ashr' lhs: lhsValue rhs: rhsValue name: 'ashr'
 ]
 
+{ #category : 'intrinsics' }
+LLVMIRBuilder >> assume: condI1Value [
+
+	(condI1Value notNil and: [ condI1Value type = LLVMType i1 ]) ifFalse: [
+		self error:
+			'assume: requires an i1 operand, got '
+			, (condI1Value ifNil: [ 'nil' ] ifNotNil: [ condI1Value type irString ]) ].
+	^ self
+		  callIntrinsic: 'llvm.assume'
+		  returnType: LLVMType void
+		  paramTypes: { LLVMType i1 }
+		  args: { condI1Value }
+		  name: 'assume'
+]
+
+{ #category : 'intrinsics' }
+LLVMIRBuilder >> assumeAligned: ptrValue align: alignPowerOfTwo [
+
+	| addr masked cond |
+	(ptrValue notNil and: [ ptrValue type = LLVMType ptr ]) ifFalse: [
+		self error:
+			'assumeAligned:align: requires a ptr operand, got '
+			, (ptrValue ifNil: [ 'nil' ] ifNotNil: [ ptrValue type irString ]) ].
+	(alignPowerOfTwo isInteger and: [
+		 alignPowerOfTwo >= 2 and: [ (alignPowerOfTwo bitAnd: alignPowerOfTwo - 1) = 0 ] ])
+		ifFalse: [
+			self error:
+				'assumeAligned:align: requires a power-of-two alignment >= 2, got '
+				, alignPowerOfTwo printString ].
+	addr := self ptrToInt: ptrValue type: LLVMType i64.
+	masked := self and: addr and: (LLVMValue i64: alignPowerOfTwo - 1).
+	cond := self icmp: #eq lhs: masked rhs: (LLVMValue i64: 0).
+	^ self assume: cond
+]
+
+{ #category : 'intrinsics' }
+LLVMIRBuilder >> assumeNonNull: ptrValue [
+
+	| cond |
+	(ptrValue notNil and: [ ptrValue type = LLVMType ptr ]) ifFalse: [
+		self error:
+			'assumeNonNull: requires a ptr operand, got '
+			, (ptrValue ifNil: [ 'nil' ] ifNotNil: [ ptrValue type irString ]) ].
+	cond := self icmp: #ne lhs: ptrValue rhs: LLVMValue nullPtr.
+	^ self assume: cond
+]
+
 { #category : 'private' }
 LLVMIRBuilder >> binaryOp: opString lhs: lhsValue rhs: rhsValue name: prefixString [
 
@@ -307,6 +354,23 @@ LLVMIRBuilder >> condBr: condValue trueBlock: tBlk falseBlock: fBlk prof: profId
 ]
 
 { #category : 'terminators' }
+LLVMIRBuilder >> condBr: condValue trueBlock: trueBlk falseBlock: falseBlk unpredictable: aBoolean [
+
+	| suffix |
+	suffix := aBoolean == true
+		          ifTrue: [
+			          self currentModule
+				          ifNil: [ '' ]
+				          ifNotNil: [ :m | ', !unpredictable !' , m ensureUnpredictableId asString ] ]
+		          ifFalse: [ '' ].
+	self
+		condBr: condValue
+		then: trueBlk
+		else: falseBlk
+		suffix: suffix
+]
+
+{ #category : 'terminators' }
 LLVMIRBuilder >> condBrLikely: condValue trueBlock: tBlk falseBlock: fBlk [
 
 	self
@@ -332,6 +396,63 @@ LLVMIRBuilder >> condBr: condValue then: thenBlock else: elseBlock suffix: suffi
 	currentBlock addTerminator:
 		'br i1 ' , condValue irOperand , ', label ' , (self blockLabelOf: thenBlock)
 		, ', label ' , (self blockLabelOf: elseBlock) , suffixString
+]
+
+{ #category : 'intrinsics' }
+LLVMIRBuilder >> ctlz64: aValue isZeroPoison: aBoolean [
+
+	(aValue notNil and: [ aValue type = LLVMType i64 ]) ifFalse: [
+		self error:
+			'ctlz64:isZeroPoison: requires an i64 operand, got '
+			, (aValue ifNil: [ 'nil' ] ifNotNil: [ aValue type irString ]) ].
+	(aBoolean == true or: [ aBoolean == false ]) ifFalse: [
+		self error: 'ctlz64:isZeroPoison: requires a Boolean flag, got ' , aBoolean printString ].
+	^ self
+		  callIntrinsic: 'llvm.ctlz.i64'
+		  returnType: LLVMType i64
+		  paramTypes: {
+				  LLVMType i64.
+				  LLVMType i1 }
+		  args: {
+				  aValue.
+				  LLVMValue i1: aBoolean }
+		  name: 'ctlz'
+]
+
+{ #category : 'intrinsics' }
+LLVMIRBuilder >> ctpop64: aValue [
+
+	(aValue notNil and: [ aValue type = LLVMType i64 ]) ifFalse: [
+		self error:
+			'ctpop64: requires an i64 operand, got '
+			, (aValue ifNil: [ 'nil' ] ifNotNil: [ aValue type irString ]) ].
+	^ self
+		  callIntrinsic: 'llvm.ctpop.i64'
+		  returnType: LLVMType i64
+		  paramTypes: { LLVMType i64 }
+		  args: { aValue }
+		  name: 'ctpop'
+]
+
+{ #category : 'intrinsics' }
+LLVMIRBuilder >> cttz64: aValue isZeroPoison: aBoolean [
+
+	(aValue notNil and: [ aValue type = LLVMType i64 ]) ifFalse: [
+		self error:
+			'cttz64:isZeroPoison: requires an i64 operand, got '
+			, (aValue ifNil: [ 'nil' ] ifNotNil: [ aValue type irString ]) ].
+	(aBoolean == true or: [ aBoolean == false ]) ifFalse: [
+		self error: 'cttz64:isZeroPoison: requires a Boolean flag, got ' , aBoolean printString ].
+	^ self
+		  callIntrinsic: 'llvm.cttz.i64'
+		  returnType: LLVMType i64
+		  paramTypes: {
+				  LLVMType i64.
+				  LLVMType i1 }
+		  args: {
+				  aValue.
+				  LLVMValue i1: aBoolean }
+		  name: 'cttz'
 ]
 
 { #category : 'accessing' }
@@ -453,6 +574,17 @@ LLVMIRBuilder >> fadd: lhsValue and: rhsValue [
 	^ self binaryOp: 'fadd' lhs: lhsValue rhs: rhsValue name: 'fadd'
 ]
 
+{ #category : 'floating-point' }
+LLVMIRBuilder >> fadd: lhsValue and: rhsValue fastMath: flagsOrNil [
+
+	^ self
+		  fpBinaryOp: 'fadd'
+		  lhs: lhsValue
+		  rhs: rhsValue
+		  fastMath: flagsOrNil
+		  name: 'fadd'
+]
+
 { #category : 'comparisons' }
 LLVMIRBuilder >> fcmp: predicateSymbol lhs: lhsValue rhs: rhsValue [
 
@@ -474,6 +606,17 @@ LLVMIRBuilder >> fcmp: predicateSymbol lhs: lhsValue rhs: rhsValue [
 LLVMIRBuilder >> fdiv: lhsValue and: rhsValue [
 
 	^ self binaryOp: 'fdiv' lhs: lhsValue rhs: rhsValue name: 'fdiv'
+]
+
+{ #category : 'floating-point' }
+LLVMIRBuilder >> fdiv: lhsValue and: rhsValue fastMath: flagsOrNil [
+
+	^ self
+		  fpBinaryOp: 'fdiv'
+		  lhs: lhsValue
+		  rhs: rhsValue
+		  fastMath: flagsOrNil
+		  name: 'fdiv'
 ]
 
 { #category : 'intrinsics' }
@@ -500,12 +643,34 @@ LLVMIRBuilder >> fmul: lhsValue and: rhsValue [
 ]
 
 { #category : 'floating-point' }
+LLVMIRBuilder >> fmul: lhsValue and: rhsValue fastMath: flagsOrNil [
+
+	^ self
+		  fpBinaryOp: 'fmul'
+		  lhs: lhsValue
+		  rhs: rhsValue
+		  fastMath: flagsOrNil
+		  name: 'fmul'
+]
+
+{ #category : 'floating-point' }
 LLVMIRBuilder >> fneg: aValue [
 
 	| reg |
 	reg := self newRegisterPrefixed: 'fneg' type: aValue type.
 	currentBlock addInstruction: reg irOperand , ' = fneg ' , aValue typedOperand.
 	^ reg
+]
+
+{ #category : 'private' }
+LLVMIRBuilder >> fpBinaryOp: opString lhs: lhsValue rhs: rhsValue fastMath: flagsOrNil name: prefixString [
+
+	| normFlags fullOp |
+	normFlags := self validateAndNormalizeFastMathFlags: flagsOrNil.
+	fullOp := normFlags isEmpty
+		          ifTrue: [ opString ]
+		          ifFalse: [ opString , ' ' , normFlags ].
+	^ self binaryOp: fullOp lhs: lhsValue rhs: rhsValue name: prefixString
 ]
 
 { #category : 'casts' }
@@ -578,6 +743,17 @@ LLVMIRBuilder >> fshr: hiValue low: loValue shift: shiftValue [
 LLVMIRBuilder >> fsub: lhsValue and: rhsValue [
 
 	^ self binaryOp: 'fsub' lhs: lhsValue rhs: rhsValue name: 'fsub'
+]
+
+{ #category : 'floating-point' }
+LLVMIRBuilder >> fsub: lhsValue and: rhsValue fastMath: flagsOrNil [
+
+	^ self
+		  fpBinaryOp: 'fsub'
+		  lhs: lhsValue
+		  rhs: rhsValue
+		  fastMath: flagsOrNil
+		  name: 'fsub'
 ]
 
 { #category : 'memory' }
@@ -705,6 +881,20 @@ LLVMIRBuilder >> emitLoad: anLLVMType from: ptrValue align: alignInteger volatil
 { #category : 'private' }
 LLVMIRBuilder >> emitLoad: anLLVMType from: ptrValue align: alignInteger volatile: isVolatile tbaa: tbaaIdOrNil register: reg [
 
+	^ self
+		  emitLoad: anLLVMType
+		  from: ptrValue
+		  align: alignInteger
+		  volatile: isVolatile
+		  tbaa: tbaaIdOrNil
+		  range: nil
+		  invariant: false
+		  register: reg
+]
+
+{ #category : 'private' }
+LLVMIRBuilder >> emitLoad: anLLVMType from: ptrValue align: alignInteger volatile: isVolatile tbaa: tbaaIdOrNil range: rangeIdOrNil invariant: isInvariant register: reg [
+
 	| line |
 	line := String streamContents: [ :s |
 		        s
@@ -722,7 +912,15 @@ LLVMIRBuilder >> emitLoad: anLLVMType from: ptrValue align: alignInteger volatil
 		        tbaaIdOrNil ifNotNil: [ :tid |
 			        s
 				        nextPutAll: ', !tbaa !';
-				        print: tid ] ].
+				        print: tid ].
+		        rangeIdOrNil ifNotNil: [ :rid |
+			        s
+				        nextPutAll: ', !range !';
+				        print: rid ].
+		        (isInvariant == true and: [ self currentModule notNil ]) ifTrue: [
+			        s
+				        nextPutAll: ', !invariant.load !';
+				        print: self currentModule ensureInvariantLoadId ] ].
 	currentBlock addInstruction: line.
 	^ reg
 ]
@@ -770,6 +968,34 @@ LLVMIRBuilder >> load: anLLVMType from: ptrValue align: alignInteger tbaa: tbaaI
 		  volatile: false
 		  tbaa: tbaaIdOrNil
 		  register: (self newRegisterPrefixed: 'ld' type: anLLVMType)
+]
+
+{ #category : 'memory' }
+LLVMIRBuilder >> load: aType from: ptrValue align: alignInt tbaa: tbaaIdOrNil range: rangeIdOrNil [
+
+	^ self
+		  emitLoad: aType
+		  from: ptrValue
+		  align: alignInt
+		  volatile: false
+		  tbaa: tbaaIdOrNil
+		  range: rangeIdOrNil
+		  invariant: false
+		  register: (self newRegisterPrefixed: 'ld' type: aType)
+]
+
+{ #category : 'memory' }
+LLVMIRBuilder >> loadInvariant: aType from: ptrValue align: alignInt tbaa: tbaaIdOrNil [
+
+	^ self
+		  emitLoad: aType
+		  from: ptrValue
+		  align: alignInt
+		  volatile: false
+		  tbaa: tbaaIdOrNil
+		  range: nil
+		  invariant: true
+		  register: (self newRegisterPrefixed: 'ld' type: aType)
 ]
 
 { #category : 'memory' }
@@ -844,6 +1070,50 @@ LLVMIRBuilder >> loadVolatile: anLLVMType from: ptrValue align: alignInteger nam
 LLVMIRBuilder >> lshr: lhsValue by: rhsValue [
 
 	^ self binaryOp: 'lshr' lhs: lhsValue rhs: rhsValue name: 'lshr'
+]
+
+{ #category : 'intrinsics' }
+LLVMIRBuilder >> maxnumF64: lhsValue and: rhsValue [
+
+	(lhsValue notNil and: [
+		 rhsValue notNil and: [
+			 lhsValue type = LLVMType double and: [ rhsValue type = LLVMType double ] ] ]) ifFalse: [
+		self error:
+			'maxnumF64:and: requires both operands to have type double, got '
+			, (lhsValue ifNil: [ 'nil' ] ifNotNil: [ lhsValue type irString ]) , ' and '
+			, (rhsValue ifNil: [ 'nil' ] ifNotNil: [ rhsValue type irString ]) ].
+	^ self
+		  callIntrinsic: 'llvm.maxnum.f64'
+		  returnType: LLVMType double
+		  paramTypes: {
+				  LLVMType double.
+				  LLVMType double }
+		  args: {
+				  lhsValue.
+				  rhsValue }
+		  name: 'maxnum'
+]
+
+{ #category : 'intrinsics' }
+LLVMIRBuilder >> minnumF64: lhsValue and: rhsValue [
+
+	(lhsValue notNil and: [
+		 rhsValue notNil and: [
+			 lhsValue type = LLVMType double and: [ rhsValue type = LLVMType double ] ] ]) ifFalse: [
+		self error:
+			'minnumF64:and: requires both operands to have type double, got '
+			, (lhsValue ifNil: [ 'nil' ] ifNotNil: [ lhsValue type irString ]) , ' and '
+			, (rhsValue ifNil: [ 'nil' ] ifNotNil: [ rhsValue type irString ]) ].
+	^ self
+		  callIntrinsic: 'llvm.minnum.f64'
+		  returnType: LLVMType double
+		  paramTypes: {
+				  LLVMType double.
+				  LLVMType double }
+		  args: {
+				  lhsValue.
+				  rhsValue }
+		  name: 'minnum'
 ]
 
 { #category : 'arithmetic' }
@@ -1224,6 +1494,24 @@ LLVMIRBuilder >> urem: lhsValue and: rhsValue [
 LLVMIRBuilder >> usubWithOverflow: lhsValue and: rhsValue [
 
 	^ self overflowIntrinsic: 'usub' lhs: lhsValue rhs: rhsValue
+]
+
+{ #category : 'private' }
+LLVMIRBuilder >> validateAndNormalizeFastMathFlags: flagsOrNil [
+
+	| allowed tokens unique |
+	flagsOrNil ifNil: [ ^ '' ].
+	flagsOrNil isString ifFalse: [
+		self error: 'Fast-math flags must be a String or nil, got ' , flagsOrNil printString ].
+	tokens := flagsOrNil substrings.
+	tokens isEmpty ifTrue: [ ^ '' ].
+	allowed := #( 'reassoc' 'contract' 'arcp' 'afn' ).
+	unique := OrderedCollection new.
+	tokens do: [ :tok |
+		(allowed includes: tok) ifFalse: [
+			self error: 'Invalid or forbidden LLVM fast-math flag: ' , tok printString ].
+		(unique includes: tok) ifFalse: [ unique add: tok ] ].
+	^ ' ' join: unique
 ]
 
 { #category : 'vector' }

@@ -217,10 +217,12 @@ LLVMAOTKnownSendEmitter >> emitKnownSendGuardForLiteralIndex: litIdx kindId: kin
 { #category : 'private - guards' }
 LLVMAOTKnownSendEmitter >> emitKnownSendCheckSelFlagsKindId: kindId bodyBlock: bodyBlk fallbackBlock: fallbackBlk [
 
-	| b sfPtr sfVal sfBit |
+	| b sfVal sfBit |
 	b := self builder.
-	sfPtr := b gepI8: self vmArg offset: self targetLayout offAotSelFlagsPtr.
-	sfVal := b load: LLVMType i32 from: sfPtr align: 4.
+	sfVal := LLVMAOTRuntimeABI
+		         emitLoadAotSelFlagsOn: b
+		         vm: self vmArg
+		         layout: self targetLayout.
 	sfBit := b and: sfVal and: (LLVMValue i32: (1 bitShift: kindId)).
 	b
 		condBr: (b icmp: #ne lhs: sfBit rhs: (LLVMValue i32: 0))
@@ -838,47 +840,85 @@ LLVMAOTKnownSendEmitter >> emitKnownBitXorInDepth: inDepth surviving: surviving 
 	self finishWithResult: res surviving: surviving nextBlock: nextBlk
 ]
 
+{ #category : 'private - helpers' }
+LLVMAOTKnownSendEmitter >> isFastMathEnabled [
+	"Delegate to the active variant's specialization pass state (`0` = generic body, `1..N` = specialized variant) so per-spec `fastMath: true` never leaks into the generic body or non-fast-math variants."
+
+	| sp |
+	sp := lowering ifNotNil: [ lowering specializationPass ].
+	^ sp notNil and: [ sp isFastMathEnabled ]
+]
+
 { #category : 'private - kinds' }
 LLVMAOTKnownSendEmitter >> emitKnownMinMaxInDepth: inDepth surviving: surviving isMin: isMin rcvrType: rType argType: aType nextBlock: nextBlk fallbackBlock: fallbackBlk [
 
-	| b av rv ipred fpred dr da fcmp fres |
+	| b av rv |
 	b := self builder.
 	av := self loadStackAt: inDepth.
 	rv := self loadStackAt: inDepth - 1.
-	ipred := isMin ifTrue: [ #slt ] ifFalse: [ #sgt ].
-	fpred := isMin ifTrue: [ #olt ] ifFalse: [ #ogt ].
 
 	(rType = 'SmallInteger' or: [ aType = 'SmallInteger' ]) ifTrue: [
-		| cmp res |
+		| res |
 		self emitCheckSmi: rv knownType: rType failBlock: fallbackBlk.
 		self emitCheckSmi: av knownType: aType failBlock: fallbackBlk.
-		cmp := b icmp: ipred lhs: rv rhs: av.
-		res := b select: cmp then: rv else: av.
+		res := isMin
+			       ifTrue: [ b smin: rv and: av ]
+			       ifFalse: [ b smax: rv and: av ].
 		^ self finishWithResult: res surviving: surviving nextBlock: nextBlk ].
 
 	(rType = 'SmallFloat64' or: [ aType = 'SmallFloat64' ]) ifTrue: [
 		self emitCheckSmallFloat: rv knownType: rType failBlock: fallbackBlk.
 		self emitCheckSmallFloat: av knownType: aType failBlock: fallbackBlk.
-		dr := LLVMAOTRuntimeABI emitDecodeSmallFloat64On: b value: rv.
-		da := LLVMAOTRuntimeABI emitDecodeSmallFloat64On: b value: av.
-		fcmp := b fcmp: fpred lhs: dr rhs: da.
-		fres := b select: fcmp then: rv else: av.
-		^ self finishWithResult: fres surviving: surviving nextBlock: nextBlk ].
+		^ self
+			  emitSmallFloatMinMaxRcvr: rv
+			  arg: av
+			  isMin: isMin
+			  surviving: surviving
+			  nextBlock: nextBlk
+			  fallbackBlock: fallbackBlk ].
 
 	self
 		emitDynamicMinMaxRcvr: rv
 		arg: av
-		ipred: ipred
-		fpred: fpred
+		isMin: isMin
 		surviving: surviving
 		nextBlock: nextBlk
 		fallbackBlock: fallbackBlk
 ]
 
 { #category : 'private - kinds' }
-LLVMAOTKnownSendEmitter >> emitDynamicMinMaxRcvr: rv arg: av ipred: ipred fpred: fpred surviving: surviving nextBlock: nextBlk fallbackBlock: fallbackBlk [
+LLVMAOTKnownSendEmitter >> emitSmallFloatMinMaxRcvr: rv arg: av isMin: isMin surviving: surviving nextBlock: nextBlk fallbackBlock: fallbackBlk [
+	"Emit SmallFloat64 `min:` / `max:`. Preserves strict IEEE-754 `fcmp olt`/`ogt + select` by default (exact Pharo NaN and signed-zero semantics); uses `@llvm.minnum.f64` / `@llvm.maxnum.f64` only under `<llvmFastMath>`."
 
-	| b bothSmi smiBlk chkSfBlk sfBlk dr da fcmp fres |
+	| b dr da |
+	b := self builder.
+	dr := LLVMAOTRuntimeABI emitDecodeSmallFloat64On: b value: rv.
+	da := LLVMAOTRuntimeABI emitDecodeSmallFloat64On: b value: av.
+	self isFastMathEnabled
+		ifTrue: [
+			| fmm enc |
+			fmm := isMin
+				       ifTrue: [ b minnumF64: dr and: da ]
+				       ifFalse: [ b maxnumF64: dr and: da ].
+			enc := LLVMAOTRuntimeABI
+				       emitEncodeSmallFloat64On: b
+				       function: self function
+				       value: fmm
+				       zeroOkBranchHint: true
+				       failBlock: fallbackBlk.
+			self finishWithResult: enc surviving: surviving nextBlock: nextBlk ]
+		ifFalse: [
+			| fpred fcmp fres |
+			fpred := isMin ifTrue: [ #olt ] ifFalse: [ #ogt ].
+			fcmp := b fcmp: fpred lhs: dr rhs: da.
+			fres := b select: fcmp then: rv else: av.
+			self finishWithResult: fres surviving: surviving nextBlock: nextBlk ]
+]
+
+{ #category : 'private - kinds' }
+LLVMAOTKnownSendEmitter >> emitDynamicMinMaxRcvr: rv arg: av isMin: isMin surviving: surviving nextBlock: nextBlk fallbackBlock: fallbackBlk [
+
+	| b bothSmi smiBlk chkSfBlk sfBlk |
 	b := self builder.
 	bothSmi := b
 		           icmp: #ne
@@ -891,7 +931,9 @@ LLVMAOTKnownSendEmitter >> emitDynamicMinMaxRcvr: rv arg: av ipred: ipred fpred:
 
 	b positionAtEnd: smiBlk.
 	self
-		finishWithResult: (b select: (b icmp: ipred lhs: rv rhs: av) then: rv else: av)
+		finishWithResult: (isMin
+				 ifTrue: [ b smin: rv and: av ]
+				 ifFalse: [ b smax: rv and: av ])
 		surviving: surviving
 		nextBlock: nextBlk.
 
@@ -910,11 +952,13 @@ LLVMAOTKnownSendEmitter >> emitDynamicMinMaxRcvr: rv arg: av ipred: ipred fpred:
 		else: fallbackBlk.
 
 	b positionAtEnd: sfBlk.
-	dr := LLVMAOTRuntimeABI emitDecodeSmallFloat64On: b value: rv.
-	da := LLVMAOTRuntimeABI emitDecodeSmallFloat64On: b value: av.
-	fcmp := b fcmp: fpred lhs: dr rhs: da.
-	fres := b select: fcmp then: rv else: av.
-	self finishWithResult: fres surviving: surviving nextBlock: nextBlk
+	self
+		emitSmallFloatMinMaxRcvr: rv
+		arg: av
+		isMin: isMin
+		surviving: surviving
+		nextBlock: nextBlk
+		fallbackBlock: fallbackBlk
 ]
 
 { #category : 'private - kinds' }

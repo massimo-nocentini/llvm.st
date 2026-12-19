@@ -348,7 +348,9 @@ LLVMRealWorldKernelsTest >> testFuzzySubsequenceAndAsciiCaseFoldScanner [
 			 #target -> #all.
 			 #types -> (Dictionary newFrom: { '0' -> 'ByteString'. '1' -> 'ByteString' }).
 			 #unroll -> 4.
-			 #vectorize -> false }).
+			 #vectorize -> false.
+			 #fastMath -> false.
+			 #branchless -> false }).
 
 	cases := {
 		         '' -> 'PharoVM'.

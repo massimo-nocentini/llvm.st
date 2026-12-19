@@ -1427,7 +1427,7 @@ LLVMAOTProfileCompiler >> seedHeaderDeclsIntoBatch: batch [
 		('declare i32 @llvmir_rt_aot_prim(ptr, ptr, ptr, ptr, i64, ptr, i32) cold noinline' , nw).
 		('declare i32 @llvmir_rt_aot_send_miss(ptr, ptr, ptr, ptr, i64, i64, i32, i32, i32) cold noinline' , nw).
 		('declare i32 @llvmir_aot_try_adopt_word_ci(ptr, i32) cold noinline' , nw).
-		('declare i32 @llvmir_aot_is_bitxor_sel(ptr, i64) cold noinline' , nw).
+		('declare i32 @llvmir_aot_is_bitxor_sel(ptr, i64) cold noinline' , nw , ' memory(readwrite, argmem: none)').
 		('declare i32 @llvmir_aot_verify_ksel(ptr, i64, i32) cold noinline' , nw).
 		'declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)'.
 		'declare { i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64)'.
@@ -1495,8 +1495,10 @@ LLVMAOTProfileCompiler >> stripNoUnwindFromAttributes: anAttrString [
 { #category : 'private - helpers' }
 LLVMAOTProfileCompiler >> stripNoUnwindFromDeclLine: aDeclLine [
 
-	| rp attrs |
-	rp := aDeclLine lastIndexOf: $).
+	| lp rp attrs |
+	lp := aDeclLine indexOf: $(.
+	lp > 0 ifFalse: [ ^ aDeclLine ].
+	rp := aDeclLine indexOf: $) startingAt: lp + 1.
 	(rp > 0 and: [ rp < aDeclLine size ]) ifFalse: [ ^ aDeclLine ].
 	attrs := self stripNoUnwindFromAttributes: (aDeclLine copyFrom: rp + 1 to: aDeclLine size).
 	^ attrs isEmpty

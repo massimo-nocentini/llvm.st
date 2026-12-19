@@ -21,7 +21,11 @@ Class {
 		'activeVecPlansByHdr',
 		'activeScalarBlocksByHdr',
 		'activeUnrollCount',
-		'activeVectorizeEnabled'
+		'activeVectorizeEnabled',
+		'fastMathEnabled',
+		'branchlessEnabled',
+		'activeFastMathEnabled',
+		'activeBranchlessEnabled'
 	],
 	#category : 'LLVM-AOT',
 	#package : 'LLVM-AOT'
@@ -108,14 +112,18 @@ LLVMAOTSpecializationAndVectorPass >> activateVariantIndex: specIndex pcEntryBlo
 			"Generic body has no entry guards or post-safepoint re-checks: never trust static dataflow types or emit unreachable vector plans."
 			activeSpecStates := nil.
 			activeUnrollCount := unrollCount.
-			activeVectorizeEnabled := false ]
+			activeVectorizeEnabled := false.
+			activeFastMathEnabled := fastMathEnabled == true.
+			activeBranchlessEnabled := branchlessEnabled == true ]
 		ifFalse: [
 			specDict := specializations at: specIndex.
 			activeSpecStates := specTypesByPcList at: specIndex.
 			specUnroll := specDict at: 'unroll' ifAbsent: [ unrollCount ].
 			specVec := (specDict at: 'vectorize' ifAbsent: [ vectorizeEnabled == true ]) == true.
 			activeUnrollCount := specUnroll.
-			activeVectorizeEnabled := specVec ].
+			activeVectorizeEnabled := specVec.
+			activeFastMathEnabled := (specDict at: 'fastMath' ifAbsent: [ fastMathEnabled == true ]) == true.
+			activeBranchlessEnabled := (specDict at: 'branchless' ifAbsent: [ branchlessEnabled == true ]) == true ].
 
 	activeVectorizeEnabled ifTrue: [
 		self innermostLoopHeaders asSortedCollection do: [ :hdrPc |
@@ -227,8 +235,32 @@ LLVMAOTSpecializationAndVectorPass >> initialize [
 	specializations := #(  ).
 	knownSendMap := Dictionary new.
 	vectorizeEnabled := false.
+	fastMathEnabled := false.
+	branchlessEnabled := false.
 	activeSpecIndex := 0.
-	activeVectorizeEnabled := false
+	activeVectorizeEnabled := false.
+	activeFastMathEnabled := false.
+	activeBranchlessEnabled := false
+]
+
+{ #category : 'public - queries' }
+LLVMAOTSpecializationAndVectorPass >> fastMathFlagsOrNil [
+
+	^ self isFastMathEnabled
+		  ifTrue: [ 'reassoc contract' ]
+		  ifFalse: [ nil ]
+]
+
+{ #category : 'public - queries' }
+LLVMAOTSpecializationAndVectorPass >> isBranchlessEnabled [
+
+	^ activeBranchlessEnabled == true
+]
+
+{ #category : 'public - queries' }
+LLVMAOTSpecializationAndVectorPass >> isFastMathEnabled [
+
+	^ activeFastMathEnabled == true
 ]
 
 { #category : 'public - queries' }
@@ -423,6 +455,17 @@ LLVMAOTSpecializationAndVectorPass >> extractHintsAndOverrides [
 				                    ifTrue: [ m vectorize == true ]
 				                    ifFalse: [ m pragmas anySatisfy: [ :p | p selector == #llvmAotVectorize ] ] ].
 
+	fastMathEnabled := isSpec
+		                   ifTrue: [ m fastMath == true ]
+		                   ifFalse: [ (LLVMAOTPragmaPlugin isFastMathMethod: m) == true ].
+
+	branchlessEnabled := isSpec
+		                     ifTrue: [ m branchless == true ]
+		                     ifFalse: [ (LLVMAOTPragmaPlugin isBranchlessMethod: m) == true ].
+
+	activeFastMathEnabled := fastMathEnabled.
+	activeBranchlessEnabled := branchlessEnabled.
+
 	rawSpecs := self lowering specializationsOverride.
 	(rawSpecs isNil and: [ isSpec and: [ m specializations isNotEmpty ] ]) ifTrue: [
 		rawSpecs := m specializations ].
@@ -453,6 +496,8 @@ LLVMAOTSpecializationAndVectorPass >> extractHintsAndOverrides [
 						                    at: 'types' put: pragmaTypes;
 						                    at: 'unroll' put: unrollCount;
 						                    at: 'vectorize' put: vectorizeEnabled;
+						                    at: 'fastMath' put: fastMathEnabled;
+						                    at: 'branchless' put: branchlessEnabled;
 						                    yourself) } ] ]
 ]
 
@@ -505,6 +550,8 @@ LLVMAOTSpecializationAndVectorPass >> inferPicSpecializations [
 		   at: 'types' put: inferredTypes;
 		   at: 'unroll' put: unrollCount;
 		   at: 'vectorize' put: false;
+		   at: 'fastMath' put: fastMathEnabled;
+		   at: 'branchless' put: branchlessEnabled;
 		   yourself) }
 ]
 
@@ -656,7 +703,7 @@ LLVMAOTSpecializationAndVectorPass >> normalizeOverrideSpecializations: rawSpecs
 { #category : 'private - extraction' }
 LLVMAOTSpecializationAndVectorPass >> normalizeSingleSpec: rawItem [
 
-	| isSpec defaultU defaultV rawTypes normTypes u v |
+	| isSpec defaultU defaultV defaultFM defaultBL rawTypes normTypes u v fm bl |
 	(rawItem isKindOf: Dictionary) ifFalse: [ ^ nil ].
 	isSpec := self method isKindOf: LLVMAOTMethodSpec.
 	defaultU := isSpec
@@ -665,6 +712,8 @@ LLVMAOTSpecializationAndVectorPass >> normalizeSingleSpec: rawItem [
 	defaultV := isSpec
 		            ifTrue: [ false ]
 		            ifFalse: [ vectorizeEnabled ].
+	defaultFM := fastMathEnabled == true.
+	defaultBL := branchlessEnabled == true.
 	rawTypes := rawItem at: 'types' ifAbsent: [
 		            rawItem at: #types ifAbsent: [ rawItem ] ].
 	(rawTypes isKindOf: Dictionary) ifFalse: [ ^ nil ].
@@ -681,10 +730,14 @@ LLVMAOTSpecializationAndVectorPass >> normalizeSingleSpec: rawItem [
 					normTypes at: keyStr put: typeStr ] ] ] ].
 	u := rawItem at: 'unroll' ifAbsent: [ rawItem at: #unroll ifAbsent: [ defaultU ] ].
 	v := rawItem at: 'vectorize' ifAbsent: [ rawItem at: #vectorize ifAbsent: [ defaultV ] ].
+	fm := rawItem at: 'fastMath' ifAbsent: [ rawItem at: #fastMath ifAbsent: [ defaultFM ] ].
+	bl := rawItem at: 'branchless' ifAbsent: [ rawItem at: #branchless ifAbsent: [ defaultBL ] ].
 	^ Dictionary new
 		  at: 'types' put: normTypes;
 		  at: 'unroll' put: u;
 		  at: 'vectorize' put: v == true;
+		  at: 'fastMath' put: fm == true;
+		  at: 'branchless' put: bl == true;
 		  yourself
 ]
 
@@ -1673,7 +1726,8 @@ LLVMAOTSpecializationAndVectorPass >> verifyAndBuildVectorPlanForHdr: hdrPc hdrM
 				rop := red first.
 				deltaE := red second.
 				(rop = 'add' and: [ (deltaE at: #interval) isNil ]) ifTrue: [ ^ nil ].
-				reductions add: { ti. rop. deltaE. (deltaE at: #interval) } ]
+				(rop = 'fadd' and: [ (ctx at: #stores) isNotEmpty ]) ifTrue: [ ^ nil ].
+				reductions add: { ti. rop. deltaE. (deltaE at: #interval). (red size >= 3 and: [ red third == true ]) } ]
 			ifFalse: [
 				(liveAtExit includes: ti) ifTrue: [ ^ nil ] ] ].
 
@@ -1881,6 +1935,33 @@ LLVMAOTSpecializationAndVectorPass >> extractReductionForTemp: accT expr: expr [
 			miv := rIv ifNotNil: [ { (rIv first min: ident). (rIv second max: ident) } ].
 			^ { rop. (self vexprOp: 'select' kind: 'int' args: { cond. idE. rdelta } exactFloat: false interval: miv) } ].
 		^ nil ].
+	(self isFastMathEnabled and: [ op = 'select' and: [ (expr at: #kind) = 'float' ] ]) ifTrue: [
+		| cond tv fv inner rdelta negZeroE |
+		cond := (expr at: #args) first.
+		tv := (expr at: #args) second.
+		fv := (expr at: #args) third.
+		"Use IEEE-754 -0.0 (0x8000000000000000) as the exact additive identity (-0.0 + -0.0 = -0.0, x + -0.0 = x for all x)."
+		negZeroE := self vexprOp: 'const_float_bits' kind: 'float' args: { 16r8000000000000000 } exactFloat: true interval: nil.
+		((fv at: #op) = 'acc_ref' and: [ (fv at: #args) first = accT ]) ifTrue: [
+			inner := self extractReductionForTemp: accT expr: tv.
+			(inner notNil and: [ inner first = 'fadd' ]) ifFalse: [ ^ nil ].
+			rdelta := inner second.
+			^ { 'fadd'. (self vexprOp: 'select' kind: 'float' args: { cond. rdelta. negZeroE } exactFloat: true interval: nil). true } ].
+		((tv at: #op) = 'acc_ref' and: [ (tv at: #args) first = accT ]) ifTrue: [
+			inner := self extractReductionForTemp: accT expr: fv.
+			(inner notNil and: [ inner first = 'fadd' ]) ifFalse: [ ^ nil ].
+			rdelta := inner second.
+			^ { 'fadd'. (self vexprOp: 'select' kind: 'float' args: { cond. negZeroE. rdelta } exactFloat: true interval: nil). true } ].
+		^ nil ].
+	(self isFastMathEnabled and: [ op = 'float_bin' and: [ (expr at: #args) first = 'fadd' ] ]) ifTrue: [
+		| lhs rhs |
+		lhs := (expr at: #args) second.
+		rhs := (expr at: #args) third.
+		((lhs at: #op) = 'acc_ref' and: [ (lhs at: #args) first = accT and: [ (self hasAccRefInVExpr: rhs) not ] ])
+			ifTrue: [ ^ { 'fadd'. rhs. false } ].
+		((rhs at: #op) = 'acc_ref' and: [ (rhs at: #args) first = accT and: [ (self hasAccRefInVExpr: lhs) not ] ])
+			ifTrue: [ ^ { 'fadd'. lhs. false } ].
+		^ nil ].
 	(op = 'int_bin' and: [ #( 'add' 'or' 'and' 'xor' ) includes: (expr at: #args) first ]) ifTrue: [
 		| rop lhs rhs |
 		rop := (expr at: #args) first.
@@ -1913,8 +1994,12 @@ LLVMAOTSpecializationAndVectorPass >> mergeVExpr: te with: fe cond: cond allowDi
 		^ self vexprOp: 'discard' kind: 'discard' args: #(  ) ].
 	(tk = 'float' or: [ fk = 'float' or: [ (te at: #exactFloat) or: [ fe at: #exactFloat ] ] ]) ifTrue: [
 		| tf ff |
-		tf := self coerceToExactFloat: te ctx: ctx.
-		ff := self coerceToExactFloat: fe ctx: ctx.
+		tf := (self isFastMathEnabled and: [ (te at: #op) = 'acc_ref' ])
+			      ifTrue: [ self vexprOp: 'acc_ref' kind: 'float' args: (te at: #args) exactFloat: true interval: nil ]
+			      ifFalse: [ self coerceToExactFloat: te ctx: ctx ].
+		ff := (self isFastMathEnabled and: [ (fe at: #op) = 'acc_ref' ])
+			      ifTrue: [ self vexprOp: 'acc_ref' kind: 'float' args: (fe at: #args) exactFloat: true interval: nil ]
+			      ifFalse: [ self coerceToExactFloat: fe ctx: ctx ].
 		(tf isNil or: [ ff isNil ]) ifTrue: [ ^ nil ].
 		^ self vexprOp: 'select' kind: 'float' args: { cond. tf. ff } exactFloat: true interval: nil ].
 	(tk = 'int' or: [ fk = 'int' ]) ifTrue: [
@@ -2000,7 +2085,22 @@ LLVMAOTSpecializationAndVectorPass >> symExecArithOp: op stk: stk ctx: ctx [
 		           ifFalse: [ hasExactFloat ].
 	isFloat ifTrue: [
 		| fl fr fop |
-		((self hasAccRefInVExpr: lhs) or: [ self hasAccRefInVExpr: rhs ]) ifTrue: [ ^ false ].
+		((self hasAccRefInVExpr: lhs) or: [ self hasAccRefInVExpr: rhs ]) ifTrue: [
+			(self isFastMathEnabled and: [ op = 96 ]) ifFalse: [ ^ false ].
+			((lhs at: #op) = 'acc_ref' and: [ (self hasAccRefInVExpr: rhs) not ])
+				ifTrue: [
+					fr := self coerceToFloat: rhs ctx: ctx.
+					fr ifNil: [ ^ false ].
+					fl := self vexprOp: 'acc_ref' kind: 'float' args: (lhs at: #args) exactFloat: true interval: nil ]
+				ifFalse: [
+					((rhs at: #op) = 'acc_ref' and: [ (self hasAccRefInVExpr: lhs) not ])
+						ifTrue: [
+							fl := self coerceToFloat: lhs ctx: ctx.
+							fl ifNil: [ ^ false ].
+							fr := self vexprOp: 'acc_ref' kind: 'float' args: (rhs at: #args) exactFloat: true interval: nil ]
+						ifFalse: [ ^ false ] ].
+			stk addLast: (self vexprOp: 'float_bin' kind: 'float' args: { 'fadd'. fl. fr } exactFloat: true interval: nil).
+			^ true ].
 		fl := self coerceToFloat: lhs ctx: ctx.
 		fr := self coerceToFloat: rhs ctx: ctx.
 		(fl isNil or: [ fr isNil ]) ifTrue: [ ^ false ].
@@ -2594,6 +2694,7 @@ LLVMAOTSpecializationAndVectorPass >> emitVecExpr: expr state: bodyCtx [
 	res := nil.
 	op = 'const_int' ifTrue: [ res := LLVMValue i64: (expr at: #args) first ].
 	op = 'const_float' ifTrue: [ res := LLVMValue f64: (expr at: #args) first ].
+	op = 'const_float_bits' ifTrue: [ res := LLVMValue f64Bits: (expr at: #args) first ].
 	op = 'const_bool' ifTrue: [ res := LLVMValue i1: ((expr at: #args) first == true) ].
 	(op = 'inv_int' or: [ op = 'inv_float' ]) ifTrue: [
 		res := (bodyCtx at: #invSsa) at: (expr at: #args) first ].
@@ -2639,16 +2740,17 @@ LLVMAOTSpecializationAndVectorPass >> emitVecExprCmp: expr state: bodyCtx [
 { #category : 'vector codegen' }
 LLVMAOTSpecializationAndVectorPass >> emitVecExprFloatBin: expr state: bodyCtx [
 
-	| b args fop lv rv |
+	| b args fop lv rv fmFlags |
 	b := self builder.
 	args := expr at: #args.
 	fop := args first.
 	lv := self emitVecExpr: args second state: bodyCtx.
 	rv := self emitVecExpr: args third state: bodyCtx.
-	fop = 'fadd' ifTrue: [ ^ b fadd: lv and: rv ].
-	fop = 'fsub' ifTrue: [ ^ b fsub: lv and: rv ].
-	fop = 'fmul' ifTrue: [ ^ b fmul: lv and: rv ].
-	fop = 'fdiv' ifTrue: [ ^ b fdiv: lv and: rv ].
+	fmFlags := self fastMathFlagsOrNil.
+	fop = 'fadd' ifTrue: [ ^ b fadd: lv and: rv fastMath: fmFlags ].
+	fop = 'fsub' ifTrue: [ ^ b fsub: lv and: rv fastMath: fmFlags ].
+	fop = 'fmul' ifTrue: [ ^ b fmul: lv and: rv fastMath: fmFlags ].
+	fop = 'fdiv' ifTrue: [ ^ b fdiv: lv and: rv fastMath: fmFlags ].
 	self error: 'Unsupported float bin op: ' , fop
 ]
 
@@ -2783,6 +2885,7 @@ LLVMAOTSpecializationAndVectorPass >> emitVecInnerLoopBodyAndStoresIn: ctx bodyC
 				d32 := b trunc: dv to: LLVMType i32.
 				nxtR := b add: curR and: d32 ]
 			ifFalse: [
+				rop = 'fadd' ifTrue: [ nxtR := b fadd: curR and: dv fastMath: self fastMathFlagsOrNil ].
 				rop = 'add' ifTrue: [ nxtR := b add: curR and: dv ].
 				rop = 'or' ifTrue: [ nxtR := b or: curR and: dv ].
 				rop = 'and' ifTrue: [ nxtR := b and: curR and: dv ].
@@ -2803,16 +2906,21 @@ LLVMAOTSpecializationAndVectorPass >> emitVecInnerLoopBodyAndStoresIn: ctx bodyC
 				(LLVMValue i64: 0) -> outerBlk.
 				vkNext -> innerBlk }.
 	1 to: (plan at: #reductions) size do: [ :rIdx |
-		| use32 initR |
+		| rop isFloatRed use32 initR phiTy |
+		rop := ((plan at: #reductions) at: rIdx) second.
+		isFloatRed := rop = 'fadd'.
 		use32 := (ctx at: #redUseI32) at: rIdx.
 		initR := use32
 			         ifTrue: [ LLVMValue i32: 0 ]
 			         ifFalse: [ vaccOuter at: rIdx ].
+		phiTy := isFloatRed
+			         ifTrue: [ LLVMType double ]
+			         ifFalse: [ use32 ifTrue: [ LLVMType i32 ] ifFalse: [ LLVMType i64 ] ].
 		self
 			patchPhiLineAt: ((bodyCtx at: #vriPhiIdxs) at: rIdx)
 			inBlock: innerBlk
 			reg: (vriCur at: rIdx)
-			type: (use32 ifTrue: [ LLVMType i32 ] ifFalse: [ LLVMType i64 ])
+			type: phiTy
 			incoming: {
 					initR -> outerBlk.
 					(vriNext at: rIdx) -> innerBlk } ].
@@ -2939,8 +3047,11 @@ LLVMAOTSpecializationAndVectorPass >> emitVecLoopBodyIn: ctx [
 	viPhiIdx := outerBlk instructions size.
 	vaccOuter := OrderedCollection new.
 	vaccPhiIdxs := OrderedCollection new.
-	1 to: (plan at: #reductions) size do: [ :ignored |
-		vaccOuter add: (b phi: LLVMType i64 incoming: #(  )).
+	1 to: (plan at: #reductions) size do: [ :rIdx |
+		| rop outerTy |
+		rop := ((plan at: #reductions) at: rIdx) second.
+		outerTy := rop = 'fadd' ifTrue: [ LLVMType double ] ifFalse: [ LLVMType i64 ].
+		vaccOuter add: (b phi: outerTy incoming: #(  )).
 		vaccPhiIdxs add: outerBlk instructions size ].
 
 	vrem := b add: (b sub: (ctx at: #nVal) and: vi) and: (LLVMValue i64: 1).
@@ -2962,8 +3073,11 @@ LLVMAOTSpecializationAndVectorPass >> emitVecLoopBodyIn: ctx [
 	vriCur := OrderedCollection new.
 	vriPhiIdxs := OrderedCollection new.
 	1 to: (plan at: #reductions) size do: [ :rIdx |
-		| ty |
-		ty := ((ctx at: #redUseI32) at: rIdx) ifTrue: [ LLVMType i32 ] ifFalse: [ LLVMType i64 ].
+		| rop ty |
+		rop := ((plan at: #reductions) at: rIdx) second.
+		ty := rop = 'fadd'
+			      ifTrue: [ LLVMType double ]
+			      ifFalse: [ ((ctx at: #redUseI32) at: rIdx) ifTrue: [ LLVMType i32 ] ifFalse: [ LLVMType i64 ] ].
 		vriCur add: (b phi: ty incoming: #(  )).
 		vriPhiIdxs add: innerBlk instructions size ].
 
@@ -3039,11 +3153,14 @@ LLVMAOTSpecializationAndVectorPass >> finishVecOuterLatchAndPollIn: ctx bodyCtx:
 				(ctx at: #i0Val) -> preBlk.
 				viNext -> pollBlk }.
 	1 to: (plan at: #reductions) size do: [ :rIdx |
+		| rop outerTy |
+		rop := ((plan at: #reductions) at: rIdx) second.
+		outerTy := rop = 'fadd' ifTrue: [ LLVMType double ] ifFalse: [ LLVMType i64 ].
 		self
 			patchPhiLineAt: (vaccPhiIdxs at: rIdx)
 			inBlock: outerBlk
 			reg: (vaccOuter at: rIdx)
-			type: LLVMType i64
+			type: outerTy
 			incoming: {
 					((ctx at: #acc0Ssa) at: rIdx) -> preBlk.
 					(vaccNext at: rIdx) -> pollBlk } ].
@@ -3052,7 +3169,11 @@ LLVMAOTSpecializationAndVectorPass >> finishVecOuterLatchAndPollIn: ctx bodyCtx:
 	b condBr: vdone then: exitBlk else: pollBlk.
 
 	b positionAtEnd: exitBlk.
-	self emitVecStoreTaggedStateForPlan: plan iv: viNext accVals: vaccNext.
+	self
+		emitVecStoreTaggedStateForPlan: plan
+		iv: viNext
+		accVals: vaccNext
+		failBlock: (ctx at: #scalarHdr).
 	b br: (ctx at: #exitBlk).
 
 	b positionAtEnd: pollBlk.
@@ -3075,7 +3196,11 @@ LLVMAOTSpecializationAndVectorPass >> finishVecOuterLatchAndPollIn: ctx bodyCtx:
 
 	b positionAtEnd: evBlk.
 	LLVMAOTRuntimeABI declareAotEventsOn: self module.
-	self emitVecStoreTaggedStateForPlan: plan iv: viNext accVals: vaccNext.
+	self
+		emitVecStoreTaggedStateForPlan: plan
+		iv: viNext
+		accVals: vaccNext
+		failBlock: (ctx at: #scalarHdr).
 	self emitSpillTemps.
 	evSp := self emitSpillStackDepth: hdrDepth.
 	curMethod := self loadMethod.
@@ -3154,30 +3279,45 @@ LLVMAOTSpecializationAndVectorPass >> emitVecReductionPreheaderIn: ctx i0: i0Val
 	redUseI32 := OrderedCollection new.
 
 	(plan at: #reductions) do: [ :red |
-		| accT rop div ao isS okBlk a0 use32 |
+		| accT rop div isCond ao a0 use32 |
 		accT := red first.
 		rop := red second.
 		div := red fourth.
+		isCond := red size >= 5 and: [ red fifth == true ].
 		ao := b load: LLVMType i64 from: (self tempSlotAt: accT) align: 8.
-		isS := b icmp: #ne lhs: (b and: ao and: (LLVMValue i64: 1)) rhs: (LLVMValue i64: 0).
-		okBlk := fn appendBlock: 'va_ok'.
-		b condBr: isS then: okBlk else: scalarHdr.
-		b positionAtEnd: okBlk.
-		a0 := b ashr: ao by: (LLVMValue i64: 3).
-		acc0Ssa add: a0.
+		rop = 'fadd'
+			ifTrue: [
+				"Conditional float reductions must require a Float accumulator (allowSmi: false) so a zero-contribution loop never converts SmallInteger 0 into SmallFloat64 0.0."
+				a0 := LLVMAOTRuntimeABI
+					      emitIsBoxedFloatOn: b
+					      function: fn
+					      value: ao
+					      allowSmi: isCond not
+					      checkSmiExact: isCond not
+					      failBlock: scalarHdr.
+				acc0Ssa add: a0.
+				use32 := false ]
+			ifFalse: [
+				| isS okBlk |
+				isS := b icmp: #ne lhs: (b and: ao and: (LLVMValue i64: 1)) rhs: (LLVMValue i64: 0).
+				okBlk := fn appendBlock: 'va_ok'.
+				b condBr: isS then: okBlk else: scalarHdr.
+				b positionAtEnd: okBlk.
+				a0 := b ashr: ao by: (LLVMValue i64: 3).
+				acc0Ssa add: a0.
 
-		use32 := false.
-		rop = 'add' ifTrue: [
-			| dlo dhi bounds |
-			dlo := div first.
-			dhi := div second.
-			bounds := dlo = dhi ifTrue: [ { dhi } ] ifFalse: [ { dhi. dlo } ].
-			bounds do: [ :bval |
-				bval ~= 0 ifTrue: [
-					self emitVecAccumulatorOverflowGuardCnt: cntV init: a0 step: bval failBlock: scalarHdr ] ].
-			((self class vecChunkSize * dlo) >= (-1 bitShift: 30)
-				and: [ (self class vecChunkSize * dhi) <= ((1 bitShift: 30) - 1) ]) ifTrue: [
-				use32 := true ] ].
+				use32 := false.
+				rop = 'add' ifTrue: [
+					| dlo dhi bounds |
+					dlo := div first.
+					dhi := div second.
+					bounds := dlo = dhi ifTrue: [ { dhi } ] ifFalse: [ { dhi. dlo } ].
+					bounds do: [ :bval |
+						bval ~= 0 ifTrue: [
+							self emitVecAccumulatorOverflowGuardCnt: cntV init: a0 step: bval failBlock: scalarHdr ] ].
+					((self class vecChunkSize * dlo) >= (-1 bitShift: 30)
+						and: [ (self class vecChunkSize * dhi) <= ((1 bitShift: 30) - 1) ]) ifTrue: [
+						use32 := true ] ] ].
 		redUseI32 add: use32 ].
 	^ { acc0Ssa asArray. redUseI32 asArray }
 ]
@@ -3207,16 +3347,38 @@ LLVMAOTSpecializationAndVectorPass >> emitVecAccumulatorOverflowGuardCnt: cntV i
 { #category : 'vector codegen' }
 LLVMAOTSpecializationAndVectorPass >> emitVecStoreTaggedStateForPlan: plan iv: ivVal accVals: accVals [
 
-	| b iSmi |
+	^ self
+		  emitVecStoreTaggedStateForPlan: plan
+		  iv: ivVal
+		  accVals: accVals
+		  failBlock: nil
+]
+
+{ #category : 'vector codegen' }
+LLVMAOTSpecializationAndVectorPass >> emitVecStoreTaggedStateForPlan: plan iv: ivVal accVals: accVals failBlock: failBlkOrNil [
+
+	| b iSmi encodedAccs |
 	b := self builder.
+	encodedAccs := OrderedCollection new: (plan at: #reductions) size.
+	(plan at: #reductions) withIndexDo: [ :red :rIdx |
+		| rop aVal enc |
+		rop := red second.
+		aVal := accVals at: rIdx.
+		enc := rop = 'fadd'
+			       ifTrue: [
+				       LLVMAOTRuntimeABI
+					       emitEncodeSmallFloat64On: b
+					       function: self function
+					       value: aVal
+					       zeroOkBranchHint: true
+					       failBlock: failBlkOrNil ]
+			       ifFalse: [
+				       b or: (b shl: aVal by: (LLVMValue i64: 3)) and: (LLVMValue i64: 1) ].
+		encodedAccs add: enc ].
 	iSmi := b or: (b shl: ivVal by: (LLVMValue i64: 3)) and: (LLVMValue i64: 1).
 	self store: iSmi toTempAt: (plan at: #ivTemp).
 	(plan at: #reductions) withIndexDo: [ :red :rIdx |
-		| accT aVal aSmi |
-		accT := red first.
-		aVal := accVals at: rIdx.
-		aSmi := b or: (b shl: aVal by: (LLVMValue i64: 3)) and: (LLVMValue i64: 1).
-		self store: aSmi toTempAt: accT ]
+		self store: (encodedAccs at: rIdx) toTempAt: red first ]
 ]
 
 { #category : 'vector codegen' }

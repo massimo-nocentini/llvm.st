@@ -1054,3 +1054,40 @@ LLVMIRBuilderTest >> testTypesExtendedPredicatesAndOrder [
 	self assert: arrI16 elementType equals: LLVMType i16.
 	self assert: arrI16 vectorLength isNil
 ]
+
+{ #category : 'tests' }
+LLVMIRBuilderTest >> testFastMathFlagsValidationRejectsPoisonUBFlags [
+	"Wave 2A L1: LLVMIRBuilder fast-math allowlist permits only reassoc/contract/arcp/afn and strictly rejects fast/nnan/ninf/nsz poison-UB flags."
+
+	| mod fn entry b x y r1 r2 r3 ir |
+	mod := LLVMModule named: 'fmf_val_test'.
+	fn := mod
+		      defineFunction: 'fmf_ops'
+		      returnType: LLVMType double
+		      paramTypes: { LLVMType double. LLVMType double }
+		      paramNames: #( 'x' 'y' ).
+	x := fn argumentAt: 1.
+	y := fn argumentAt: 2.
+	entry := fn appendBlock: 'entry'.
+	b := LLVMIRBuilder new.
+	b positionAtEnd: entry.
+
+	r1 := b fadd: x and: y fastMath: nil.
+	r2 := b fmul: r1 and: y fastMath: 'reassoc contract reassoc'.
+	r3 := b fdiv: r2 and: y fastMath: 'reassoc contract arcp afn'.
+	b ret: (b fsub: r3 and: x fastMath: '').
+
+	ir := mod printIR.
+	self assert: (ir includesSubstring: '= fadd double %x, %y').
+	self assert: (ir includesSubstring: '= fmul reassoc contract double ').
+	self assert: (ir includesSubstring: '= fdiv reassoc contract arcp afn double ').
+	self assert: (ir includesSubstring: '= fsub double ').
+
+	#( 'fast' 'nnan' 'ninf' 'nsz' 'reassoc fast' 'contract nnan' 'reassoc ninf' 'contract nsz' 'bogus' ) do: [ :badFlags |
+		self
+			should: [ b fadd: x and: y fastMath: badFlags ]
+			raise: Error ].
+	self
+		should: [ b fadd: x and: y fastMath: 42 ]
+		raise: Error
+]

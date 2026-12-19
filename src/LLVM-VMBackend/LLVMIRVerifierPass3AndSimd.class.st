@@ -328,20 +328,33 @@ LLVMIRVerifierPass3AndSimd class >> findCyclesTarjanNodes: nodeSet succs: succs 
 
 { #category : 'private - pass3 cfg' }
 LLVMIRVerifierPass3AndSimd class >> hasVecFastMathFlagIn: ins [
-	"Match `\b(fadd|fsub|fmul|fdiv|frem|fcmp|fneg|select|phi|call|fpext|fptrunc)\s+(?:<fmf>\s+)*<fmf>\b(?!\s*=)`."
+	"Reject forbidden fast-math flags in strip-mined inner vector loops.
+	Allow ONLY `reassoc` and `contract` on FP binary arithmetic (`fadd`, `fsub`, `fmul`, `fdiv`), which cannot introduce NaN/Inf poison or break boundedness.
+	Strictly reject `fast`, `nnan`, `ninf`, `nsz`, `arcp`, `afn` on all ops, and reject ALL fast-math flags on non-binary FP ops (`frem`, `fcmp`, `fneg`, `select`, `phi`, `call`, `fpext`, `fptrunc`)."
 
-	| ops fmfs toks |
-	ops := #( 'fadd' 'fsub' 'fmul' 'fdiv' 'frem' 'fcmp' 'fneg' 'select'
-	          'phi' 'call' 'fpext' 'fptrunc' ).
-	fmfs := #( 'fast' 'nnan' 'ninf' 'nsz' 'arcp' 'contract' 'afn' 'reassoc' ).
+	| fpBinOps strictOps allFmfs allowedOnFpBin toks |
+	fpBinOps := #( 'fadd' 'fsub' 'fmul' 'fdiv' ).
+	strictOps := #( 'frem' 'fcmp' 'fneg' 'select' 'phi' 'call' 'fpext' 'fptrunc' ).
+	allFmfs := #( 'fast' 'nnan' 'ninf' 'nsz' 'arcp' 'contract' 'afn' 'reassoc' ).
+	allowedOnFpBin := #( 'reassoc' 'contract' ).
 	toks := ins substrings.
 	1 to: toks size - 1 do: [ :i |
-		(ops includes: (toks at: i)) ifTrue: [
-			| nxt |
-			nxt := toks at: i + 1.
-			((fmfs includes: nxt) and: [
-				 i + 2 > toks size or: [ (toks at: i + 2) ~= '=' ] ]) ifTrue: [
-				^ true ] ] ].
+		| tok isFpBin isStrict |
+		tok := toks at: i.
+		isFpBin := fpBinOps includes: tok.
+		isStrict := isFpBin not and: [ strictOps includes: tok ].
+		(isFpBin or: [ isStrict ]) ifTrue: [
+			| j |
+			j := i + 1.
+			[
+				j <= toks size and: [
+					(allFmfs includes: (toks at: j)) and: [
+						j + 1 > toks size or: [ (toks at: j + 1) ~= '=' ] ] ] ]
+				whileTrue: [
+					| fmf |
+					fmf := toks at: j.
+					(isStrict or: [ (allowedOnFpBin includes: fmf) not ]) ifTrue: [ ^ true ].
+					j := j + 1 ] ] ].
 	^ false
 ]
 
@@ -451,6 +464,30 @@ LLVMIRVerifierPass3AndSimd class >> isBoundedStripMinedInnerLoop: scc in: fn suc
 ]
 
 { #category : 'private - pass3 cfg' }
+LLVMIRVerifierPass3AndSimd class >> block: startBlk reachesAotEventsViaSmallFloatEncodeIn: blocks succs: succs excluding: originBlk [
+	"Answer true if `startBlk` directly calls `@llvmir_rt_aot_events(` or reaches one strictly through SmallFloat64 tag-encoding blocks (`sf_fast*`, `sf_chkz*`, `sf_zero*`, `sf_ok*`) emitted before the safepoint spill."
+
+	| visited queue |
+	((blocks at: startBlk ifAbsent: [ #(  ) ]) anySatisfy: [ :p |
+		 p second includesSubstring: '@llvmir_rt_aot_events(' ]) ifTrue: [ ^ true ].
+	visited := Set with: originBlk with: startBlk.
+	queue := OrderedCollection with: startBlk.
+	[ queue isEmpty ] whileFalse: [
+		| cur |
+		cur := queue removeFirst.
+		(succs at: cur ifAbsent: [ #(  ) ]) do: [ :nxt |
+			((visited includes: nxt) not and: [
+				 (nxt beginsWith: 'sf_fast') or: [
+					 (nxt beginsWith: 'sf_chkz') or: [
+						 (nxt beginsWith: 'sf_zero') or: [ nxt beginsWith: 'sf_ok' ] ] ] ]) ifTrue: [
+				((blocks at: nxt ifAbsent: [ #(  ) ]) anySatisfy: [ :p |
+					 p second includesSubstring: '@llvmir_rt_aot_events(' ]) ifTrue: [ ^ true ].
+				visited add: nxt.
+				queue addLast: nxt ] ] ].
+	^ false
+]
+
+{ #category : 'private - pass3 cfg' }
 LLVMIRVerifierPass3AndSimd class >> isDirectSafepointBlock: blk in: fn succs: succs isWasm: isWasm [
 
 	| blocks insns hasLim hasHb |
@@ -471,9 +508,11 @@ LLVMIRVerifierPass3AndSimd class >> isDirectSafepointBlock: blk in: fn succs: su
 
 	(succs at: blk ifAbsent: [ #(  ) ]) do: [ :dst |
 		(dst = 'bail_generic' or: [ dst = 'pc_0_entry' ]) ifTrue: [ ^ true ].
-		((blocks at: dst ifAbsent: [ #(  ) ]) anySatisfy: [ :p |
-			 p second includesSubstring: '@llvmir_rt_aot_events(' ]) ifTrue: [
-			^ true ] ].
+		(self
+			 block: dst
+			 reachesAotEventsViaSmallFloatEncodeIn: blocks
+			 succs: succs
+			 excluding: blk) ifTrue: [ ^ true ] ].
 	^ false
 ]
 

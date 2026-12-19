@@ -309,6 +309,62 @@ LLVMIRVerifierTest >> testPass3AotTarjanSccSafepointsEpochGuardsAndMutateReal [
 ]
 
 { #category : 'tests' }
+LLVMIRVerifierTest >> testPass3StripMinedInnerAllowsReassocContractAndRejectsPoisonFastMath [
+	"Wave 2A H3: strip-mined inner loops permit ONLY `reassoc`/`contract` on FP binary ops (`fadd`/`fsub`/`fmul`/`fdiv`) while rejecting `fast`/`nnan`/`ninf`/`nsz`/`arcp`/`afn` and all flags on non-binary ops."
+
+	| p3X64 smLoop p3Sm |
+	p3X64 := LLVMIRVerifierSelfTests makeMinimalPass3AotForTarget: 'x86_64'.
+	smLoop := LLVMIRVerifierSelfTests joinLines: #(
+		          'v1_pc_0_vec_outer:'
+		          '  %vgt = icmp ugt i64 %m, 256'
+		          '  %vchk = select i1 %vgt, i64 256, i64 %m'
+		          '  br label %v1_pc_0_vec_inner'
+		          'v1_pc_0_vec_inner:'
+		          '  %vk = phi i64 [ 0, %v1_pc_0_vec_outer ], [ %vkn, %v1_pc_0_vec_inner ]'
+		          '  %vf = fadd double 1.0, 2.0'
+		          '  %vkn = add nuw nsw i64 %vk, 1'
+		          '  %vkm = icmp ult i64 %vkn, %vchk'
+		          '  br i1 %vkm, label %v1_pc_0_vec_inner, label %v1_pc_0_vec_olatch'
+		          'v1_pc_0_vec_olatch:'
+		          '  br label %pc_0_entry'
+		          'bail:'
+		          '  ret i64 7' ).
+	p3Sm := p3X64 copyReplaceAll: 'bail:' , String lf , '  ret i64 7' with: smLoop.
+
+	#(
+		'%vf = fadd reassoc contract double 1.0, 2.0'
+		'%vf = fsub reassoc contract double 1.0, 2.0'
+		'%vf = fmul reassoc contract double 1.0, 2.0'
+		'%vf = fdiv reassoc contract double 1.0, 2.0'
+		'%vf = fadd reassoc double 1.0, 2.0'
+		'%vf = fmul contract double 1.0, 2.0'
+	) do: [ :okStmt |
+		| ir errs |
+		ir := p3Sm copyReplaceAll: '%vf = fadd double 1.0, 2.0' with: okStmt.
+		errs := (LLVMIRVerifier verifyPass3AotIr: ir target: 'x86_64' canonicalPath: nil) first.
+		self assert: errs isEmpty description: 'Expected pass for ' , okStmt , ', got: ' , errs printString ].
+
+	#(
+		'%vf = fadd fast double 1.0, 2.0'
+		'%vf = fadd nnan double 1.0, 2.0'
+		'%vf = fadd ninf double 1.0, 2.0'
+		'%vf = fadd nsz double 1.0, 2.0'
+		'%vf = fadd arcp double 1.0, 2.0'
+		'%vf = fadd afn double 1.0, 2.0'
+		'%vf = fadd reassoc fast double 1.0, 2.0'
+		'%vf = fadd contract nnan double 1.0, 2.0'
+		'%vf = fmul reassoc ninf double 1.0, 2.0'
+		'%vf = fneg contract double 1.0'
+	) do: [ :badStmt |
+		| ir errs |
+		ir := p3Sm copyReplaceAll: '%vf = fadd double 1.0, 2.0' with: badStmt.
+		errs := (LLVMIRVerifier verifyPass3AotIr: ir target: 'x86_64' canonicalPath: nil) first.
+		self
+			assert: (errs anySatisfy: [ :e | e includesSubstring: 'unguarded cycle' ])
+			description: 'Expected rejection for ' , badStmt ]
+]
+
+{ #category : 'tests' }
 LLVMIRVerifierTest >> testRunSelfTestPassesAllInvariants [
 
 	| outBuf errBuf res |

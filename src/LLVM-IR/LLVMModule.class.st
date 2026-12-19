@@ -23,7 +23,9 @@ Class {
 		'tbaaVmHotStateId',
 		'tbaaStackFrameId',
 		'tbaaSpurHeaderId',
-		'tbaaSpurPayloadId'
+		'tbaaSpurPayloadId',
+		'unpredictableMetadataId',
+		'invariantLoadMetadataId'
 	],
 	#category : 'LLVM-IR',
 	#package : 'LLVM-IR'
@@ -141,6 +143,15 @@ LLVMModule >> addNamedMetadata: aNameString nodeIds: anIntegerCollection [
 ]
 
 { #category : 'metadata' }
+LLVMModule >> ensureInvariantLoadId [
+	"Lazily register and cache `!{}` for `!invariant.load` metadata and return its 0-based id."
+
+	invariantLoadMetadataId ifNotNil: [ ^ invariantLoadMetadataId ].
+	invariantLoadMetadataId := self ensureMetadataNode: '!{}'.
+	^ invariantLoadMetadataId
+]
+
+{ #category : 'metadata' }
 LLVMModule >> ensureLikelyBranchWeightsId [
 	"Lazily register and cache `!{!""branch_weights"", i32 2000, i32 1}` and return its 0-based id."
 
@@ -157,6 +168,31 @@ LLVMModule >> ensureMetadataNode: aContentString [
 	idx := context metadataNodes indexOf: aContentString.
 	idx > 0 ifTrue: [ ^ idx - 1 ].
 	^ self addMetadataNode: aContentString
+]
+
+{ #category : 'metadata' }
+LLVMModule >> ensureRangeIdLow: lowInt high: highInt bitWidth: bitsInt [
+	"Register (deduplicated) a `!{i<bits> <low>, i<bits> <high>}` range metadata node and return its 0-based id."
+
+	(bitsInt isInteger and: [ #( 8 16 32 64 ) includes: bitsInt ]) ifFalse: [
+		self error:
+			'ensureRangeIdLow:high:bitWidth: expects bitWidth in #(8 16 32 64), got '
+			, bitsInt printString ].
+	(lowInt isInteger and: [ highInt isInteger and: [ lowInt < highInt ] ]) ifFalse: [
+		self error:
+			'ensureRangeIdLow:high:bitWidth: expects integers with low < high, got '
+			, lowInt printString , ' and ' , highInt printString ].
+	^ self ensureMetadataNode: (String streamContents: [ :s |
+		   s
+			   nextPutAll: '!{i';
+			   print: bitsInt;
+			   space;
+			   print: lowInt;
+			   nextPutAll: ', i';
+			   print: bitsInt;
+			   space;
+			   print: highInt;
+			   nextPut: $} ])
 ]
 
 { #category : 'metadata' }
@@ -187,6 +223,15 @@ LLVMModule >> ensureUnlikelyBranchWeightsId [
 	unlikelyBranchWeightsId ifNotNil: [ ^ unlikelyBranchWeightsId ].
 	unlikelyBranchWeightsId := self ensureMetadataNode: '!{!"branch_weights", i32 1, i32 2000}'.
 	^ unlikelyBranchWeightsId
+]
+
+{ #category : 'metadata' }
+LLVMModule >> ensureUnpredictableId [
+	"Lazily register and cache `!{}` for `!unpredictable` branch metadata and return its 0-based id."
+
+	unpredictableMetadataId ifNotNil: [ ^ unpredictableMetadataId ].
+	unpredictableMetadataId := self ensureMetadataNode: '!{}'.
+	^ unpredictableMetadataId
 ]
 
 { #category : 'metadata' }

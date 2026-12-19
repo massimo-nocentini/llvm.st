@@ -1,11 +1,11 @@
 "
-I emit guarded speculative monomorphic PIC inlining (`MONO_QUICK` quick primitives `256..519` and strictly pure side-effect-free `MONO_PURE` leaf callees) for live `LLVMOrcEngine` compilation inside `LLVMAOTSliceLowering`.
+I emit guarded speculative monomorphic PIC inlining (`MONO_QUICK` quick primitives `256..519`, hardware-intrinsic fast paths for `abs`/`bitCount`/`highBit`/`highBitOfPositiveReceiver`/`lowBit`/`min:`/`max:`, and strictly pure side-effect-free `MONO_PURE` leaf callees) for live `LLVMOrcEngine` compilation inside `LLVMAOTSliceLowering`.
 
 Every speculative site guards on BOTH:
 1. `*vm->aotEpochPtr == speculativeEpoch` (TBAA `vm_hot_state`, `!prof 2000:1`), and
 2. `ctag == picSite rcvrClassIdx` (`!prof 2000:1`).
 
-Any guard miss, arithmetic overflow, non-SmallInteger/non-SmallFloat64 operand, or unexpected condition branches directly to the caller's exact standard `fallbackBlk` (`emitSendWithSelector:...`), preserving zero side effects and 100% exact fallback semantics (including LargeInteger promotion and polymorphic dispatch).
+Any guard miss, arithmetic overflow, `SmallInteger minVal abs`, negative `bitCount`/`highBit`, non-SmallInteger/non-SmallFloat64 operand, or unexpected condition branches directly to the caller's exact standard `fallbackBlk` (`emitSendWithSelector:...`), preserving zero side effects and 100% exact fallback semantics (including LargeInteger promotion, exceptions, and polymorphic dispatch).
 "
 Class {
 	#name : 'LLVMAOTSpeculativeInliner',
@@ -105,6 +105,470 @@ LLVMAOTSpeculativeInliner class >> isEligibleForSpeculativeLeafInline: calleeMet
 ]
 
 { #category : 'eligibility' }
+LLVMAOTSpeculativeInliner class >> canonicalHighBitsTable [
+	"Exact 256-byte lookup table from stock Pharo SmallInteger>>#highBitOfPositiveReceiver."
+
+	^ (1 to: 8)
+		  inject: #[ 0 ]
+		  into: [ :acc :rank | acc , (acc collect: [ :ignored | rank ]) ]
+]
+
+{ #category : 'eligibility' }
+LLVMAOTSpeculativeInliner class >> canonicalLiteral: actual matches: expected [
+	"Strict type-and-bit-exact literal comparison avoiding Smalltalk polymorphic `=` (e.g. `0 = 0.0`, `+0.0 = -0.0`, `#foo = 'foo'`)."
+
+	expected == #posZeroSmallFloat64 ifTrue: [
+		^ (LLVMAOTRuntimeABI isSmallFloat64Object: actual)
+			  and: [ (LLVMAOTRuntimeABI immediateOopFor: actual) = 4 ] ].
+	expected isSymbol ifTrue: [ ^ actual == expected ].
+	(expected isKindOf: SmallInteger) ifTrue: [
+		^ (actual isKindOf: SmallInteger) and: [ actual = expected ] ].
+	expected class == ByteArray ifTrue: [
+		^ actual class == ByteArray and: [ actual = expected ] ].
+	expected isString ifTrue: [
+		^ actual isString and: [ actual isSymbol not and: [ actual = expected ] ] ].
+	^ actual class == expected class and: [ actual = expected ]
+]
+
+{ #category : 'eligibility' }
+LLVMAOTSpeculativeInliner class >> canonicalLowBitsTable [
+	"Exact 255-byte lookup table from stock Pharo SmallInteger>>#lowBit."
+
+	^ ((1 to: 8)
+		   inject: #[ 1 ]
+		   into: [ :acc :ignored |
+			   | bumped |
+			   bumped := acc copy.
+			   bumped at: 1 put: acc first + 1.
+			   bumped , acc ]) allButFirst
+]
+
+{ #category : 'eligibility' }
+LLVMAOTSpeculativeInliner class >> hasCanonicalByteArrayAtPrimitive [
+
+	| m |
+	m := ByteArray lookupSelector: #at:.
+	^ m notNil and: [ m primitive = 60 ]
+]
+
+{ #category : 'eligibility' }
+LLVMAOTSpeculativeInliner class >> hasIntrinsicPragma: expectedSymbol on: aCompiledMethod [
+
+	(aCompiledMethod notNil and: [ aCompiledMethod respondsTo: #pragmas ]) ifFalse: [ ^ false ].
+	^ aCompiledMethod pragmas anySatisfy: [ :p |
+		  p selector == #llvmIntrinsic:
+			  and: [ p numArgs = 1 and: [ (p argumentAt: 1) == expectedSymbol ] ] ]
+]
+
+{ #category : 'eligibility' }
+LLVMAOTSpeculativeInliner class >> isCanonicalFloatAbs: aCompiledMethod [
+	"Verify stock Pharo Float>>#abs (`^ self <= 0.0 ifTrue: [ 0.0 - self ] ifFalse: [ self ]`)."
+
+	^ self
+		  method: aCompiledMethod
+		  matchesCanonicalNumArgs: 0
+		  numTemps: 0
+		  instructions: #(
+			  ( #op 76 )
+			  ( #pushLit #posZeroSmallFloat64 )
+			  ( #op 100 )
+			  ( #jumpFalse 9 )
+			  ( #pushLit #posZeroSmallFloat64 )
+			  ( #op 76 )
+			  ( #op 97 )
+			  ( #jump 10 )
+			  ( #op 76 )
+			  ( #op 92 ) )
+]
+
+{ #category : 'eligibility' }
+LLVMAOTSpeculativeInliner class >> isCanonicalMagnitudeMax: aCompiledMethod [
+	"Verify stock Pharo Magnitude>>#max: (`^ self > aMagnitude ifTrue: [ self ] ifFalse: [ aMagnitude ]`)."
+
+	^ self
+		  method: aCompiledMethod
+		  matchesCanonicalNumArgs: 1
+		  numTemps: 1
+		  instructions: #(
+			  ( #op 76 )
+			  ( #pushTemp 0 )
+			  ( #op 99 )
+			  ( #jumpFalse 7 )
+			  ( #op 76 )
+			  ( #jump 8 )
+			  ( #pushTemp 0 )
+			  ( #op 92 ) )
+]
+
+{ #category : 'eligibility' }
+LLVMAOTSpeculativeInliner class >> isCanonicalMagnitudeMin: aCompiledMethod [
+	"Verify stock Pharo Magnitude>>#min: (`^ self < aMagnitude ifTrue: [ self ] ifFalse: [ aMagnitude ]`)."
+
+	^ self
+		  method: aCompiledMethod
+		  matchesCanonicalNumArgs: 1
+		  numTemps: 1
+		  instructions: #(
+			  ( #op 76 )
+			  ( #pushTemp 0 )
+			  ( #op 98 )
+			  ( #jumpFalse 7 )
+			  ( #op 76 )
+			  ( #jump 8 )
+			  ( #pushTemp 0 )
+			  ( #op 92 ) )
+]
+
+{ #category : 'eligibility' }
+LLVMAOTSpeculativeInliner class >> isCanonicalNumberAbs: aCompiledMethod [
+	"Verify stock Pharo Number>>#abs (`^ self < 0 ifTrue: [ self negated ] ifFalse: [ self ]`) AND canonical `SmallInteger lookupSelector: #negated`."
+
+	| negMethod |
+	(self
+		 method: aCompiledMethod
+		 matchesCanonicalNumArgs: 0
+		 numTemps: 0
+		 instructions: #(
+			 ( #op 76 )
+			 ( #op 80 )
+			 ( #op 98 )
+			 ( #jumpFalse 8 )
+			 ( #op 76 )
+			 ( #send 0 #negated )
+			 ( #jump 9 )
+			 ( #op 76 )
+			 ( #op 92 ) )) ifFalse: [ ^ false ].
+	negMethod := SmallInteger lookupSelector: #negated.
+	^ self isCanonicalNumberNegated: negMethod
+]
+
+{ #category : 'eligibility' }
+LLVMAOTSpeculativeInliner class >> isCanonicalNumberNegated: aCompiledMethod [
+	"Verify stock Pharo Number>>#negated (`^ 0 - self`)."
+
+	^ self
+		  method: aCompiledMethod
+		  matchesCanonicalNumArgs: 0
+		  numTemps: 0
+		  instructions: #(
+			  ( #op 80 )
+			  ( #op 76 )
+			  ( #op 97 )
+			  ( #op 92 ) )
+]
+
+{ #category : 'eligibility' }
+LLVMAOTSpeculativeInliner class >> isCanonicalSmallIntegerHighBit: aCompiledMethod [
+	"Verify stock Pharo SmallInteger>>#highBit AND canonical `SmallInteger lookupSelector: #highBitOfPositiveReceiver`."
+
+	| posMethod |
+	(self
+		 method: aCompiledMethod
+		 matchesCanonicalNumArgs: 0
+		 numTemps: 0
+		 instructions: #(
+			 ( #op 76 )
+			 ( #op 80 )
+			 ( #op 98 )
+			 ( #jumpFalse 9 )
+			 ( #op 76 )
+			 ( #pushLit 'highBit is not defined for negative integers' )
+			 ( #send 1 #error: )
+			 ( #op 92 )
+			 ( #op 79 )
+			 ( #op 216 )
+			 ( #op 76 )
+			 ( #send 0 #highBitOfPositiveReceiver )
+			 ( #op 92 ) )) ifFalse: [ ^ false ].
+	posMethod := SmallInteger lookupSelector: #highBitOfPositiveReceiver.
+	^ posMethod notNil
+		  and: [ posMethod methodClass == SmallInteger
+		  and: [ self isCanonicalSmallIntegerHighBitOfPositiveReceiver: posMethod ] ]
+]
+
+{ #category : 'eligibility' }
+LLVMAOTSpeculativeInliner class >> isCanonicalSmallIntegerHighBitOfPositiveReceiver: aCompiledMethod [
+	"Verify stock Pharo SmallInteger>>#highBitOfPositiveReceiver bytecode + literal table semantics."
+
+	| expected |
+	self hasCanonicalByteArrayAtPrimitive ifFalse: [ ^ false ].
+	expected := {
+		            #( #op 76 ).
+		            #( #popTemp 0 ).
+		            #( #op 80 ).
+		            #( #popTemp 1 ).
+		            #( #pushTemp 0 ).
+		            #( #pushLit 65536 ).
+		            #( #op 98 ).
+		            #( #jumpTrue 18 ).
+		            #( #pushTemp 0 ).
+		            #( #pushLit -16 ).
+		            #( #op 108 ).
+		            #( #popTemp 0 ).
+		            #( #pushTemp 1 ).
+		            #( #pushLit 16 ).
+		            #( #op 96 ).
+		            #( #popTemp 1 ).
+		            #( #jump 5 ).
+		            #( #pushTemp 0 ).
+		            #( #pushLit 256 ).
+		            #( #op 98 ).
+		            #( #jumpFalse 24 ).
+		            #( #op 79 ).
+		            #( #jump 32 ).
+		            #( #pushTemp 0 ).
+		            #( #pushLit -8 ).
+		            #( #op 108 ).
+		            #( #popTemp 0 ).
+		            #( #pushTemp 1 ).
+		            #( #pushLit 8 ).
+		            #( #op 96 ).
+		            #( #storeTemp 1 ).
+		            #( #op 216 ).
+		            #( #pushTemp 1 ).
+		            { #pushLit. self canonicalHighBitsTable }.
+		            #( #pushTemp 0 ).
+		            #( #op 81 ).
+		            #( #op 96 ).
+		            #( #op 112 ).
+		            #( #op 96 ).
+		            #( #op 92 ) }.
+	^ self
+		  method: aCompiledMethod
+		  matchesCanonicalNumArgs: 0
+		  numTemps: 2
+		  instructions: expected
+]
+
+{ #category : 'eligibility' }
+LLVMAOTSpeculativeInliner class >> isCanonicalSmallIntegerLowBit: aCompiledMethod [
+	"Verify stock Pharo SmallInteger>>#lowBit bytecode + literal table semantics."
+
+	| expected |
+	self hasCanonicalByteArrayAtPrimitive ifFalse: [ ^ false ].
+	expected := {
+		            #( #op 76 ).
+		            #( #popTemp 0 ).
+		            #( #pushTemp 0 ).
+		            #( #op 80 ).
+		            #( #op 102 ).
+		            #( #jumpFalse 9 ).
+		            #( #op 80 ).
+		            #( #op 92 ).
+		            #( #op 79 ).
+		            #( #op 216 ).
+		            #( #op 80 ).
+		            #( #popTemp 1 ).
+		            #( #pushTemp 0 ).
+		            #( #pushLit 255 ).
+		            #( #op 110 ).
+		            #( #storeTemp 2 ).
+		            #( #op 80 ).
+		            #( #op 102 ).
+		            #( #jumpFalse 29 ).
+		            #( #pushTemp 1 ).
+		            #( #pushLit 8 ).
+		            #( #op 96 ).
+		            #( #popTemp 1 ).
+		            #( #pushTemp 0 ).
+		            #( #pushLit -8 ).
+		            #( #op 108 ).
+		            #( #popTemp 0 ).
+		            #( #jump 13 ).
+		            #( #pushTemp 1 ).
+		            { #pushLit. self canonicalLowBitsTable }.
+		            #( #pushTemp 2 ).
+		            #( #op 112 ).
+		            #( #op 96 ).
+		            #( #op 92 ) }.
+	^ self
+		  method: aCompiledMethod
+		  matchesCanonicalNumArgs: 0
+		  numTemps: 3
+		  instructions: expected
+]
+
+{ #category : 'eligibility' }
+LLVMAOTSpeculativeInliner class >> method: aCompiledMethod matchesCanonicalNumArgs: expectedArgs numTemps: expectedTemps instructions: expectedTokens [
+
+	| actual |
+	(aCompiledMethod notNil and: [ aCompiledMethod isCompiledMethod ]) ifFalse: [ ^ false ].
+	aCompiledMethod numArgs = expectedArgs ifFalse: [ ^ false ].
+	aCompiledMethod numTemps = expectedTemps ifFalse: [ ^ false ].
+	actual := self normalizedInstructionsForMethod: aCompiledMethod.
+	(actual notNil and: [ actual size = expectedTokens size ]) ifFalse: [ ^ false ].
+	1 to: actual size do: [ :i |
+		| aTok eTok kind |
+		aTok := actual at: i.
+		eTok := expectedTokens at: i.
+		aTok size = eTok size ifFalse: [ ^ false ].
+		kind := eTok first.
+		aTok first == kind ifFalse: [ ^ false ].
+		kind == #pushLit
+			ifTrue: [
+				(self canonicalLiteral: aTok second matches: eTok second) ifFalse: [ ^ false ] ]
+			ifFalse: [
+				kind == #send
+					ifTrue: [
+						(aTok second = eTok second and: [ aTok third == eTok third ]) ifFalse: [ ^ false ] ]
+					ifFalse: [
+						aTok second = eTok second ifFalse: [ ^ false ] ] ] ].
+	^ true
+]
+
+{ #category : 'eligibility' }
+LLVMAOTSpeculativeInliner class >> normalizedInstructionsForMethod: aCompiledMethod [
+	"Decode `aCompiledMethod` into a canonical sequence of instruction tuples with resolved literal values and 1-based instruction-index jump targets, or answer nil if invalid/primitive/unsupported."
+
+	| bytes dec instrs pcToIdx out |
+	(aCompiledMethod notNil and: [ aCompiledMethod isCompiledMethod ]) ifFalse: [ ^ nil ].
+	((aCompiledMethod respondsTo: #isCompiledBlock) and: [ aCompiledMethod isCompiledBlock ])
+		ifTrue: [ ^ nil ].
+	aCompiledMethod signFlag ifFalse: [ ^ nil ].
+	aCompiledMethod primitive = 0 ifFalse: [ ^ nil ].
+
+	bytes := self extractBytecodesFrom: aCompiledMethod.
+	bytes ifNil: [ ^ nil ].
+	dec := [ LLVMSistaDecoder decodeBytecodes: bytes ]
+		       on: Error
+		       do: [ :ignore | ^ nil ].
+	instrs := dec instructions.
+	instrs isEmpty ifTrue: [ ^ nil ].
+
+	pcToIdx := Dictionary new: instrs size.
+	instrs withIndexDo: [ :ins :idx | pcToIdx at: ins pc put: idx ].
+
+	out := Array new: instrs size.
+	instrs withIndexDo: [ :ins :idx |
+		| op token |
+		op := ins opcode.
+		token := nil.
+		((op between: 32 and: 63) or: [ op = 228 ]) ifTrue: [
+			| li |
+			ins hasExtB ifTrue: [ ^ nil ].
+			li := ins literalIndex.
+			(li < 0 or: [ li + 1 > aCompiledMethod numLiterals ]) ifTrue: [ ^ nil ].
+			token := { #pushLit. (aCompiledMethod literalAt: li + 1) } ].
+		(token isNil and: [ (op between: 128 and: 175) or: [ op = 234 ] ]) ifTrue: [
+			| li |
+			li := ins sendLiteralIndex.
+			(li < 0 or: [ li + 1 > aCompiledMethod numLiterals ]) ifTrue: [ ^ nil ].
+			token := { #send. ins sendNumArgs. (aCompiledMethod literalAt: li + 1) } ].
+		(token isNil and: [ (op between: 64 and: 75) or: [ op = 229 ] ]) ifTrue: [
+			(ins hasExtA or: [ ins hasExtB ]) ifTrue: [ ^ nil ].
+			token := { #pushTemp. ins tempIndex } ].
+		(token isNil and: [ (op between: 208 and: 215) or: [ op = 242 ] ]) ifTrue: [
+			(ins hasExtA or: [ ins hasExtB ]) ifTrue: [ ^ nil ].
+			token := { #popTemp. ins tempIndex } ].
+		(token isNil and: [ op = 245 ]) ifTrue: [
+			(ins hasExtA or: [ ins hasExtB ]) ifTrue: [ ^ nil ].
+			token := { #storeTemp. ins tempIndex } ].
+		(token isNil and: [ (op between: 176 and: 183) or: [ op = 237 ] ]) ifTrue: [
+			| targetIdx |
+			targetIdx := pcToIdx at: ins jumpTarget ifAbsent: [ ^ nil ].
+			token := { #jump. targetIdx } ].
+		(token isNil and: [ (op between: 184 and: 191) or: [ op = 238 ] ]) ifTrue: [
+			| targetIdx |
+			targetIdx := pcToIdx at: ins jumpTarget ifAbsent: [ ^ nil ].
+			token := { #jumpTrue. targetIdx } ].
+		(token isNil and: [ (op between: 192 and: 199) or: [ op = 239 ] ]) ifTrue: [
+			| targetIdx |
+			targetIdx := pcToIdx at: ins jumpTarget ifAbsent: [ ^ nil ].
+			token := { #jumpFalse. targetIdx } ].
+		(token isNil and: [ op = 232 ]) ifTrue: [
+			| imm |
+			ins hasExtA ifTrue: [ ^ nil ].
+			imm := ins operand + (ins hasExtB ifTrue: [ ins extB bitShift: 8 ] ifFalse: [ 0 ]).
+			token := { #pushLit. imm } ].
+		token ifNil: [
+			(ins hasExtA or: [ ins hasExtB ]) ifTrue: [ ^ nil ].
+			token := { #op. op } ].
+		out at: idx put: token ].
+	^ out
+]
+
+{ #category : 'eligibility' }
+LLVMAOTSpeculativeInliner class >> intrinsicKindForSite: picSite nargs: nargs [
+	"Identify a verified Pharo hardware-intrinsic fast path for a Stage 1B monomorphic PIC site, or answer nil.
+	 Every stock intrinsic verifies BOTH class/lookup identity AND exact canonical SistaV1 bytecode + literal semantics so in-place monkey-patching immediately disables intrinsic replacement.
+	 Non-stock SmallInteger>>#bitCount requires explicit `<llvmIntrinsic: #ctpop>` opt-in."
+
+	| callee rcvrCi sel cls sfCls |
+	(picSite notNil and: [ picSite isMonomorphicPure ]) ifFalse: [ ^ nil ].
+	picSite nargs = nargs ifFalse: [ ^ nil ].
+	callee := picSite resolvedCalleeMethod.
+	(callee notNil and: [ callee isCompiledMethod ]) ifFalse: [ ^ nil ].
+	((callee respondsTo: #isCompiledBlock) and: [ callee isCompiledBlock ]) ifTrue: [ ^ nil ].
+	callee primitive = 0 ifFalse: [ ^ nil ].
+	callee numArgs = nargs ifFalse: [ ^ nil ].
+	(picSite calleeLitHash isInteger and: [ picSite calleeLitHash ~= 0 ]) ifFalse: [ ^ nil ].
+	(LLVMAOTRuntimeABI literalHashForMethod: callee) = picSite calleeLitHash ifFalse: [ ^ nil ].
+
+	rcvrCi := picSite rcvrClassIdx.
+	sel := callee selector.
+	cls := callee methodClass.
+	cls ifNil: [ ^ nil ].
+
+	rcvrCi = LLVMAOTFrameModel spurSmiTag ifTrue: [
+		nargs = 0 ifTrue: [
+			(sel == #abs and: [
+				 cls == Number and: [
+					 (SmallInteger lookupSelector: #abs) == callee and: [
+						 self isCanonicalNumberAbs: callee ] ] ])
+				ifTrue: [ ^ #smiAbs ].
+			(sel == #bitCount and: [
+				 (cls == SmallInteger or: [ cls == Integer ]) and: [
+					 (SmallInteger lookupSelector: #bitCount) == callee and: [
+						 self hasIntrinsicPragma: #ctpop on: callee ] ] ])
+				ifTrue: [ ^ #smiBitCount ].
+			(sel == #highBit and: [
+				 cls == SmallInteger and: [
+					 (SmallInteger lookupSelector: #highBit) == callee and: [
+						 self isCanonicalSmallIntegerHighBit: callee ] ] ])
+				ifTrue: [ ^ #smiHighBit ].
+			(sel == #highBitOfPositiveReceiver and: [
+				 cls == SmallInteger and: [
+					 (SmallInteger lookupSelector: #highBitOfPositiveReceiver) == callee and: [
+						 self isCanonicalSmallIntegerHighBitOfPositiveReceiver: callee ] ] ])
+				ifTrue: [ ^ #smiHighBit ].
+			(sel == #lowBit and: [
+				 cls == SmallInteger and: [
+					 (SmallInteger lookupSelector: #lowBit) == callee and: [
+						 self isCanonicalSmallIntegerLowBit: callee ] ] ])
+				ifTrue: [ ^ #smiLowBit ] ].
+		nargs = 1 ifTrue: [
+			(sel == #min: and: [
+				 cls == Magnitude and: [
+					 (SmallInteger lookupSelector: #min:) == callee and: [
+						 self isCanonicalMagnitudeMin: callee ] ] ])
+				ifTrue: [ ^ #smiMin ].
+			(sel == #max: and: [
+				 cls == Magnitude and: [
+					 (SmallInteger lookupSelector: #max:) == callee and: [
+						 self isCanonicalMagnitudeMax: callee ] ] ])
+				ifTrue: [ ^ #smiMax ] ].
+		^ nil ].
+
+	rcvrCi = LLVMAOTFrameModel spurSmallFloatTag ifTrue: [
+		sfCls := Smalltalk globals at: #SmallFloat64 ifAbsent: [ Float ].
+		(nargs = 0 and: [
+			 sel == #abs and: [
+				 cls == Float and: [
+					 (sfCls lookupSelector: #abs) == callee and: [
+						 self isCanonicalFloatAbs: callee ] ] ] ])
+			ifTrue: [ ^ #sfAbs ].
+		^ nil ].
+
+	^ nil
+]
+
+{ #category : 'eligibility' }
+LLVMAOTSpeculativeInliner class >> isEligibleForSpeculativeIntrinsicSite: picSite nargs: nargs [
+
+	^ (self intrinsicKindForSite: picSite nargs: nargs) notNil
+]
+
+{ #category : 'eligibility' }
 LLVMAOTSpeculativeInliner class >> isEligibleQuickSite: picSite nargs: nargs [
 
 	(picSite notNil and: [ picSite isMonomorphicQuick ]) ifFalse: [ ^ false ].
@@ -153,9 +617,9 @@ LLVMAOTSpeculativeInliner class >> signedI64ForUnsignedOop: anUnsigned64 [
 
 { #category : 'public' }
 LLVMAOTSpeculativeInliner >> tryLowerSpeculativeSend: ins rcvr: rcvr ctag: ctag nargs: nargs inDepth: inDepth fastNextBlock: fastNextBlk fallbackBlock: fallbackBlk [
-	"Attempt to emit an epoch+classIndex guarded MONO_QUICK or MONO_PURE inline fast path at `ins pc`, branching to `fallbackBlk` on guard miss or overflow/type miss. Answers true if emitted."
+	"Attempt to emit an epoch+classIndex guarded MONO_QUICK, hardware intrinsic, or MONO_PURE inline fast path at `ins pc`, branching to `fallbackBlk` on guard miss or overflow/type miss. Answers true if emitted."
 
-	| picSite specEpoch callee |
+	| picSite specEpoch intrinsicKind callee |
 	picSite := self lowering picSiteAtPc: ins pc.
 	picSite ifNil: [ ^ false ].
 	specEpoch := self lowering speculativeEpoch.
@@ -166,6 +630,20 @@ LLVMAOTSpeculativeInliner >> tryLowerSpeculativeSend: ins rcvr: rcvr ctag: ctag 
 			emitSpeculativeMonoQuick: picSite
 			rcvr: rcvr
 			ctag: ctag
+			inDepth: inDepth
+			fastNextBlock: fastNextBlk
+			fallbackBlock: fallbackBlk.
+		self lowering markUsedSpeculation.
+		^ true ].
+
+	intrinsicKind := self class intrinsicKindForSite: picSite nargs: nargs.
+	intrinsicKind ifNotNil: [
+		self
+			emitSpeculativeIntrinsic: intrinsicKind
+			site: picSite
+			rcvr: rcvr
+			ctag: ctag
+			nargs: nargs
 			inDepth: inDepth
 			fastNextBlock: fastNextBlk
 			fallbackBlock: fallbackBlk.
@@ -198,13 +676,16 @@ LLVMAOTSpeculativeInliner >> tryLowerSpeculativeSend: ins rcvr: rcvr ctag: ctag 
 
 { #category : 'private - guards' }
 LLVMAOTSpeculativeInliner >> emitEpochAndClassGuardForSite: picSite ctag: ctag fastBlock: fastBlk fallbackBlock: fallbackBlk [
-	"Emit *vm->aotEpochPtr == speculativeEpoch (!prof 2000:1) followed by ctag == picSite rcvrClassIdx (!prof 2000:1)."
+	"Emit *vm->aotEpochPtr == speculativeEpoch (!prof 2000:1) followed by ctag == picSite rcvrClassIdx (!prof 2000:1).
+	 `vm->aotEpochPtr` is loaded with `!invariant.load` via `LLVMAOTRuntimeABI >> emitLoadAotEpochPtrOn:vm:layout:`, while dereferencing `*aotEpochPtr` remains a normal non-invariant load."
 
-	| b tbaaVm epPtrPtr epPtr curEp epOk ciChkBlk ciOk |
+	| b tbaaVm epPtr curEp epOk ciChkBlk ciOk |
 	b := self builder.
 	tbaaVm := self module tbaaVmHotStateId.
-	epPtrPtr := b gepI8: self vmArg offset: self targetLayout offAotEpochPtr.
-	epPtr := b load: LLVMType ptr from: epPtrPtr align: 8 tbaa: tbaaVm.
+	epPtr := LLVMAOTRuntimeABI
+		         emitLoadAotEpochPtrOn: b
+		         vm: self vmArg
+		         layout: self targetLayout.
 	curEp := b load: LLVMType i64 from: epPtr align: 8 tbaa: tbaaVm.
 	epOk := b icmp: #eq lhs: curEp rhs: (LLVMValue i64: self lowering speculativeEpoch).
 	ciChkBlk := self function appendBlock: 'spec_ci'.
@@ -252,6 +733,180 @@ LLVMAOTSpeculativeInliner >> emitQuickPrimResultFor: primIdx rcvr: rcvr [
 	rPtr := b intToPtr: rcvr type: LLVMType ptr.
 	ivarPtr := b gepI8: rPtr offset: (LLVMAOTFrameModel ivarByteOffset: ivarIdx).
 	^ b load: LLVMType i64 from: ivarPtr align: 8 tbaa: self module tbaaSpurPayloadId
+]
+
+{ #category : 'private - intrinsics' }
+LLVMAOTSpeculativeInliner >> emitSpeculativeIntrinsic: intrinsicKind site: picSite rcvr: rcvr ctag: ctag nargs: nargs inDepth: inDepth fastNextBlock: fastNextBlk fallbackBlock: fallbackBlk [
+
+	| b surviving fastBlk |
+	b := self builder.
+	surviving := inDepth - nargs - 1.
+	fastBlk := self function appendBlock: 'spec_intr'.
+	self
+		emitEpochAndClassGuardForSite: picSite
+		ctag: ctag
+		fastBlock: fastBlk
+		fallbackBlock: fallbackBlk.
+
+	b positionAtEnd: fastBlk.
+	intrinsicKind == #smiAbs ifTrue: [
+		^ self
+			  emitIntrinsicSmiAbs: rcvr
+			  surviving: surviving
+			  fastNextBlock: fastNextBlk
+			  fallbackBlock: fallbackBlk ].
+	intrinsicKind == #sfAbs ifTrue: [
+		^ self
+			  emitIntrinsicSfAbs: rcvr
+			  surviving: surviving
+			  fastNextBlock: fastNextBlk
+			  fallbackBlock: fallbackBlk ].
+	intrinsicKind == #smiBitCount ifTrue: [
+		^ self
+			  emitIntrinsicSmiBitCount: rcvr
+			  surviving: surviving
+			  fastNextBlock: fastNextBlk
+			  fallbackBlock: fallbackBlk ].
+	intrinsicKind == #smiHighBit ifTrue: [
+		^ self
+			  emitIntrinsicSmiHighBit: rcvr
+			  surviving: surviving
+			  fastNextBlock: fastNextBlk
+			  fallbackBlock: fallbackBlk ].
+	intrinsicKind == #smiLowBit ifTrue: [
+		^ self
+			  emitIntrinsicSmiLowBit: rcvr
+			  surviving: surviving
+			  fastNextBlock: fastNextBlk
+			  fallbackBlock: fallbackBlk ].
+	(intrinsicKind == #smiMin or: [ intrinsicKind == #smiMax ]) ifTrue: [
+		^ self
+			  emitIntrinsicSmiMinMax: rcvr
+			  isMin: intrinsicKind == #smiMin
+			  surviving: surviving
+			  fastNextBlock: fastNextBlk
+			  fallbackBlock: fallbackBlk ].
+	self error: 'Unsupported speculative intrinsic kind: ' , intrinsicKind printString
+]
+
+{ #category : 'private - intrinsics' }
+LLVMAOTSpeculativeInliner >> emitIntrinsicSmiAbs: rcvr surviving: surviving fastNextBlock: fastNextBlk fallbackBlock: fallbackBlk [
+	"Emit SmallInteger>>#abs via @llvm.smax.i64(v, -v), falling back on SmallInteger minVal (-2^60) to preserve LargePositiveInteger promotion."
+
+	| b v isMinVal okBlk negV absV res |
+	b := self builder.
+	v := b ashr: rcvr by: (LLVMValue i64: 3).
+	isMinVal := b icmp: #eq lhs: v rhs: (LLVMValue i64: (-1 bitShift: 60)).
+	okBlk := self function appendBlock: 'intr_abs_ok'.
+	b condBrUnlikely: isMinVal trueBlock: fallbackBlk falseBlock: okBlk.
+
+	b positionAtEnd: okBlk.
+	negV := b sub: (LLVMValue i64: 0) and: v.
+	absV := b smax: v and: negV.
+	res := b or: (b shl: absV by: (LLVMValue i64: 3)) and: (LLVMValue i64: LLVMAOTFrameModel spurSmiTag).
+	self store: res toStackAt: surviving + 1.
+	b br: fastNextBlk
+]
+
+{ #category : 'private - intrinsics' }
+LLVMAOTSpeculativeInliner >> emitIntrinsicSfAbs: rcvr surviving: surviving fastNextBlock: fastNextBlk fallbackBlock: fallbackBlk [
+	"Emit SmallFloat64>>#abs via @llvm.fabs.f64. Preserves (-0.0) abs = +0.0; SmallFloat64 exponent range is symmetric around 0."
+
+	| b dx ax enc |
+	b := self builder.
+	dx := LLVMAOTRuntimeABI emitDecodeSmallFloat64On: b value: rcvr.
+	ax := b fabsF64: dx.
+	enc := LLVMAOTRuntimeABI
+		       emitEncodeSmallFloat64On: b
+		       function: self function
+		       value: ax
+		       zeroOkBranchHint: true
+		       failBlock: fallbackBlk.
+	self store: enc toStackAt: surviving + 1.
+	b br: fastNextBlk
+]
+
+{ #category : 'private - intrinsics' }
+LLVMAOTSpeculativeInliner >> emitIntrinsicSmiBitCount: rcvr surviving: surviving fastNextBlock: fastNextBlk fallbackBlock: fallbackBlk [
+	"Emit SmallInteger>>#bitCount via @llvm.ctpop.i64 for non-negative SmallIntegers, falling back on negative receivers."
+
+	| b v ge0 okBlk cnt res |
+	b := self builder.
+	v := b ashr: rcvr by: (LLVMValue i64: 3).
+	ge0 := b icmp: #sge lhs: v rhs: (LLVMValue i64: 0).
+	okBlk := self function appendBlock: 'intr_bc_ok'.
+	b condBrLikely: ge0 trueBlock: okBlk falseBlock: fallbackBlk.
+
+	b positionAtEnd: okBlk.
+	cnt := b ctpop64: v.
+	res := b or: (b shl: cnt by: (LLVMValue i64: 3)) and: (LLVMValue i64: LLVMAOTFrameModel spurSmiTag).
+	self store: res toStackAt: surviving + 1.
+	b br: fastNextBlk
+]
+
+{ #category : 'private - intrinsics' }
+LLVMAOTSpeculativeInliner >> emitIntrinsicSmiHighBit: rcvr surviving: surviving fastNextBlock: fastNextBlk fallbackBlock: fallbackBlk [
+	"Emit SmallInteger>>#highBit / #highBitOfPositiveReceiver via 64 - @llvm.ctlz.i64(v, false) for non-negative SmallIntegers (0 -> 0), falling back on negative receivers."
+
+	| b v ge0 okBlk lz hb res |
+	b := self builder.
+	v := b ashr: rcvr by: (LLVMValue i64: 3).
+	ge0 := b icmp: #sge lhs: v rhs: (LLVMValue i64: 0).
+	okBlk := self function appendBlock: 'intr_hb_ok'.
+	b condBrLikely: ge0 trueBlock: okBlk falseBlock: fallbackBlk.
+
+	b positionAtEnd: okBlk.
+	lz := b ctlz64: v isZeroPoison: false.
+	hb := b sub: (LLVMValue i64: 64) and: lz.
+	res := b or: (b shl: hb by: (LLVMValue i64: 3)) and: (LLVMValue i64: LLVMAOTFrameModel spurSmiTag).
+	self store: res toStackAt: surviving + 1.
+	b br: fastNextBlk
+]
+
+{ #category : 'private - intrinsics' }
+LLVMAOTSpeculativeInliner >> emitIntrinsicSmiLowBit: rcvr surviving: surviving fastNextBlock: fastNextBlk fallbackBlock: fallbackBlk [
+	"Emit SmallInteger>>#lowBit via @llvm.cttz.i64(v, true) + 1 for non-zero SmallIntegers (positive and negative, including SmallInteger minVal -> 61) and 0 for 0."
+
+	| b v isZero zeroBlk nzBlk tz lb res |
+	b := self builder.
+	v := b ashr: rcvr by: (LLVMValue i64: 3).
+	isZero := b icmp: #eq lhs: v rhs: (LLVMValue i64: 0).
+	zeroBlk := self function appendBlock: 'intr_lb_z'.
+	nzBlk := self function appendBlock: 'intr_lb_nz'.
+	b condBrUnlikely: isZero trueBlock: zeroBlk falseBlock: nzBlk.
+
+	b positionAtEnd: zeroBlk.
+	self store: (LLVMValue i64: LLVMAOTFrameModel spurSmiTag) toStackAt: surviving + 1.
+	b br: fastNextBlk.
+
+	b positionAtEnd: nzBlk.
+	tz := b cttz64: v isZeroPoison: true.
+	lb := b add: tz and: (LLVMValue i64: 1).
+	res := b or: (b shl: lb by: (LLVMValue i64: 3)) and: (LLVMValue i64: LLVMAOTFrameModel spurSmiTag).
+	self store: res toStackAt: surviving + 1.
+	b br: fastNextBlk
+]
+
+{ #category : 'private - intrinsics' }
+LLVMAOTSpeculativeInliner >> emitIntrinsicSmiMinMax: rcvr isMin: isMin surviving: surviving fastNextBlock: fastNextBlk fallbackBlock: fallbackBlk [
+	"Emit SmallInteger Magnitude>>#min:/#max: via @llvm.smin.i64 / @llvm.smax.i64 directly on tagged Spur64 SmallIntegers after guarding arg is also a SmallInteger."
+
+	| b arg argSmi okBlk res |
+	b := self builder.
+	arg := self loadStackAt: surviving + 2.
+	argSmi := b
+		          icmp: #ne
+		          lhs: (b and: arg and: (LLVMValue i64: LLVMAOTFrameModel spurSmiTag))
+		          rhs: (LLVMValue i64: 0).
+	okBlk := self function appendBlock: 'intr_mm_ok'.
+	b condBrLikely: argSmi trueBlock: okBlk falseBlock: fallbackBlk.
+
+	b positionAtEnd: okBlk.
+	res := isMin
+		       ifTrue: [ b smin: rcvr and: arg ]
+		       ifFalse: [ b smax: rcvr and: arg ].
+	self store: res toStackAt: surviving + 1.
+	b br: fastNextBlk
 ]
 
 { #category : 'private - mono pure' }

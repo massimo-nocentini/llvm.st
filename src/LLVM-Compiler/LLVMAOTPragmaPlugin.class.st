@@ -27,6 +27,8 @@ nativeOnlyKernel: x
 - `<llvmAotType: #param as: #TypeName>`: specialize Pass 3 AOT codegen on `#self` or a method argument name for one of `#SmallInteger`, `#SmallFloat64`, `#Array`, `#ByteArray`, `#ByteString`, `#Float32Array`, `#Float64Array`, `#WordArray`.
 - `<llvmAotUnroll: n>`: attach LLVM loop unroll metadata (`n` in `1..32`, where `1` means `llvm.loop.unroll.disable`).
 - `<llvmAotVectorize>`: enable Pass 3 AOT strip-mined auto-vectorization (and attach `llvm.loop.vectorize.enable` loop metadata) for eligible numeric and byte array loops.
+- `<llvmFastMath>`: opt in to LLVM fast-math floating-point optimizations (`reassoc contract` etc.); valid either alongside `<llvmAot>`/`<llvmAot:>` or standalone for live ORC compilation.
+- `<llvmBranchless>`: opt in to branchless select / `!unpredictable` lowering; valid either alongside `<llvmAot>`/`<llvmAot:>` or standalone for live ORC compilation.
 
 I do not rewrite method bytecodes. At compile time, I attach an Opal error notice (`OCCodeError` on Pharo 14+, `CodeError` on Pharo 12–13) if:
 - a method has duplicate `<llvmAot>` / `<llvmAot:>` pragmas;
@@ -35,7 +37,7 @@ I do not rewrite method bytecodes. At compile time, I attach an Opal error notic
 - `<llvmAotType:as:>`, `<llvmAotUnroll:>`, or `<llvmAotVectorize>` is used without `<llvmAot>` or `<llvmAot:>`;
 - `<llvmAotType:as:>` uses a non-Symbol parameter, a local temporary or unknown name (not `#self` or a method argument), an unsupported or non-Symbol type name, a duplicate parameter, or a `#self` type incompatible with `methodClass`;
 - `<llvmAotUnroll:>` is duplicated or outside `1..32` (or non-integer);
-- `<llvmAotVectorize>` is duplicated.
+- `<llvmAotVectorize>`, `<llvmFastMath>`, or `<llvmBranchless>` is duplicated.
 
 Combined with `<llvmInlineSelf:>` (`110`) and `<llvmTailRecursive>` (`100`), my priority (`90`) runs after both rewrites, so a method carrying those pragmas is rewritten first and then validated for AOT export.
 "
@@ -47,29 +49,45 @@ Class {
 }
 
 { #category : 'accessing' }
+LLVMAOTPragmaPlugin class >> aotDiscoveryPragmaSelectors [
+	"Selectors discovered by offline Pass 3 AOT profile export (excludes standalone ORC-compatible hints like <llvmFastMath> and <llvmBranchless> unless paired with <llvmAot>)."
+
+	^ #( #llvmAot #llvmAot: #llvmAotType:as: #llvmAotUnroll: #llvmAotVectorize )
+]
+
+{ #category : 'accessing' }
 LLVMAOTPragmaPlugin class >> aotHintPragmaSelectors [
+
+	^ #( #llvmAotType:as: #llvmAotUnroll: #llvmAotVectorize #llvmFastMath #llvmBranchless )
+]
+
+{ #category : 'accessing' }
+LLVMAOTPragmaPlugin class >> aotRequiredHintPragmaSelectors [
+	"Hint pragmas that require <llvmAot> or <llvmAot:> on the same method."
 
 	^ #( #llvmAotType:as: #llvmAotUnroll: #llvmAotVectorize )
 ]
 
 { #category : 'inspecting' }
 LLVMAOTPragmaPlugin class >> aotHintsForMethod: aCompiledMethod [
-	"Answer a Dictionary describing validated Pass 3 AOT hints (#target, #types, #unroll, #vectorize), or nil if any AOT pragma is malformed or unresolvable"
+	"Answer a Dictionary describing validated Pass 3 AOT & codegen hints (#target, #types, #unroll, #vectorize, #fastMath, #branchless), or nil if any pragma is malformed or unresolvable"
 
 	^ self aotHintsForMethod: aCompiledMethod ifInvalid: [ :msg | nil ]
 ]
 
 { #category : 'inspecting' }
 LLVMAOTPragmaPlugin class >> aotHintsForMethod: aCompiledMethod ifInvalid: invalidBlock [
-	"Validate and extract Pass 3 AOT pragmas from aCompiledMethod, answering a Dictionary (#target, #types, #unroll, #vectorize), or the value of invalidBlock with a diagnostic message if malformed or unresolvable"
+	"Validate and extract Pass 3 AOT and codegen pragmas from aCompiledMethod, answering a Dictionary (#target, #types, #unroll, #vectorize, #fastMath, #branchless), or the value of invalidBlock with a diagnostic message if malformed or unresolvable"
 
-	| target typePragmas unrollPragmas vecPragmas typesDict unrollVal vecVal argNames |
+	| target typePragmas unrollPragmas vecPragmas fastMathPragmas branchlessPragmas typesDict unrollVal vecVal fastMathVal branchlessVal argNames |
 	target := self
 		          aotTargetForMethod: aCompiledMethod
 		          ifInvalid: [ :msg | ^ invalidBlock value: msg ].
 	typePragmas := aCompiledMethod pragmas select: [ :p | p selector == #llvmAotType:as: ].
 	unrollPragmas := aCompiledMethod pragmas select: [ :p | p selector == #llvmAotUnroll: ].
 	vecPragmas := aCompiledMethod pragmas select: [ :p | p selector == #llvmAotVectorize ].
+	fastMathPragmas := aCompiledMethod pragmas select: [ :p | p selector == #llvmFastMath ].
+	branchlessPragmas := aCompiledMethod pragmas select: [ :p | p selector == #llvmBranchless ].
 
 	(target isNil and: [
 		 typePragmas notEmpty or: [ unrollPragmas notEmpty or: [ vecPragmas notEmpty ] ] ])
@@ -93,6 +111,16 @@ LLVMAOTPragmaPlugin class >> aotHintsForMethod: aCompiledMethod ifInvalid: inval
 	vecPragmas size > 1 ifTrue: [
 		^ invalidBlock value: 'Duplicate <llvmAotVectorize> pragma' ].
 	vecPragmas size = 1 ifTrue: [ vecVal := true ].
+
+	fastMathVal := false.
+	fastMathPragmas size > 1 ifTrue: [
+		^ invalidBlock value: 'Duplicate <llvmFastMath> pragma' ].
+	fastMathPragmas size = 1 ifTrue: [ fastMathVal := true ].
+
+	branchlessVal := false.
+	branchlessPragmas size > 1 ifTrue: [
+		^ invalidBlock value: 'Duplicate <llvmBranchless> pragma' ].
+	branchlessPragmas size = 1 ifTrue: [ branchlessVal := true ].
 
 	typesDict := Dictionary new.
 	argNames := nil.
@@ -141,6 +169,8 @@ LLVMAOTPragmaPlugin class >> aotHintsForMethod: aCompiledMethod ifInvalid: inval
 		  at: #types put: typesDict;
 		  at: #unroll put: unrollVal;
 		  at: #vectorize put: vecVal;
+		  at: #fastMath put: fastMathVal;
+		  at: #branchless put: branchlessVal;
 		  yourself
 ]
 
@@ -201,6 +231,26 @@ LLVMAOTPragmaPlugin class >> isValidUnrollCount: anObject [
 ]
 
 { #category : 'testing' }
+LLVMAOTPragmaPlugin class >> isBranchlessMethod: aCompiledMethod [
+	"Answer whether aCompiledMethod carries a valid <llvmBranchless> pragma"
+
+	| hints |
+	hints := self aotHintsForMethod: aCompiledMethod.
+	hints ifNil: [ ^ false ].
+	^ (hints at: #branchless ifAbsent: [ false ]) == true
+]
+
+{ #category : 'testing' }
+LLVMAOTPragmaPlugin class >> isFastMathMethod: aCompiledMethod [
+	"Answer whether aCompiledMethod carries a valid <llvmFastMath> pragma"
+
+	| hints |
+	hints := self aotHintsForMethod: aCompiledMethod.
+	hints ifNil: [ ^ false ].
+	^ (hints at: #fastMath ifAbsent: [ false ]) == true
+]
+
+{ #category : 'testing' }
 LLVMAOTPragmaPlugin class >> isVectorizeMethod: aCompiledMethod [
 	"Answer whether aCompiledMethod carries a valid <llvmAotVectorize> pragma"
 
@@ -236,7 +286,7 @@ LLVMAOTPragmaPlugin class >> minUnrollCount [
 { #category : 'accessing' }
 LLVMAOTPragmaPlugin class >> pragmaSelectors [
 
-	^ #( #llvmAot #llvmAot: #llvmAotType:as: #llvmAotUnroll: #llvmAotVectorize )
+	^ #( #llvmAot #llvmAot: #llvmAotType:as: #llvmAotUnroll: #llvmAotVectorize #llvmFastMath #llvmBranchless )
 ]
 
 { #category : 'installing' }
@@ -289,7 +339,7 @@ LLVMAOTPragmaPlugin class >> validTypeNames [
 { #category : 'transforming' }
 LLVMAOTPragmaPlugin >> transform [
 
-	| aotPragmas typePragmas unrollPragmas vecPragmas hintPragmas pragma argNode target |
+	| aotPragmas typePragmas unrollPragmas vecPragmas fastMathPragmas branchlessPragmas aotRequiredHintPragmas hintPragmas pragma argNode target |
 	ast isMethod ifFalse: [ ^ self ].
 	(#( #DoIt #DoItIn: ) includes: ast selector) ifTrue: [ ^ self ].
 
@@ -297,15 +347,18 @@ LLVMAOTPragmaPlugin >> transform [
 	typePragmas := self pragmasNamedAnyOf: #( #llvmAotType:as: ) in: ast.
 	unrollPragmas := self pragmasNamedAnyOf: #( #llvmAotUnroll: ) in: ast.
 	vecPragmas := self pragmasNamedAnyOf: #( #llvmAotVectorize ) in: ast.
+	fastMathPragmas := self pragmasNamedAnyOf: #( #llvmFastMath ) in: ast.
+	branchlessPragmas := self pragmasNamedAnyOf: #( #llvmBranchless ) in: ast.
+	aotRequiredHintPragmas := self pragmasNamedAnyOf: self class aotRequiredHintPragmaSelectors in: ast.
 	hintPragmas := self pragmasNamedAnyOf: self class aotHintPragmaSelectors in: ast.
 
 	(aotPragmas isEmpty and: [ hintPragmas isEmpty ]) ifTrue: [ ^ self ].
 
-	aotPragmas isEmpty ifTrue: [
+	(aotPragmas isEmpty and: [ aotRequiredHintPragmas notEmpty ]) ifTrue: [
 		self
 			signalCompileError:
-				'Pragma <' , hintPragmas first selector , '> requires <llvmAot> or <llvmAot:> on the same method'
-			on: hintPragmas first ].
+				'Pragma <' , aotRequiredHintPragmas first selector , '> requires <llvmAot> or <llvmAot:> on the same method'
+			on: aotRequiredHintPragmas first ].
 
 	aotPragmas size > 1 ifTrue: [
 		self signalCompileError: 'Duplicate <llvmAot> pragma' on: aotPragmas second ].
@@ -331,7 +384,9 @@ LLVMAOTPragmaPlugin >> transform [
 
 	self validateTypePragmas: typePragmas.
 	self validateUnrollPragmas: unrollPragmas.
-	self validateVectorizePragmas: vecPragmas
+	self validateVectorizePragmas: vecPragmas.
+	self validateFastMathPragmas: fastMathPragmas.
+	self validateBranchlessPragmas: branchlessPragmas
 ]
 
 { #category : 'private' }
@@ -424,6 +479,20 @@ LLVMAOTPragmaPlugin >> validateUnrollPragmas: unrollPragmas [
 				, self class minUnrollCount asString , '..' , self class maxUnrollCount asString
 				, ', got ' , argNode formattedCode
 			on: pragma ]
+]
+
+{ #category : 'private' }
+LLVMAOTPragmaPlugin >> validateBranchlessPragmas: branchlessPragmas [
+
+	branchlessPragmas size > 1 ifTrue: [
+		self signalCompileError: 'Duplicate <llvmBranchless> pragma' on: branchlessPragmas second ]
+]
+
+{ #category : 'private' }
+LLVMAOTPragmaPlugin >> validateFastMathPragmas: fastMathPragmas [
+
+	fastMathPragmas size > 1 ifTrue: [
+		self signalCompileError: 'Duplicate <llvmFastMath> pragma' on: fastMathPragmas second ]
 ]
 
 { #category : 'private' }

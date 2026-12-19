@@ -252,7 +252,9 @@ LLVMAOTRuntimeABI class >> literalHashForMethod: aCompiledMethod [
 				byteLen := lit basicSize.
 				feedByte value: 16r02.
 				feedU32 value: byteLen.
-				limit := byteLen min: 65536.
+				limit := byteLen < 65536
+					         ifTrue: [ byteLen ]
+					         ifFalse: [ 65536 ].
 				useRawAt := (lit class lookupSelector: #basicAt:) ~~ rawBasicAt.
 				1 to: limit do: [ :k |
 					feedByte value: (useRawAt
@@ -265,7 +267,9 @@ LLVMAOTRuntimeABI class >> literalHashForMethod: aCompiledMethod [
 				wordLen := lit basicSize.
 				feedByte value: 16r06.
 				feedU32 value: wordLen.
-				limit := wordLen min: 16384.
+				limit := wordLen < 16384
+					         ifTrue: [ wordLen ]
+					         ifFalse: [ 16384 ].
 				useRawAt := (lit class lookupSelector: #basicAt:) ~~ rawBasicAt.
 				1 to: limit do: [ :k |
 					feedU32 value: (useRawAt
@@ -297,7 +301,9 @@ LLVMAOTRuntimeABI class >> literalHashForMethod: aCompiledMethod [
 							selLen := sel basicSize.
 							feedByte value: 16r03.
 							feedU32 value: selLen.
-							limit := selLen min: 65536.
+							limit := selLen < 65536
+								         ifTrue: [ selLen ]
+								         ifFalse: [ 65536 ].
 							useRawAt := (sel class lookupSelector: #basicAt:) ~~ rawBasicAt.
 							1 to: limit do: [ :k |
 								feedByte value: (useRawAt
@@ -310,7 +316,9 @@ LLVMAOTRuntimeABI class >> literalHashForMethod: aCompiledMethod [
 								selWordLen := sel basicSize.
 								feedByte value: 16r07.
 								feedU32 value: selWordLen.
-								limit := selWordLen min: 16384.
+								limit := selWordLen < 16384
+									         ifTrue: [ selWordLen ]
+									         ifFalse: [ 16384 ].
 								useRawAt := (sel class lookupSelector: #basicAt:) ~~ rawBasicAt.
 								1 to: limit do: [ :k |
 									feedU32 value: (useRawAt
@@ -361,6 +369,42 @@ LLVMAOTRuntimeABI class >> sanitizeFunctionNameFor: aMethodOrSpec hashHex: aHash
 	sanitized size > 40 ifTrue: [ sanitized := sanitized copyFrom: 1 to: 40 ].
 	shortHash := aHashHexString copyFrom: 3 to: (10 min: aHashHexString size).
 	^ 'orc_' , sanitized , '_' , shortHash
+]
+
+{ #category : 'lowering helpers' }
+LLVMAOTRuntimeABI class >> emitLoadAotEpochPtrOn: builder vm: vmArg layout: layout [
+	"Load the VM-lifetime-immutable pointer `vm->aotEpochPtr` (`&g_aot_epoch`, runtime_bridge.inc:2932) with `!invariant.load`.
+	 Callers MUST dereference the returned `ptr` with a normal (non-invariant) `load i64` because `*aotEpochPtr` increments on invalidation."
+
+	| tbaaVm epPtrAddr |
+	tbaaVm := builder currentModule ifNotNil: [ :m | m tbaaVmHotStateId ].
+	epPtrAddr := builder gepI8: vmArg offset: layout offAotEpochPtr.
+	^ builder
+		  loadInvariant: LLVMType ptr
+		  from: epPtrAddr
+		  align: 8
+		  tbaa: tbaaVm
+]
+
+{ #category : 'lowering helpers' }
+LLVMAOTRuntimeABI class >> emitLoadAotSelFlagsOn: builder vm: vmArg layout: layout [
+	"Load mutable `vm->aotSelFlags` (uint32_t bitmask of <= 16 known-selector bits) with sound `!range !{i32 0, i32 65536}` and NO `!invariant.load`."
+
+	| mod tbaaVm rangeId sfPtr |
+	mod := builder currentModule.
+	tbaaVm := mod ifNotNil: [ mod tbaaVmHotStateId ].
+	rangeId := mod ifNotNil: [
+		           mod
+			           ensureRangeIdLow: 0
+			           high: LLVMAOTFrameModel aotSelFlagsRangeHigh
+			           bitWidth: 32 ].
+	sfPtr := builder gepI8: vmArg offset: layout offAotSelFlagsPtr.
+	^ builder
+		  load: LLVMType i32
+		  from: sfPtr
+		  align: 4
+		  tbaa: tbaaVm
+		  range: rangeId
 ]
 
 { #category : 'lowering helpers' }
@@ -458,13 +502,29 @@ LLVMAOTRuntimeABI class >> emitDirectBailoutOn: builder vm: vmArg fp: fpArg spBa
 ]
 
 { #category : 'private' }
-LLVMAOTRuntimeABI class >> declareColdHelperNamed: aNameString returnType: aReturnType paramTypes: aParamTypesArray on: anLLVMModule [
+LLVMAOTRuntimeABI class >> declareColdHelperNamed: aNameString returnType: aReturnType paramTypes: aParamTypesArray extraAttributes: extraAttrsOrNil on: anLLVMModule [
 
+	| baseAttrs fullAttrs |
+	baseAttrs := self coldHelperAttributesFor: anLLVMModule.
+	fullAttrs := (extraAttrsOrNil notNil and: [ extraAttrsOrNil isNotEmpty ])
+		             ifTrue: [ baseAttrs , ' ' , extraAttrsOrNil ]
+		             ifFalse: [ baseAttrs ].
 	^ anLLVMModule
 		  declareFunction: aNameString
 		  returnType: aReturnType
 		  paramTypes: aParamTypesArray
-		  attributes: (self coldHelperAttributesFor: anLLVMModule)
+		  attributes: fullAttrs
+]
+
+{ #category : 'private' }
+LLVMAOTRuntimeABI class >> declareColdHelperNamed: aNameString returnType: aReturnType paramTypes: aParamTypesArray on: anLLVMModule [
+
+	^ self
+		  declareColdHelperNamed: aNameString
+		  returnType: aReturnType
+		  paramTypes: aParamTypesArray
+		  extraAttributes: nil
+		  on: anLLVMModule
 ]
 
 { #category : 'private' }
@@ -619,6 +679,9 @@ LLVMAOTRuntimeABI class >> declareFloatBoxOn: anLLVMModule [
 
 { #category : 'declarations' }
 LLVMAOTRuntimeABI class >> declareIsBitXorSelOn: anLLVMModule [
+	"Audited against pharo-vm/src/llvmir/src/runtime_bridge.inc:
+	 - NOT memory(read): updates static cache globals (g_aot_bitxor_sel, g_aot_bitxor_fgc) and via llvmir_aot_ensure_fast_flags() may refresh fast flags & clear @llvmir_aot_ksel;
+	 - SOUND memory(readwrite, argmem: none): ignores `st` (`(void)st;`) and never reads or writes `%vm` directly or indirectly."
 
 	^ self
 		  declareColdHelperNamed: 'llvmir_aot_is_bitxor_sel'
@@ -626,6 +689,7 @@ LLVMAOTRuntimeABI class >> declareIsBitXorSelOn: anLLVMModule [
 		  paramTypes: {
 				  LLVMType ptr.
 				  LLVMType i64 }
+		  extraAttributes: 'memory(readwrite, argmem: none)'
 		  on: anLLVMModule
 ]
 

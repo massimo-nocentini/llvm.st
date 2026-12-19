@@ -111,6 +111,24 @@ LLVMAOTFastLoopEmitter >> initialize [
 	matchedPattern := nil
 ]
 
+{ #category : 'testing - hints' }
+LLVMAOTFastLoopEmitter >> isBranchlessEnabled [
+	"Delegate to `lowering specializationPass` as the single cached source of truth."
+
+	^ lowering notNil and: [
+		  lowering specializationPass notNil and: [
+			  lowering specializationPass isBranchlessEnabled ] ]
+]
+
+{ #category : 'testing - hints' }
+LLVMAOTFastLoopEmitter >> isFastMathEnabled [
+	"Delegate to `lowering specializationPass` as the single cached source of truth."
+
+	^ lowering notNil and: [
+		  lowering specializationPass notNil and: [
+			  lowering specializationPass isFastMathEnabled ] ]
+]
+
 { #category : 'testing' }
 LLVMAOTFastLoopEmitter >> isDictionaryAssociationsDoCandidate [
 
@@ -2617,7 +2635,11 @@ LLVMAOTFastLoopEmitter >> emitAdoPureLeafLoopWithGuards: guards doneBlock: doneB
 		      from: (b gepI8: (b intToPtr: darrBody type: LLVMType ptr) offset: (b add: (b shl: iPhi by: (LLVMValue i64: 3)) and: (LLVMValue i64: 8)))
 		      align: 8
 		      tbaa: self module tbaaSpurPayloadId.
-	b condBr: (b icmp: #eq lhs: el rhs: self vmNil) then: stepBlk else: callBlk.
+	b
+		condBr: (b icmp: #eq lhs: el rhs: self vmNil)
+		trueBlock: stepBlk
+		falseBlock: callBlk
+		unpredictable: self isBranchlessEnabled.
 
 	b positionAtEnd: callBlk.
 	evalRes := b
@@ -3181,7 +3203,11 @@ LLVMAOTFastLoopEmitter >> emitKvdPattern2LoopWithGuards: guards pc0Block: pc0Blo
 	addBlk := fn appendBlock: 'fl_kvd_p2_add'.
 	sumBlk := fn appendBlock: 'fl_kvd_p2_sum'.
 	stepBlk := fn appendBlock: 'fl_kvd_p2_step'.
-	b condBr: (b icmp: #eq lhs: el rhs: self vmNil) then: stepBlk else: asBlk.
+	b
+		condBr: (b icmp: #eq lhs: el rhs: self vmNil)
+		trueBlock: stepBlk
+		falseBlock: asBlk
+		unpredictable: self isBranchlessEnabled.
 
 	b positionAtEnd: asBlk.
 	self emitHeapPtrCheck: el thenBlock: ashBlk failBlock: pc0Block.
@@ -3409,7 +3435,11 @@ LLVMAOTFastLoopEmitter >> emitKvdPureLeafLoopFrom: chkPureBlk guards: guards don
 		      from: (b gepI8: (b intToPtr: darrBody type: LLVMType ptr) offset: (b add: (b shl: iPhi by: (LLVMValue i64: 3)) and: (LLVMValue i64: 8)))
 		      align: 8
 		      tbaa: self module tbaaSpurPayloadId.
-	b condBr: (b icmp: #eq lhs: el rhs: self vmNil) then: stepBlk else: chkAsBlk.
+	b
+		condBr: (b icmp: #eq lhs: el rhs: self vmNil)
+		trueBlock: stepBlk
+		falseBlock: chkAsBlk
+		unpredictable: self isBranchlessEnabled.
 
 	b positionAtEnd: chkAsBlk.
 	self emitHeapPtrCheck: el thenBlock: ashBlk failBlock: pc0Block.
