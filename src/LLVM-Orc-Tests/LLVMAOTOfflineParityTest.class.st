@@ -912,7 +912,8 @@ LLVMAOTOfflineParityTest >> assertValidAotFunction: fnDict target: targetSym add
 					self
 						deny: (ins includesSubstring: 'load ptr, ptr %vm_limp')
 						description: 'Non-volatile %vm_limp load on native target in @' , fnName ].
-			(ins includesSubstring: '= call i32 @llvmir_rt_aot_events(') ifTrue: [
+			((ins includesSubstring: '= call i32 @llvmir_rt_aot_events(') or: [
+				 ins includesSubstring: '= call preserve_mostcc i32 @llvmir_rt_aot_events(' ]) ifTrue: [
 				| eqPos reg checked hi |
 				eqPos := ins indexOf: $=.
 				reg := (ins copyFrom: 1 to: eqPos - 1) trimBoth.
@@ -2987,7 +2988,7 @@ LLVMAOTOfflineParityTest >> testM7KnownSendLiteralsMalformedDropEmitsZeroVerifyK
 		           targetLayout: LLVMTargetLayout defaultNativeX86_64LinuxWithJIT
 		           options: (Dictionary new at: #warningStream put: ws; yourself).
 	self assert: ws contents isEmpty.
-	self assert: (irValid includesSubstring: 'call i32 @llvmir_aot_verify_ksel(').
+	self assert: (irValid includesSubstring: 'call preserve_mostcc i32 @llvmir_aot_verify_ksel(').
 
 	eEmpty := self
 		          makeEntryNamed: 'M7Norm>>#empty:'
@@ -3006,7 +3007,8 @@ LLVMAOTOfflineParityTest >> testM7KnownSendLiteralsMalformedDropEmitsZeroVerifyK
 		           targetLayout: LLVMTargetLayout defaultNativeX86_64LinuxWithJIT
 		           options: (Dictionary new at: #warningStream put: ws; yourself).
 	self assert: ws contents isEmpty.
-	self deny: (irEmpty includesSubstring: 'call i32 @llvmir_aot_verify_ksel(').
+	self deny: ((irEmpty includesSubstring: 'call i32 @llvmir_aot_verify_ksel(') or: [
+		 irEmpty includesSubstring: 'call preserve_mostcc i32 @llvmir_aot_verify_ksel(' ]).
 
 	badCases := {
 		            'not-a-list'.
@@ -3037,7 +3039,8 @@ LLVMAOTOfflineParityTest >> testM7KnownSendLiteralsMalformedDropEmitsZeroVerifyK
 			         options: (Dictionary new at: #warningStream put: warn; yourself).
 		self assert: (warn contents includesSubstring: 'WARNING: dropping malformed known_send_literals').
 		self assert: (irBad includesSubstring: '@llvmir_aot_fn_' , mid).
-		self deny: (irBad includesSubstring: 'call i32 @llvmir_aot_verify_ksel(') ]
+		self deny: ((irBad includesSubstring: 'call i32 @llvmir_aot_verify_ksel(') or: [
+			 irBad includesSubstring: 'call preserve_mostcc i32 @llvmir_aot_verify_ksel(' ]) ]
 ]
 
 { #category : 'tests - M7 known sends & pinning' }

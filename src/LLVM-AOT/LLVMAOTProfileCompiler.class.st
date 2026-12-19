@@ -18,6 +18,7 @@ Class {
 	#instVars : [
 		'targetLayout',
 		'options',
+		'preserveMostColdHelpers',
 		'compiledEntries',
 		'skipped',
 		'irString'
@@ -553,6 +554,25 @@ LLVMAOTProfileCompiler >> effectiveDataLayoutFor: layout triple: tripleString [
 ]
 
 { #category : 'private - helpers' }
+LLVMAOTProfileCompiler >> effectivePreserveMostColdHelpersFor: layout [
+	"Resolve whether the 7 AOT-only cold runtime helpers emit preserve_mostcc in this offline batch.
+	 Always false on WebAssembly. Otherwise checks explicit instVar -> options #preserveMostColdHelpers -> AOT_PRESERVE_MOST env var ('0'/'1') -> layout preserveMostColdHelpers."
+
+	| optVal envVal |
+	layout isWasm ifTrue: [ ^ false ].
+	preserveMostColdHelpers ifNotNil: [ ^ preserveMostColdHelpers == true ].
+	optVal := self optionAt: #preserveMostColdHelpers ifAbsent: [ nil ].
+	optVal ifNotNil: [ ^ optVal == true ].
+	envVal := [ OSEnvironment current at: 'AOT_PRESERVE_MOST' ifAbsent: [ nil ] ]
+		          on: Error
+		          do: [ :ignore | nil ].
+	(envVal notNil and: [ envVal isNotEmpty ]) ifTrue: [
+		envVal = '0' ifTrue: [ ^ false ].
+		envVal = '1' ifTrue: [ ^ true ] ].
+	^ layout preserveMostColdHelpers == true
+]
+
+{ #category : 'private - helpers' }
 LLVMAOTProfileCompiler >> effectiveTargetLayout [
 
 	^ targetLayout ifNil: [ LLVMTargetLayout defaultOffline ]
@@ -709,6 +729,7 @@ LLVMAOTProfileCompiler >> extractSymbolTokenFromLine: aLineString [
 LLVMAOTProfileCompiler >> initialize [
 
 	super initialize.
+	preserveMostColdHelpers := nil.
 	compiledEntries := OrderedCollection new.
 	skipped := OrderedCollection new.
 	irString := nil
@@ -840,15 +861,19 @@ LLVMAOTProfileCompiler >> newBatchState [
 { #category : 'private - lowering' }
 LLVMAOTProfileCompiler >> newBatchStateWithDefaultDeduplicate: defaultDeduplicateBool strictProfileMode: strictProfileBool [
 
-	| layout useJit debugInfo headerPair mergedMd b |
+	| layout batchLayout preserveMost useJit debugInfo headerPair mergedMd b |
 	layout := self effectiveTargetLayout.
 	(layout address32 and: [ layout isWasm not ]) ifTrue: [
 		self error: 'address32 = true is only supported on WebAssembly targets' ].
 	debugInfo := (self optionAt: #debugInfo ifAbsent: [ false ]) == true.
 	(debugInfo and: [ layout isWasm ]) ifTrue: [
 		self error: '--debug-info is native-only (use -DWASM_LLVM_IR_NAMES=ON for WebAssembly)' ].
-	useJit := layout hasJit and: [ layout isWasm not ].
-	headerPair := self resolveTargetTripleAndDataLayoutFor: layout.
+	preserveMost := self effectivePreserveMostColdHelpersFor: layout.
+	batchLayout := layout copy
+		               preserveMostColdHelpers: preserveMost;
+		               yourself.
+	useJit := batchLayout hasJit and: [ batchLayout isWasm not ].
+	headerPair := self resolveTargetTripleAndDataLayoutFor: batchLayout.
 
 	mergedMd := OrderedCollection new.
 	mergedMd add: '!{!"branch_weights", i32 2000, i32 1}'.
@@ -868,14 +893,15 @@ LLVMAOTProfileCompiler >> newBatchStateWithDefaultDeduplicate: defaultDeduplicat
 			add: '!{i32 2, !"Debug Info Version", i32 3}' ].
 
 	b := Dictionary new.
-	b at: #layout put: layout.
+	b at: #layout put: batchLayout.
+	b at: #preserveMostColdHelpers put: preserveMost.
 	b at: #triple put: headerPair first.
 	b at: #dataLayout put: headerPair second.
 	b at: #useJit put: useJit.
 	b at: #debugInfo put: debugInfo.
 	b at: #strictProfileMode put: strictProfileBool == true.
 	b at: #warningStream put: (self optionAt: #warningStream ifAbsent: [ nil ]).
-	b at: #cc put: layout callingConventionName.
+	b at: #cc put: batchLayout callingConventionName.
 	b at: #deduplicate put: ((self optionAt: #deduplicate ifAbsent: [ defaultDeduplicateBool ]) == true).
 	b at: #skipUnsupported put: ((self optionAt: #skipUnsupported ifAbsent: [ false ]) == true).
 	b at: #maxEntries put: self validatedMaxEntries.
@@ -956,6 +982,18 @@ LLVMAOTProfileCompiler >> options: aDictionaryOrNil [
 	options := aDictionaryOrNil
 ]
 
+{ #category : 'accessing' }
+LLVMAOTProfileCompiler >> preserveMostColdHelpers [
+
+	^ preserveMostColdHelpers
+]
+
+{ #category : 'accessing' }
+LLVMAOTProfileCompiler >> preserveMostColdHelpers: aBooleanOrNil [
+
+	preserveMostColdHelpers := aBooleanOrNil ifNotNil: [ aBooleanOrNil == true ]
+]
+
 { #category : 'private - metadata' }
 LLVMAOTProfileCompiler >> printFunction: anLLVMFunction remappingMetadataWith: idMap [
 
@@ -974,6 +1012,10 @@ LLVMAOTProfileCompiler >> printFunction: anLLVMFunction remappingMetadataWith: i
 	(anLLVMFunction linkage notNil and: [ anLLVMFunction linkage isNotEmpty ]) ifTrue: [
 		s
 			nextPutAll: anLLVMFunction linkage;
+			space ].
+	(anLLVMFunction callingConv notNil and: [ anLLVMFunction callingConv isNotEmpty ]) ifTrue: [
+		s
+			nextPutAll: anLLVMFunction callingConv;
 			space ].
 	s
 		nextPutAll: anLLVMFunction returnType irString;
@@ -1378,17 +1420,37 @@ LLVMAOTProfileCompiler >> resolveTargetTripleAndDataLayoutFor: layout [
 { #category : 'private - lowering' }
 LLVMAOTProfileCompiler >> seedHeaderDeclsIntoBatch: batch [
 
-	| layout useJit nw ccString globalDecls seenGlobals fnDecls seenDecls |
+	| layout useJit preserveMost nw aotColdCC ccString globalDecls seenGlobals fnDecls seenDecls |
 	layout := batch at: #layout.
 	useJit := batch at: #useJit.
+	preserveMost := (batch at: #preserveMostColdHelpers ifAbsent: [ false ]) == true.
 	nw := layout isWasm
 		      ifTrue: [ '' ]
 		      ifFalse: [ ' nounwind' ].
+	aotColdCC := preserveMost
+		             ifTrue: [ 'preserve_mostcc ' ]
+		             ifFalse: [ '' ].
 	ccString := batch at: #cc.
 	globalDecls := batch at: #globalDecls.
 	seenGlobals := batch at: #seenGlobals.
 	fnDecls := batch at: #fnDecls.
 	seenDecls := batch at: #seenDecls.
+
+	preserveMost ifTrue: [
+		self
+			registerUniqueLine: '@llvmir_aot_abi_preserve_most_v1 = external constant i32'
+			into: globalDecls
+			seen: seenGlobals.
+		self
+			registerUniqueLine:
+				'@llvmir_aot_abi_preserve_most_ref = internal constant ptr @llvmir_aot_abi_preserve_most_v1'
+			into: globalDecls
+			seen: seenGlobals.
+		self
+			registerUniqueLine:
+				'@llvm.used = appending global [1 x ptr] [ptr @llvmir_aot_abi_preserve_most_ref], section "llvm.metadata"'
+			into: globalDecls
+			seen: seenGlobals ].
 
 	layout isWasm ifTrue: [
 		self
@@ -1405,7 +1467,8 @@ LLVMAOTProfileCompiler >> seedHeaderDeclsIntoBatch: batch [
 			seen: seenDecls.
 		self
 			registerUniqueLine:
-				'declare i32 @llvmir_rt_aot_tierup_jit(ptr, ptr, ptr, ptr, i64, ptr, i32) cold noinline nounwind'
+				'declare ' , aotColdCC
+				, 'i32 @llvmir_rt_aot_tierup_jit(ptr, ptr, ptr, ptr, i64, ptr, i32) cold noinline nounwind'
 			into: fnDecls
 			seen: seenDecls.
 		self
@@ -1423,12 +1486,12 @@ LLVMAOTProfileCompiler >> seedHeaderDeclsIntoBatch: batch [
 		('declare void @llvmir_rt_marry_this_context(ptr, ptr, ptr, ptr, i64) cold noinline' , nw).
 		('declare void @llvmir_rt_marry_for_closure(ptr, ptr, ptr, ptr, i64, i32) cold noinline' , nw).
 		('declare void @llvmir_rt_context_ivar(ptr, ptr, ptr, ptr, i64, i32) cold noinline' , nw).
-		('declare i32 @llvmir_rt_aot_events(ptr, ptr, ptr, ptr, i64, i32) cold noinline' , nw).
-		('declare i32 @llvmir_rt_aot_prim(ptr, ptr, ptr, ptr, i64, ptr, i32) cold noinline' , nw).
-		('declare i32 @llvmir_rt_aot_send_miss(ptr, ptr, ptr, ptr, i64, i64, i32, i32, i32) cold noinline' , nw).
-		('declare i32 @llvmir_aot_try_adopt_word_ci(ptr, i32) cold noinline' , nw).
-		('declare i32 @llvmir_aot_is_bitxor_sel(ptr, i64) cold noinline' , nw , ' memory(readwrite, argmem: none)').
-		('declare i32 @llvmir_aot_verify_ksel(ptr, i64, i32) cold noinline' , nw).
+		('declare ' , aotColdCC , 'i32 @llvmir_rt_aot_events(ptr, ptr, ptr, ptr, i64, i32) cold noinline' , nw).
+		('declare ' , aotColdCC , 'i32 @llvmir_rt_aot_prim(ptr, ptr, ptr, ptr, i64, ptr, i32) cold noinline' , nw).
+		('declare ' , aotColdCC , 'i32 @llvmir_rt_aot_send_miss(ptr, ptr, ptr, ptr, i64, i64, i32, i32, i32) cold noinline' , nw).
+		('declare ' , aotColdCC , 'i32 @llvmir_aot_try_adopt_word_ci(ptr, i32) cold noinline' , nw).
+		('declare ' , aotColdCC , 'i32 @llvmir_aot_is_bitxor_sel(ptr, i64) cold noinline' , nw , ' memory(readwrite, argmem: none)').
+		('declare ' , aotColdCC , 'i32 @llvmir_aot_verify_ksel(ptr, i64, i32) cold noinline' , nw).
 		'declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)'.
 		'declare { i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64)'.
 		'declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)'.
@@ -1450,6 +1513,7 @@ LLVMAOTProfileCompiler >> seedSharedPass3HelpersIntoBatch: batch [
 	mod := LLVMModule named: 'llvmir_pass3_shared_helpers'.
 	mod targetTriple: (batch at: #triple).
 	mod targetDataLayout: (batch at: #dataLayout).
+	mod preserveMostColdHelpers: ((batch at: #preserveMostColdHelpers ifAbsent: [ false ]) == true).
 	arithCls := Smalltalk globals at: #LLVMAOTArithmeticAndSendEmitter ifAbsent: [ nil ].
 	(arithCls notNil and: [ arithCls respondsTo: #ensureSharedPass3HelpersOn:layout: ]) ifTrue: [
 		arithCls ensureSharedPass3HelpersOn: mod layout: layout ].

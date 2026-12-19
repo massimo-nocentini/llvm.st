@@ -532,18 +532,20 @@ LLVMIRVerifierPass3AndSimd class >> isPeriodicSafepointGate: blk in: fn succs: s
 
 { #category : 'private - pass3 matchers' }
 LLVMIRVerifierPass3AndSimd class >> matchAotEventsCallIn: ins [
-	"Match `^(%[A-Za-z0-9_.$]+)\s*=\s*call\s+i32\s+@llvmir_rt_aot_events\(`. Answer result `%var` or nil."
+	"Match `^(%[A-Za-z0-9_.$]+)\s*=\s*call\s+(?:preserve_mostcc\s+)?i32\s+@llvmir_rt_aot_events\(`. Answer result `%var` or nil."
 
-	| assign rhs toks |
+	| assign rhs toks idx |
 	(ins includesSubstring: '@llvmir_rt_aot_events(') ifFalse: [ ^ nil ].
 	assign := LLVMIRVerifier parseLhsAssignIn: ins.
 	assign ifNil: [ ^ nil ].
 	rhs := assign second.
 	toks := rhs substrings.
-	(toks size >= 3 and: [
-		 (toks at: 1) = 'call' and: [
-			 (toks at: 2) = 'i32' and: [
-				 (toks at: 3) beginsWith: '@llvmir_rt_aot_events(' ] ] ])
+	(toks size >= 3 and: [ (toks at: 1) = 'call' ]) ifFalse: [ ^ nil ].
+	idx := 2.
+	(toks at: idx) = 'preserve_mostcc' ifTrue: [ idx := 3 ].
+	(toks size >= (idx + 1) and: [
+		 (toks at: idx) = 'i32' and: [
+			 (toks at: idx + 1) beginsWith: '@llvmir_rt_aot_events(' ] ])
 		ifFalse: [ ^ nil ].
 	^ assign first
 ]
@@ -1025,6 +1027,147 @@ LLVMIRVerifierPass3AndSimd class >> simdPerFnVecReq [
 ]
 
 { #category : 'private - pass3' }
+LLVMIRVerifierPass3AndSimd class >> aotColdHelperNames [
+	"The exact 7 AOT-only cold runtime helpers eligible for preserve_mostcc on native Clang builds."
+
+	^ #( 'llvmir_rt_aot_events' 'llvmir_rt_aot_prim' 'llvmir_rt_aot_send_miss'
+	     'llvmir_rt_aot_tierup_jit' 'llvmir_aot_verify_ksel'
+	     'llvmir_aot_try_adopt_word_ci' 'llvmir_aot_is_bitxor_sel' )
+]
+
+{ #category : 'private - pass3 matchers' }
+LLVMIRVerifierPass3AndSimd class >> extractAotHelperCcFromPrefix: prefix [
+
+	(LLVMIRVerifier containsWord: 'preserve_mostcc' in: prefix) ifTrue: [
+		^ 'preserve_mostcc' ].
+	^ LLVMIRVerifier extractCcFromPrefix: prefix
+]
+
+{ #category : 'private - pass3 matchers' }
+LLVMIRVerifierPass3AndSimd class >> matchDirectCallCalleeAndCcIn: ins [
+	"If `ins` is a direct `call` (with optional tail/musttail/notail prefix) to `@name(...)`, answer `{ name . ccString }`, else nil."
+
+	| assign rhs headToks firstWord callPos lparen callHead atPos idPair afterId ccPrefix |
+	(ins includesSubstring: 'call') ifFalse: [ ^ nil ].
+	(ins includes: $@) ifFalse: [ ^ nil ].
+	assign := LLVMIRVerifier parseLhsAssignIn: ins.
+	rhs := assign
+		       ifNotNil: [ assign second ]
+		       ifNil: [ ins ].
+	lparen := rhs indexOf: $(.
+	lparen <= 1 ifTrue: [ ^ nil ].
+	callHead := rhs copyFrom: 1 to: lparen - 1.
+	headToks := callHead substrings.
+	headToks isEmpty ifTrue: [ ^ nil ].
+	firstWord := headToks first.
+	callPos := 1.
+	(#( 'tail' 'musttail' 'notail' ) includes: firstWord) ifTrue: [
+		callPos := 2 ].
+	(headToks size >= callPos and: [ (headToks at: callPos) = 'call' ])
+		ifFalse: [ ^ nil ].
+	atPos := callHead lastIndexOf: $@.
+	atPos = 0 ifTrue: [ ^ nil ].
+	idPair := LLVMIRVerifier extractIrIdentFrom: callHead startingAt: atPos + 1.
+	idPair ifNil: [ ^ nil ].
+	afterId := callHead copyFrom: idPair second to: callHead size.
+	afterId trimBoth isEmpty ifFalse: [ ^ nil ].
+	ccPrefix := callHead copyFrom: 1 to: atPos - 1.
+	^ {
+		  idPair first.
+		  (self extractAotHelperCcFromPrefix: ccPrefix) }
+]
+
+{ #category : 'private - pass3' }
+LLVMIRVerifierPass3AndSimd class >> verifyAotColdHelperCallingConventionsIn: modOrIrText isWasm: isWasm [
+
+	| errors |
+	errors := OrderedCollection new.
+	self
+		verifyAotColdHelperCallingConventionsIn: modOrIrText
+		isWasm: isWasm
+		errors: errors.
+	^ errors asArray
+]
+
+{ #category : 'private - pass3' }
+LLVMIRVerifierPass3AndSimd class >> verifyAotColdHelperCallingConventionsIn: modOrIrText isWasm: isWasm errors: errors [
+	"Verify calling-convention consistency across all 7 AOT-only cold runtime helpers:
+	 - On WebAssembly (`isWasm = true`), reject ANY `preserve_mostcc` on declarations, definitions, or call sites.
+	 - On native, parse each declared helper's calling convention (`preserve_mostcc` vs `ccc`) and verify EVERY call site to that helper uses the EXACT same calling convention as its declaration."
+
+	| mod helperSet declaredCCs |
+	mod := LLVMIRVerifier ensureModule: modOrIrText.
+	helperSet := self aotColdHelperNames asSet.
+	declaredCCs := Dictionary new.
+
+	mod declOrder do: [ :dName |
+		| decl declLine declCC atIdx prefix |
+		decl := mod decls at: dName.
+		declLine := decl at: #line.
+		atIdx := declLine indexOf: $@.
+		prefix := atIdx > 0
+			          ifTrue: [ declLine copyFrom: 1 to: atIdx - 1 ]
+			          ifFalse: [ declLine ].
+		declCC := self extractAotHelperCcFromPrefix: prefix.
+		(isWasm and: [ declCC = 'preserve_mostcc' ]) ifTrue: [
+			errors add:
+				'L' , (decl at: #lineNo) printString
+				, ': forbidden `preserve_mostcc` on WebAssembly declaration @' , dName ].
+		(helperSet includes: dName)
+			ifTrue: [
+				declaredCCs at: dName put: declCC.
+				(isWasm not and: [
+					 (declCC = 'preserve_mostcc' or: [ declCC = 'ccc' ]) not ]) ifTrue: [
+					errors add:
+						'L' , (decl at: #lineNo) printString
+						, ': unexpected calling convention `' , declCC
+						, '` on AOT cold helper declaration @' , dName ] ]
+			ifFalse: [
+				(isWasm not and: [ declCC = 'preserve_mostcc' ]) ifTrue: [
+					errors add:
+						'L' , (decl at: #lineNo) printString
+						, ': forbidden `preserve_mostcc` on non-AOT-only helper declaration @' , dName ] ] ].
+
+	mod funcOrder do: [ :fname |
+		| fn blocks |
+		fn := mod funcs at: fname.
+		(isWasm and: [
+			 LLVMIRVerifier containsWord: 'preserve_mostcc' in: (fn at: #header) ]) ifTrue: [
+			errors add:
+				'L' , (fn at: #lineNo) printString
+				, ': forbidden `preserve_mostcc` on WebAssembly function @' , fname ].
+		blocks := fn at: #blocks.
+		(fn at: #blockOrder) do: [ :blk |
+			(blocks at: blk) do: [ :pair |
+				| lineno ins callInfo |
+				lineno := pair first.
+				ins := pair second.
+				(isWasm and: [ LLVMIRVerifier containsWord: 'preserve_mostcc' in: ins ]) ifTrue: [
+					errors add:
+						'L' , lineno printString , ' (@' , fname
+						, '): forbidden `preserve_mostcc` in WebAssembly IR: ' , ins ].
+				callInfo := self matchDirectCallCalleeAndCcIn: ins.
+				callInfo ifNotNil: [
+					| callee callCC |
+					callee := callInfo first.
+					callCC := callInfo second.
+					(helperSet includes: callee) ifTrue: [
+						| expectedCC |
+						expectedCC := declaredCCs at: callee ifAbsent: [ nil ].
+						expectedCC
+							ifNil: [
+								errors add:
+									'L' , lineno printString , ' (@' , fname
+									, '): call to undeclared AOT cold helper @' , callee ]
+							ifNotNil: [
+								callCC = expectedCC ifFalse: [
+									errors add:
+										'L' , lineno printString , ' (@' , fname
+										, '): calling convention mismatch on @' , callee
+										, ' (declared `' , expectedCC , '`, called with `' , callCC , '`)' ] ] ] ] ] ] ]
+]
+
+{ #category : 'private - pass3' }
 LLVMIRVerifierPass3AndSimd class >> verifyAotMethodFunction: fn isWasm: isWasm errors: errors [
 	"Verify safepoints, volatile stackLimit, zero decline sentinel, Tarjan SCC loop guards, and aot_events return checks on one @llvmir_aot_fn_*. Answer `{ directSafepointCount . eventsCallsCount }`."
 
@@ -1148,6 +1291,10 @@ LLVMIRVerifierPass3AndSimd class >> verifyPass3AotOn: mod target: target canonic
 		expectPresent: isWasm
 		errors: errors
 		stats: stats.
+	self
+		verifyAotColdHelperCallingConventionsIn: mod
+		isWasm: isWasm
+		errors: errors.
 
 	"1. @llvmir_aot_exec_closure invariants"
 	(mod funcs includesKey: 'llvmir_aot_exec_closure')

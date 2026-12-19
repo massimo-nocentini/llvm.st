@@ -676,10 +676,11 @@ LLVMAOTSpeculativeInliner >> tryLowerSpeculativeSend: ins rcvr: rcvr ctag: ctag 
 
 { #category : 'private - guards' }
 LLVMAOTSpeculativeInliner >> emitEpochAndClassGuardForSite: picSite ctag: ctag fastBlock: fastBlk fallbackBlock: fallbackBlk [
-	"Emit *vm->aotEpochPtr == speculativeEpoch (!prof 2000:1) followed by ctag == picSite rcvrClassIdx (!prof 2000:1).
-	 `vm->aotEpochPtr` is loaded with `!invariant.load` via `LLVMAOTRuntimeABI >> emitLoadAotEpochPtrOn:vm:layout:`, while dereferencing `*aotEpochPtr` remains a normal non-invariant load."
+	"Emit *vm->aotEpochPtr == speculativeEpoch && ctag == picSite rcvrClassIdx (!prof 2000:1).
+	 `vm->aotEpochPtr` is loaded with `!invariant.load` via `LLVMAOTRuntimeABI >> emitLoadAotEpochPtrOn:vm:layout:`, while dereferencing `*aotEpochPtr` remains a normal non-invariant load.
+	 For native live ORC speculative units (`targetLayout isWasm not` and `speculativeEpoch notNil`), emit a combined explicit widenable guard via `LLVMIRBuilder >> widenableGuard:fastBlock:deoptBlock:` so LLVM's guard/predication/widenable-lowering pipeline can process it cleanly while offline Pass 3 AOT and WebAssembly never emit `@llvm.experimental.widenable.condition`."
 
-	| b tbaaVm epPtr curEp epOk ciChkBlk ciOk |
+	| b tbaaVm epPtr curEp epOk ciOk useWidenable bothOk ciChkBlk |
 	b := self builder.
 	tbaaVm := self module tbaaVmHotStateId.
 	epPtr := LLVMAOTRuntimeABI
@@ -688,6 +689,15 @@ LLVMAOTSpeculativeInliner >> emitEpochAndClassGuardForSite: picSite ctag: ctag f
 		         layout: self targetLayout.
 	curEp := b load: LLVMType i64 from: epPtr align: 8 tbaa: tbaaVm.
 	epOk := b icmp: #eq lhs: curEp rhs: (LLVMValue i64: self lowering speculativeEpoch).
+	useWidenable := self targetLayout isWasm not and: [ self lowering speculativeEpoch notNil ].
+	useWidenable ifTrue: [
+		ciOk := b icmp: #eq lhs: ctag rhs: (LLVMValue i32: picSite rcvrClassIdx).
+		bothOk := b newRegisterPrefixed: 'spec_ok' type: LLVMType i1.
+		b currentBlock addInstruction:
+			bothOk irOperand , ' = select ' , epOk typedOperand , ', '
+			, ciOk typedOperand , ', ' , (LLVMValue i1: 0) typedOperand.
+		^ b widenableGuard: bothOk fastBlock: fastBlk deoptBlock: fallbackBlk ].
+
 	ciChkBlk := self function appendBlock: 'spec_ci'.
 	b condBrLikely: epOk trueBlock: ciChkBlk falseBlock: fallbackBlk.
 

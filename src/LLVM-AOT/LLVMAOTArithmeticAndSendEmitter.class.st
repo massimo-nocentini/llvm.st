@@ -1365,6 +1365,12 @@ LLVMAOTArithmeticAndSendEmitter >> coldHelperAttributes [
 { #category : 'private - send probe helper' }
 LLVMAOTArithmeticAndSendEmitter >> declareColdRuntimeHelperNamed: aNameString returnType: aReturnType paramTypes: aParamTypesArray [
 
+	(LLVMAOTRuntimeABI aotColdHelperNames includes: aNameString) ifTrue: [
+		^ LLVMAOTRuntimeABI
+			  declareAotOnlyColdHelperNamed: aNameString
+			  returnType: aReturnType
+			  paramTypes: aParamTypesArray
+			  on: self module ].
 	^ self module
 		  declareFunction: aNameString
 		  returnType: aReturnType

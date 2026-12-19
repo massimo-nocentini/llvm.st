@@ -13,6 +13,7 @@ Class {
 		'targetTriple',
 		'declarations',
 		'declaredNames',
+		'declaredCallingConvs',
 		'globals',
 		'globalNames',
 		'functions',
@@ -25,7 +26,8 @@ Class {
 		'tbaaSpurHeaderId',
 		'tbaaSpurPayloadId',
 		'unpredictableMetadataId',
-		'invariantLoadMetadataId'
+		'invariantLoadMetadataId',
+		'preserveMostColdHelpers'
 	],
 	#category : 'LLVM-IR',
 	#package : 'LLVM-IR'
@@ -297,26 +299,36 @@ LLVMModule >> declareExternalGlobal: aNameString type: anLLVMType align: alignIn
 ]
 
 { #category : 'declarations' }
-LLVMModule >> declareFunction: aNameString returnType: aReturnType paramTypes: aParamTypesArray [
+LLVMModule >> callingConvForDeclaredFunction: aNameString [
+	"Return the explicit LLVM calling convention string (e.g. 'preserve_mostcc') recorded for a declared external function, or nil for default ccc."
 
-	^ self
-		  declareFunction: aNameString
-		  returnType: aReturnType
-		  paramTypes: aParamTypesArray
-		  attributes: nil
+	| key |
+	declaredCallingConvs ifNil: [ ^ nil ].
+	aNameString ifNil: [ ^ nil ].
+	key := aNameString asString.
+	(key beginsWith: '@') ifTrue: [ key := key allButFirst ].
+	^ declaredCallingConvs at: key ifAbsent: [ nil ]
 ]
 
 { #category : 'declarations' }
-LLVMModule >> declareFunction: aNameString returnType: aReturnType paramTypes: aParamTypesArray attributes: attrStringOrNil [
+LLVMModule >> declareFunction: aNameString callingConv: ccStringOrNil returnType: aReturnType paramTypes: aParamTypesArray attributes: attrStringOrNil [
 
-	| declLine |
+	| declLine hasCC |
 	((declaredNames includes: aNameString) or: [
 		 functions anySatisfy: [ :f | f name = aNameString ] ]) ifTrue: [
 		^ LLVMValue global: aNameString type: LLVMType ptr ].
 	declaredNames add: aNameString.
+	hasCC := ccStringOrNil notNil and: [ ccStringOrNil isNotEmpty ].
+	hasCC ifTrue: [
+		declaredCallingConvs ifNil: [ declaredCallingConvs := Dictionary new ].
+		declaredCallingConvs at: aNameString put: ccStringOrNil ].
 	declLine := String streamContents: [ :s |
+		            s nextPutAll: 'declare '.
+		            hasCC ifTrue: [
+			            s
+				            nextPutAll: ccStringOrNil;
+				            space ].
 		            s
-			            nextPutAll: 'declare ';
 			            nextPutAll: aReturnType irString;
 			            nextPutAll: ' @';
 			            nextPutAll: (LLVMIRPrinter formatIdentifier: aNameString);
@@ -331,6 +343,27 @@ LLVMModule >> declareFunction: aNameString returnType: aReturnType paramTypes: a
 				            nextPutAll: attrStringOrNil ] ].
 	declarations add: declLine.
 	^ LLVMValue global: aNameString type: LLVMType ptr
+]
+
+{ #category : 'declarations' }
+LLVMModule >> declareFunction: aNameString returnType: aReturnType paramTypes: aParamTypesArray [
+
+	^ self
+		  declareFunction: aNameString
+		  returnType: aReturnType
+		  paramTypes: aParamTypesArray
+		  attributes: nil
+]
+
+{ #category : 'declarations' }
+LLVMModule >> declareFunction: aNameString returnType: aReturnType paramTypes: aParamTypesArray attributes: attrStringOrNil [
+
+	^ self
+		  declareFunction: aNameString
+		  callingConv: nil
+		  returnType: aReturnType
+		  paramTypes: aParamTypesArray
+		  attributes: attrStringOrNil
 ]
 
 { #category : 'accessing' }
@@ -385,10 +418,12 @@ LLVMModule >> initialize [
 	context := LLVMContext new.
 	declarations := OrderedCollection new.
 	declaredNames := Set new.
+	declaredCallingConvs := Dictionary new.
 	globals := OrderedCollection new.
 	globalNames := Set new.
 	functions := OrderedCollection new.
-	namedMetadata := OrderedCollection new
+	namedMetadata := OrderedCollection new.
+	preserveMostColdHelpers := false
 ]
 
 { #category : 'accessing' }
@@ -413,6 +448,19 @@ LLVMModule >> name: aString [
 LLVMModule >> namedMetadata [
 
 	^ namedMetadata copy
+]
+
+{ #category : 'accessing' }
+LLVMModule >> preserveMostColdHelpers [
+	"Answer whether the 7 AOT-only cold runtime helpers should be declared and called with preserve_mostcc (fail-closed default: false)."
+
+	^ preserveMostColdHelpers == true
+]
+
+{ #category : 'accessing' }
+LLVMModule >> preserveMostColdHelpers: aBoolean [
+
+	preserveMostColdHelpers := aBoolean == true
 ]
 
 { #category : 'printing' }

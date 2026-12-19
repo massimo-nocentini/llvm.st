@@ -1155,6 +1155,8 @@ LLVMAOTSliceLowering >> lowerMethod: aCompiledMethod [
 		ifNil: [
 			targetLayout isWasm ifTrue: [
 				module targetTriple: 'wasm64-unknown-emscripten' ] ].
+	module preserveMostColdHelpers:
+		(targetLayout preserveMostColdHelpers == true and: [ targetLayout isWasm not ]).
 
 	self forceBailSupport ifTrue: [
 		forceBailGlobal := LLVMAOTRuntimeABI declareForceBailGlobalOn: module ].

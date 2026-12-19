@@ -309,6 +309,79 @@ LLVMIRVerifierTest >> testPass3AotTarjanSccSafepointsEpochGuardsAndMutateReal [
 ]
 
 { #category : 'tests' }
+LLVMIRVerifierTest >> testPass3AotColdHelperCallingConventionStrictVerification [
+	"Wave 2B H3: verifyPass3AotIr: must reject ANY declare/call calling-convention mismatch on the 7 AOT-only cold helpers (e.g. preserve_mostcc declare + ccc call), reject ANY preserve_mostcc on Wasm, and accept matching preserve_mostcc on native and matching ccc on native/Wasm."
+
+	| p3X64 p3Wasm pmMatchIr mismatchSendMissIr mismatchEventsIr wasmPmDeclIr wasmPmCallIr errs |
+	p3X64 := LLVMIRVerifierSelfTests makeMinimalPass3AotForTarget: 'x86_64'.
+	p3Wasm := LLVMIRVerifierSelfTests makeMinimalPass3AotForTarget: 'wasm64'.
+
+	"1. Matching ccc passes on both native and Wasm."
+	self assert: (LLVMIRVerifier verifyPass3AotIr: p3X64 target: 'x86_64' canonicalPath: nil) first isEmpty.
+	self assert: (LLVMIRVerifier verifyPass3AotIr: p3Wasm target: 'wasm64' canonicalPath: nil) first isEmpty.
+
+	"2. Matching preserve_mostcc on native passes."
+	pmMatchIr := (p3X64
+		              copyReplaceAll: 'declare i32 @llvmir_rt_aot_events('
+		              with: 'declare preserve_mostcc i32 @llvmir_rt_aot_events(')
+		             copyReplaceAll: 'call i32 @llvmir_rt_aot_events('
+		             with: 'call preserve_mostcc i32 @llvmir_rt_aot_events('.
+	pmMatchIr := pmMatchIr
+		             copyReplaceAll: 'declare preserve_mostcc i32 @llvmir_rt_aot_events(ptr, ptr, ptr, ptr, i64, i32) cold noinline nounwind'
+		             with: 'declare preserve_mostcc i32 @llvmir_rt_aot_events(ptr, ptr, ptr, ptr, i64, i32) cold noinline nounwind'
+			             , String lf
+			             , 'declare preserve_mostcc i32 @llvmir_rt_aot_send_miss(ptr, ptr, ptr, ptr, i64, i64, i32, i32, i32) cold noinline nounwind'.
+	pmMatchIr := pmMatchIr , String lf
+	             , 'define internal i64 @orc_send_probe_test(ptr %vm, ptr %ip, ptr %sp, ptr %fp, i64 %m) noinline nounwind {' , String lf
+	             , 'entry:' , String lf
+	             , '  %rc = call preserve_mostcc i32 @llvmir_rt_aot_send_miss(ptr %vm, ptr %ip, ptr %sp, ptr %fp, i64 %m, i64 0, i32 1, i32 0, i32 0)' , String lf
+	             , '  ret i64 7' , String lf , '}' , String lf.
+	self
+		assert: (LLVMIRVerifier verifyPass3AotIr: pmMatchIr target: 'x86_64' canonicalPath: nil) first isEmpty.
+
+	"3. Mismatched declare preserve_mostcc + ccc call on @llvmir_rt_aot_send_miss MUST be rejected (C1 regression guard)."
+	mismatchSendMissIr := pmMatchIr
+		                      copyReplaceAll: 'call preserve_mostcc i32 @llvmir_rt_aot_send_miss('
+		                      with: 'call i32 @llvmir_rt_aot_send_miss('.
+	errs := (LLVMIRVerifier verifyPass3AotIr: mismatchSendMissIr target: 'x86_64' canonicalPath: nil) first.
+	self
+		assert: (errs anySatisfy: [ :e |
+				 (e includesSubstring: 'calling convention mismatch') and: [
+					 e includesSubstring: '@llvmir_rt_aot_send_miss' ] ])
+		description: 'Expected CC mismatch rejection on @llvmir_rt_aot_send_miss, got: ' , errs printString.
+
+	"4. Mismatched declare ccc + preserve_mostcc call on @llvmir_rt_aot_events MUST be rejected."
+	mismatchEventsIr := p3X64
+		                    copyReplaceAll: 'call i32 @llvmir_rt_aot_events('
+		                    with: 'call preserve_mostcc i32 @llvmir_rt_aot_events('.
+	errs := (LLVMIRVerifier verifyPass3AotIr: mismatchEventsIr target: 'x86_64' canonicalPath: nil) first.
+	self
+		assert: (errs anySatisfy: [ :e |
+				 (e includesSubstring: 'calling convention mismatch') and: [
+					 e includesSubstring: '@llvmir_rt_aot_events' ] ])
+		description: 'Expected CC mismatch rejection on @llvmir_rt_aot_events, got: ' , errs printString.
+
+	"5. WebAssembly MUST reject ANY preserve_mostcc on declarations or call sites."
+	wasmPmDeclIr := (p3Wasm
+		                 copyReplaceAll: 'declare i32 @llvmir_rt_aot_events('
+		                 with: 'declare preserve_mostcc i32 @llvmir_rt_aot_events(')
+		                copyReplaceAll: 'call i32 @llvmir_rt_aot_events('
+		                with: 'call preserve_mostcc i32 @llvmir_rt_aot_events('.
+	errs := (LLVMIRVerifier verifyPass3AotIr: wasmPmDeclIr target: 'wasm64' canonicalPath: nil) first.
+	self
+		assert: (errs anySatisfy: [ :e | e includesSubstring: 'forbidden `preserve_mostcc` on WebAssembly' ])
+		description: 'Expected Wasm preserve_mostcc declaration rejection, got: ' , errs printString.
+
+	wasmPmCallIr := p3Wasm
+		                copyReplaceAll: 'call i32 @llvmir_rt_aot_events('
+		                with: 'call preserve_mostcc i32 @llvmir_rt_aot_events('.
+	errs := (LLVMIRVerifier verifyPass3AotIr: wasmPmCallIr target: 'wasm64' canonicalPath: nil) first.
+	self
+		assert: (errs anySatisfy: [ :e | e includesSubstring: 'forbidden `preserve_mostcc` in WebAssembly' ])
+		description: 'Expected Wasm preserve_mostcc call rejection, got: ' , errs printString
+]
+
+{ #category : 'tests' }
 LLVMIRVerifierTest >> testPass3StripMinedInnerAllowsReassocContractAndRejectsPoisonFastMath [
 	"Wave 2A H3: strip-mined inner loops permit ONLY `reassoc`/`contract` on FP binary ops (`fadd`/`fsub`/`fmul`/`fdiv`) while rejecting `fast`/`nnan`/`ninf`/`nsz`/`arcp`/`afn` and all flags on non-binary ops."
 

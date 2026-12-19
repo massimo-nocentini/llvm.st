@@ -509,7 +509,7 @@ LLVMIRMetadataAndIntrinsicsTest >> testBatchProfileCompilerAndPass3VerifierWithT
 		self assert: (ir includesSubstring: '!{i8 0, i8 2}').
 		self assert: (ir includesSubstring: (targetName = 'wasm64'
 				  ifTrue: [ 'declare i32 @llvmir_aot_is_bitxor_sel(ptr, i64) cold noinline memory(readwrite, argmem: none)' ]
-				  ifFalse: [ 'declare i32 @llvmir_aot_is_bitxor_sel(ptr, i64) cold noinline nounwind memory(readwrite, argmem: none)' ])).
+				  ifFalse: [ 'declare preserve_mostcc i32 @llvmir_aot_is_bitxor_sel(ptr, i64) cold noinline nounwind memory(readwrite, argmem: none)' ])).
 
 		res := LLVMIRVerifier
 			       verifyPass3AotIr: ir
@@ -529,7 +529,7 @@ LLVMIRMetadataAndIntrinsicsTest >> testBatchProfileCompilerAndPass3VerifierWithT
 { #category : 'tests' }
 LLVMIRMetadataAndIntrinsicsTest >> testSmallIntegerBoundaryOverflowSemanticsInIRAndLiveOrc [
 
-	| cls addCm subCm mulCm addIr subIr mulIr engine insts |
+	| cls addCm subCm mulCm addIr subIr mulIr engine wasEnabled insts |
 	cls := self newTempClassNamed: #LLVMSmiBoundaryFixture slots: #(  ).
 	cls compile: 'addA: a b: b ^ a + b'.
 	cls compile: 'subA: a b: b ^ a - b'.
@@ -566,9 +566,11 @@ LLVMIRMetadataAndIntrinsicsTest >> testSmallIntegerBoundaryOverflowSemanticsInIR
 	"When live LLVMOrcPlugin is present, execute exact 61-bit Spur64 SmallInteger boundary cases!"
 	LLVMOrcEngine isAvailable ifFalse: [ ^ self ].
 	engine := LLVMOrcEngine new.
+	wasEnabled := engine isEnabled.
 	insts := OrderedCollection new.
 	[
 		| obj maxV minV |
+		engine enable.
 		{ addCm. subCm. mulCm } do: [ :cm |
 			insts add: (engine compileAndInstall: cm) ].
 		obj := cls new.
@@ -608,6 +610,7 @@ LLVMIRMetadataAndIntrinsicsTest >> testSmallIntegerBoundaryOverflowSemanticsInIR
 		self assert: (insts allSatisfy: [ :im | im hits >= 1 ]) ]
 		ensure: [
 			insts do: [ :im | [ im unit retire ] on: Error do: [ :ex | ] ].
+			[ engine enable: wasEnabled ] on: Error do: [ :ignore | ].
 			engine uninstallSystemHooks ]
 ]
 
@@ -620,6 +623,7 @@ LLVMIRMetadataAndIntrinsicsTest >> testSoundRuntimeABIMetadataAndHelperMemoryAtt
 
 	nativeMod := LLVMModule named: 'abi_soundness_native'.
 	nativeMod targetTriple: 'x86_64-unknown-linux-gnu'.
+	nativeMod preserveMostColdHelpers: true.
 	wasmMod := LLVMModule named: 'abi_soundness_wasm'.
 	wasmMod targetTriple: 'wasm64-unknown-emscripten'.
 
@@ -665,9 +669,9 @@ LLVMIRMetadataAndIntrinsicsTest >> testSoundRuntimeABIMetadataAndHelperMemoryAtt
 	nativeIr := nativeMod printIR.
 	wasmIr := wasmMod printIR.
 
-	"1. Sound memory(...) on llvmir_aot_is_bitxor_sel: NOT memory(read), YES memory(readwrite, argmem: none)."
+	"1. Sound memory(...) on llvmir_aot_is_bitxor_sel: NOT memory(read), YES memory(readwrite, argmem: none), preserve_mostcc on native only."
 	self assert: (nativeIr includesSubstring:
-		 'declare i32 @llvmir_aot_is_bitxor_sel(ptr, i64) cold noinline nounwind memory(readwrite, argmem: none)').
+		 'declare preserve_mostcc i32 @llvmir_aot_is_bitxor_sel(ptr, i64) cold noinline nounwind memory(readwrite, argmem: none)').
 	self assert: (wasmIr includesSubstring:
 		 'declare i32 @llvmir_aot_is_bitxor_sel(ptr, i64) cold noinline memory(readwrite, argmem: none)').
 	self deny: (nativeIr includesSubstring: 'memory(read)').

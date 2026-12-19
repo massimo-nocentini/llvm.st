@@ -13,6 +13,26 @@ Class {
 }
 
 { #category : 'declarations' }
+LLVMAOTRuntimeABI class >> aotColdHelperCallingConvFor: anLLVMModule [
+	"Return 'preserve_mostcc' ONLY when anLLVMModule explicitly enables preserveMostColdHelpers and is not WebAssembly; fail closed to nil (standard ccc) otherwise."
+
+	(anLLVMModule notNil and: [
+		 (self isWasmModule: anLLVMModule) not and: [
+			 anLLVMModule preserveMostColdHelpers == true ] ]) ifTrue: [
+		^ 'preserve_mostcc' ].
+	^ nil
+]
+
+{ #category : 'constants' }
+LLVMAOTRuntimeABI class >> aotColdHelperNames [
+	"The exact 7 AOT-only cold runtime helpers that use preserve_mostcc on native Clang x86-64/AArch64 (NEVER helpers shared with Pass 1/Pass 2 stencils)."
+
+	^ #( 'llvmir_rt_aot_events' 'llvmir_rt_aot_prim' 'llvmir_rt_aot_send_miss'
+	     'llvmir_rt_aot_tierup_jit' 'llvmir_aot_verify_ksel'
+	     'llvmir_aot_try_adopt_word_ci' 'llvmir_aot_is_bitxor_sel' )
+]
+
+{ #category : 'declarations' }
 LLVMAOTRuntimeABI class >> coldHelperAttributesFor: anLLVMModule [
 
 	^ (self isWasmModule: anLLVMModule)
@@ -24,7 +44,7 @@ LLVMAOTRuntimeABI class >> coldHelperAttributesFor: anLLVMModule [
 LLVMAOTRuntimeABI class >> declareAotEventsOn: anLLVMModule [
 
 	^ self
-		  declareColdHelperNamed: 'llvmir_rt_aot_events'
+		  declareAotOnlyColdHelperNamed: 'llvmir_rt_aot_events'
 		  returnType: LLVMType i32
 		  paramTypes: {
 				  LLVMType ptr.
@@ -40,7 +60,7 @@ LLVMAOTRuntimeABI class >> declareAotEventsOn: anLLVMModule [
 LLVMAOTRuntimeABI class >> declareAotSendMissOn: anLLVMModule [
 
 	^ self
-		  declareColdHelperNamed: 'llvmir_rt_aot_send_miss'
+		  declareAotOnlyColdHelperNamed: 'llvmir_rt_aot_send_miss'
 		  returnType: LLVMType i32
 		  paramTypes: {
 				  LLVMType ptr.
@@ -502,6 +522,33 @@ LLVMAOTRuntimeABI class >> emitDirectBailoutOn: builder vm: vmArg fp: fpArg spBa
 ]
 
 { #category : 'private' }
+LLVMAOTRuntimeABI class >> declareAotOnlyColdHelperNamed: aNameString returnType: aReturnType paramTypes: aParamTypesArray extraAttributes: extraAttrsOrNil on: anLLVMModule [
+
+	| baseAttrs fullAttrs |
+	baseAttrs := self coldHelperAttributesFor: anLLVMModule.
+	fullAttrs := (extraAttrsOrNil notNil and: [ extraAttrsOrNil isNotEmpty ])
+		             ifTrue: [ baseAttrs , ' ' , extraAttrsOrNil ]
+		             ifFalse: [ baseAttrs ].
+	^ anLLVMModule
+		  declareFunction: aNameString
+		  callingConv: (self aotColdHelperCallingConvFor: anLLVMModule)
+		  returnType: aReturnType
+		  paramTypes: aParamTypesArray
+		  attributes: fullAttrs
+]
+
+{ #category : 'private' }
+LLVMAOTRuntimeABI class >> declareAotOnlyColdHelperNamed: aNameString returnType: aReturnType paramTypes: aParamTypesArray on: anLLVMModule [
+
+	^ self
+		  declareAotOnlyColdHelperNamed: aNameString
+		  returnType: aReturnType
+		  paramTypes: aParamTypesArray
+		  extraAttributes: nil
+		  on: anLLVMModule
+]
+
+{ #category : 'private' }
 LLVMAOTRuntimeABI class >> declareColdHelperNamed: aNameString returnType: aReturnType paramTypes: aParamTypesArray extraAttributes: extraAttrsOrNil on: anLLVMModule [
 
 	| baseAttrs fullAttrs |
@@ -546,7 +593,7 @@ LLVMAOTRuntimeABI class >> resolveE0CC: ccSymbolOrNil on: anLLVMModule [
 LLVMAOTRuntimeABI class >> declareAotPrimOn: anLLVMModule [
 
 	^ self
-		  declareColdHelperNamed: 'llvmir_rt_aot_prim'
+		  declareAotOnlyColdHelperNamed: 'llvmir_rt_aot_prim'
 		  returnType: LLVMType i32
 		  paramTypes: {
 				  LLVMType ptr.
@@ -563,7 +610,7 @@ LLVMAOTRuntimeABI class >> declareAotPrimOn: anLLVMModule [
 LLVMAOTRuntimeABI class >> declareAotTierupJitOn: anLLVMModule [
 
 	^ self
-		  declareColdHelperNamed: 'llvmir_rt_aot_tierup_jit'
+		  declareAotOnlyColdHelperNamed: 'llvmir_rt_aot_tierup_jit'
 		  returnType: LLVMType i32
 		  paramTypes: {
 				  LLVMType ptr.
@@ -684,7 +731,7 @@ LLVMAOTRuntimeABI class >> declareIsBitXorSelOn: anLLVMModule [
 	 - SOUND memory(readwrite, argmem: none): ignores `st` (`(void)st;`) and never reads or writes `%vm` directly or indirectly."
 
 	^ self
-		  declareColdHelperNamed: 'llvmir_aot_is_bitxor_sel'
+		  declareAotOnlyColdHelperNamed: 'llvmir_aot_is_bitxor_sel'
 		  returnType: LLVMType i32
 		  paramTypes: {
 				  LLVMType ptr.
@@ -752,7 +799,7 @@ LLVMAOTRuntimeABI class >> declareOverflowOn: anLLVMModule [
 LLVMAOTRuntimeABI class >> declareTryAdoptWordCiOn: anLLVMModule [
 
 	^ self
-		  declareColdHelperNamed: 'llvmir_aot_try_adopt_word_ci'
+		  declareAotOnlyColdHelperNamed: 'llvmir_aot_try_adopt_word_ci'
 		  returnType: LLVMType i32
 		  paramTypes: {
 				  LLVMType ptr.
@@ -764,7 +811,7 @@ LLVMAOTRuntimeABI class >> declareTryAdoptWordCiOn: anLLVMModule [
 LLVMAOTRuntimeABI class >> declareVerifyKselOn: anLLVMModule [
 
 	^ self
-		  declareColdHelperNamed: 'llvmir_aot_verify_ksel'
+		  declareAotOnlyColdHelperNamed: 'llvmir_aot_verify_ksel'
 		  returnType: LLVMType i32
 		  paramTypes: {
 				  LLVMType ptr.

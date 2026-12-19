@@ -1190,21 +1190,63 @@ LLVMOrcEngine >> handleSessionStartUp [
 { #category : 'querying' }
 LLVMOrcEngine >> info [
 
-	| arr |
+	| arr dict |
 	arr := self primitiveInfo.
 	arr ifNil: [
 		LLVMOrcError
 			signalPrimitive: 'primitiveInfo'
 			errorCode: nil
 			pluginMessage: 'LLVMOrcPlugin is not available in this VM' ].
-	^ Dictionary new
-		  at: #abiVersion put: (arr at: 1);
-		  at: #llvmVersion put: (arr at: 2);
-		  at: #hostTriple put: (arr at: 3);
-		  at: #hostCpu put: (arr at: 4);
-		  at: #hostFeatures put: (arr at: 5);
-		  at: #enabled put: (arr at: 6);
-		  yourself
+	dict := Dictionary new
+		        at: #abiVersion put: (arr at: 1);
+		        at: #llvmVersion put: (arr at: 2);
+		        at: #hostTriple put: (arr at: 3);
+		        at: #hostCpu put: (arr at: 4);
+		        at: #hostFeatures put: (arr at: 5);
+		        at: #enabled put: (arr at: 6);
+		        yourself.
+	arr size >= 7 ifTrue: [ dict at: #pipeline put: (arr at: 7) ].
+	arr size >= 8 ifTrue: [ dict at: #hotColdSplit put: (arr at: 8) == true ].
+	arr size >= 9 ifTrue: [
+		dict at: #preserveMostColdHelpers put: (arr at: 9) == true ].
+	^ dict
+]
+
+{ #category : 'controlling' }
+LLVMOrcEngine >> hotColdSplitEnabled [
+	"Answer whether LLVM HotColdSplittingPass is enabled in LLVMOrcPlugin (default true at -O2/-O3)."
+
+	self isAvailable ifFalse: [ ^ false ].
+	^ self info at: #hotColdSplit ifAbsent: [ false ]
+]
+
+{ #category : 'controlling' }
+LLVMOrcEngine >> hotColdSplitEnabled: aBoolean [
+
+	^ self setOption: 'hotColdSplit' value: aBoolean == true
+]
+
+{ #category : 'controlling' }
+LLVMOrcEngine >> pipelineMode [
+	"Answer the active LLVMOrcPlugin PassBuilder pipeline mode ('spur64' or 'default')."
+
+	self isAvailable ifFalse: [ ^ 'unavailable' ].
+	^ self info at: #pipeline ifAbsent: [ 'default' ]
+]
+
+{ #category : 'controlling' }
+LLVMOrcEngine >> pipelineMode: aModeStringOrSymbol [
+	"Select the LLVMOrcPlugin PassBuilder optimization pipeline ('spur64' or 'default')."
+
+	^ self setOption: 'pipeline' value: aModeStringOrSymbol asString
+]
+
+{ #category : 'querying' }
+LLVMOrcEngine >> preserveMostColdHelpers [
+	"Answer whether the running VM compiled the 7 AOT-only cold helpers with preserve_mostcc."
+
+	self isAvailable ifFalse: [ ^ false ].
+	^ self info at: #preserveMostColdHelpers ifAbsent: [ false ]
 ]
 
 { #category : 'initialization' }
@@ -3227,7 +3269,16 @@ LLVMOrcEngine >> statusReport [
 				  nextPutAll: (info at: #hostCpu ifAbsent: [ '?' ]) asString;
 				  nextPutAll: ' (';
 				  nextPutAll: (info at: #hostTriple ifAbsent: [ '?' ]) asString;
-				  nextPut: $); lf ].
+				  nextPut: $); lf.
+			  (info includesKey: #pipeline) ifTrue: [
+				  s
+					  nextPutAll: '  pipeline: ';
+					  nextPutAll: (info at: #pipeline ifAbsent: [ 'default' ]) asString;
+					  nextPutAll: ', hotColdSplit: ';
+					  print: (info at: #hotColdSplit ifAbsent: [ false ]);
+					  nextPutAll: ', preserveMostColdHelpers: ';
+					  print: (info at: #preserveMostColdHelpers ifAbsent: [ false ]);
+					  lf ] ].
 		  stats ifNotNil: [
 			  s
 				  nextPutAll: '  units: active='; print: (stats at: #activeUnits ifAbsent: [ 0 ]);
@@ -3329,11 +3380,17 @@ LLVMOrcEngine >> useSpeculativePicFeedback: aBoolean [
 LLVMOrcEngine >> vmLayout [
 
 	^ self lock critical: [
-		  | layout |
+		  | layout info |
 		  (cachedLayout notNil and: [ cachedLayoutSession == Smalltalk session ]) ifTrue: [
 			  ^ cachedLayout ].
 		  layout := LLVMTargetLayout fromPrimitiveResult: self primitiveVMLayout.
 		  layout validateStrictLiveLayout.
+		  info := [ self info ] on: Error do: [ :ignore | nil ].
+		  info ifNotNil: [
+			  (info at: #hostTriple ifAbsent: [ nil ]) ifNotNil: [ :tr |
+				  tr isNotEmpty ifTrue: [ layout targetTriple: tr ] ].
+			  layout preserveMostColdHelpers:
+				  (info at: #preserveMostColdHelpers ifAbsent: [ false ]) == true ].
 		  cachedLayout := layout.
 		  cachedLayoutSession := Smalltalk session.
 		  cachedLayout ]

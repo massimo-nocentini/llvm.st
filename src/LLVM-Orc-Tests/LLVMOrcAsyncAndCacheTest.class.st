@@ -650,10 +650,12 @@ LLVMOrcAsyncAndCacheTest >> testOlderPluginFallbackToSyncCompile [
 { #category : 'tests - live' }
 LLVMOrcAsyncAndCacheTest >> testPerfAndGdbOptionsToggle [
 
-	| cls cm lowering artifact unit |
+	| cls cm lowering artifact unit prevEnabled |
 	self skipUnlessAsyncPluginAvailable.
 	unit := nil.
+	prevEnabled := engine isEnabled.
 	[
+		engine enable.
 		"Before the first JIT compilation in a fresh VM session, toggling perf/gdb succeeds;
 		 if an earlier test already initialized LLJIT, post-init rejection is verified below."
 		[
@@ -684,7 +686,8 @@ LLVMOrcAsyncAndCacheTest >> testPerfAndGdbOptionsToggle [
 		ensure: [
 			unit ifNotNil: [ [ unit retire ] on: Error do: [ :ignore | ] ].
 			[ engine enablePerfSupport: false ] on: Error do: [ :ignore | ].
-			[ engine enableGdbSupport: false ] on: Error do: [ :ignore | ] ]
+			[ engine enableGdbSupport: false ] on: Error do: [ :ignore | ].
+			[ engine enable: prevEnabled ] on: Error do: [ :ignore | ] ]
 ]
 
 { #category : 'tests - unit' }

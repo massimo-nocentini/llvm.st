@@ -104,6 +104,10 @@ LLVMIRPrinter >> printFunction: anLLVMFunction on: aStream [
 		aStream
 			nextPutAll: anLLVMFunction linkage;
 			space ].
+	(anLLVMFunction callingConv notNil and: [ anLLVMFunction callingConv isNotEmpty ]) ifTrue: [
+		aStream
+			nextPutAll: anLLVMFunction callingConv;
+			space ].
 	aStream
 		nextPutAll: anLLVMFunction returnType irString;
 		nextPutAll: ' @';

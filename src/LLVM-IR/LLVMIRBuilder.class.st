@@ -220,16 +220,42 @@ LLVMIRBuilder >> call: fnNameOrValue returnType: aReturnType args: argsArray [
 { #category : 'calls' }
 LLVMIRBuilder >> call: fnNameOrValue returnType: aReturnType args: argsArray name: prefixString [
 
-	| calleeStr |
+	| calleeStr cc |
 	calleeStr := fnNameOrValue isString
 		             ifTrue: [ '@' , (LLVMIRPrinter formatIdentifier: fnNameOrValue) ]
-		             ifFalse: [ fnNameOrValue irOperand ].
+		             ifFalse: [
+			             (fnNameOrValue respondsTo: #irOperand)
+				             ifTrue: [ fnNameOrValue irOperand ]
+				             ifFalse: [ '@' , (LLVMIRPrinter formatIdentifier: fnNameOrValue name) ] ].
+	cc := self callingConvForCallee: fnNameOrValue.
 	^ self
 		  emitCallTarget: calleeStr
+		  callingConv: cc
 		  signatureType: nil
 		  returnType: aReturnType
 		  args: argsArray
 		  name: prefixString
+]
+
+{ #category : 'private' }
+LLVMIRBuilder >> callingConvForCallee: fnNameOrValue [
+
+	| mod fnName |
+	fnNameOrValue ifNil: [ ^ nil ].
+	(fnNameOrValue respondsTo: #callingConv) ifTrue: [
+		| directCc |
+		directCc := fnNameOrValue callingConv.
+		(directCc notNil and: [ directCc isNotEmpty ]) ifTrue: [ ^ directCc ] ].
+	mod := currentBlock ifNotNil: [ self currentModule ].
+	(mod notNil and: [ mod respondsTo: #callingConvForDeclaredFunction: ]) ifFalse: [ ^ nil ].
+	fnName := fnNameOrValue isString
+		          ifTrue: [ fnNameOrValue ]
+		          ifFalse: [
+			          ((fnNameOrValue respondsTo: #kind) and: [ fnNameOrValue kind == #global ])
+				          ifTrue: [ fnNameOrValue name ]
+				          ifFalse: [ nil ] ].
+	fnName ifNil: [ ^ nil ].
+	^ mod callingConvForDeclaredFunction: fnName
 ]
 
 { #category : 'calls' }
@@ -474,9 +500,9 @@ LLVMIRBuilder >> currentModule [
 ]
 
 { #category : 'private' }
-LLVMIRBuilder >> emitCallTarget: calleeStr signatureType: fnTypeOrNil returnType: aReturnType args: argsArray name: prefixString [
+LLVMIRBuilder >> emitCallTarget: calleeStr callingConv: ccOrNil signatureType: fnTypeOrNil returnType: aReturnType args: argsArray name: prefixString [
 
-	| argStr typeStr line reg |
+	| argStr typeStr ccPrefix line reg |
 	argStr := String streamContents: [ :s |
 		          argsArray withIndexDo: [ :arg :i |
 			          i > 1 ifTrue: [ s nextPutAll: ', ' ].
@@ -484,15 +510,30 @@ LLVMIRBuilder >> emitCallTarget: calleeStr signatureType: fnTypeOrNil returnType
 	typeStr := fnTypeOrNil
 		           ifNil: [ aReturnType irString ]
 		           ifNotNil: [ fnTypeOrNil irString ].
+	ccPrefix := (ccOrNil notNil and: [ ccOrNil isNotEmpty ])
+		            ifTrue: [ ccOrNil , ' ' ]
+		            ifFalse: [ '' ].
 	aReturnType isVoid ifTrue: [
-		line := 'call ' , typeStr , ' ' , calleeStr , '(' , argStr , ')'.
+		line := 'call ' , ccPrefix , typeStr , ' ' , calleeStr , '(' , argStr , ')'.
 		currentBlock addInstruction: line.
 		^ nil ].
 	reg := self newRegisterPrefixed: prefixString type: aReturnType.
-	line := reg irOperand , ' = call ' , typeStr , ' ' , calleeStr , '('
+	line := reg irOperand , ' = call ' , ccPrefix , typeStr , ' ' , calleeStr , '('
 	        , argStr , ')'.
 	currentBlock addInstruction: line.
 	^ reg
+]
+
+{ #category : 'private' }
+LLVMIRBuilder >> emitCallTarget: calleeStr signatureType: fnTypeOrNil returnType: aReturnType args: argsArray name: prefixString [
+
+	^ self
+		  emitCallTarget: calleeStr
+		  callingConv: nil
+		  signatureType: fnTypeOrNil
+		  returnType: aReturnType
+		  args: argsArray
+		  name: prefixString
 ]
 
 { #category : 'intrinsics' }
@@ -1552,6 +1593,32 @@ LLVMIRBuilder >> vectorReduceFAdd: vecValue start: startScalarValue [
 				  startVal.
 				  vecValue }
 		  name: 'vrfadd'
+]
+
+{ #category : 'intrinsics' }
+LLVMIRBuilder >> widenableCondition [
+	"Emit `call i1 @llvm.experimental.widenable.condition()`, declaring the intrinsic once on the current module."
+
+	^ self
+		  callIntrinsic: 'llvm.experimental.widenable.condition'
+		  returnType: LLVMType i1
+		  paramTypes: #()
+		  args: #()
+		  name: 'wc'
+]
+
+{ #category : 'terminators' }
+LLVMIRBuilder >> widenableGuard: condI1Value fastBlock: fastBlk deoptBlock: deoptBlk [
+	"Emit an explicit LLVM widenable guard branch (`%wc = call i1 @llvm.experimental.widenable.condition()`, `%wg = and i1 %cond, %wc`, `br i1 %wg, label %fastBlk, label %deoptBlk, !prof !<likely>`)."
+
+	| wc wg |
+	(condI1Value notNil and: [ condI1Value type = LLVMType i1 ]) ifFalse: [
+		self error:
+			'widenableGuard:fastBlock:deoptBlock: requires an i1 operand, got '
+			, (condI1Value ifNil: [ 'nil' ] ifNotNil: [ condI1Value type irString ]) ].
+	wc := self widenableCondition.
+	wg := self and: condI1Value and: wc name: 'wg'.
+	self condBrLikely: wg trueBlock: fastBlk falseBlock: deoptBlk
 ]
 
 { #category : 'bitwise' }

@@ -646,10 +646,10 @@ LLVMIRBuilderTest >> testSliceLoweringSendsAndReturns [
 	self assert: art flags equals: 4.
 	self assert:
 		(ir includesSubstring:
-			 'declare i32 @llvmir_rt_aot_send_miss(ptr, ptr, ptr, ptr, i64, i64, i32, i32, i32) cold noinline nounwind').
+			 'declare preserve_mostcc i32 @llvmir_rt_aot_send_miss(ptr, ptr, ptr, ptr, i64, i64, i32, i32, i32) cold noinline nounwind').
 	self assert: (ir includesSubstring: 'define internal i64 @orc_send_probe(').
 	self assert: (ir includesSubstring: 'call i64 @orc_send_probe(').
-	self assert: (ir includesSubstring: 'call i32 @llvmir_rt_aot_send_miss(').
+	self assert: (ir includesSubstring: 'call preserve_mostcc i32 @llvmir_rt_aot_send_miss(').
 	self assert: (ir includesSubstring: 'getelementptr inbounds i8, ptr %fp, i64 -22').
 	self assert: (ir includesSubstring: 'load ptr, ptr %fp, align 8').
 	self assert: (ir includesSubstring: 'icmp ne ptr %').
@@ -691,7 +691,7 @@ LLVMIRBuilderTest >> testSliceLoweringSumToIR [
 	self assert: (ir includesSubstring: expectedSig).
 	self assert: (ir includesSubstring: '@llvm.sadd.with.overflow.i64').
 	self assert: (ir includesSubstring: 'load volatile ptr, ptr ').
-	self assert: (ir includesSubstring: 'call i32 @llvmir_rt_aot_events(').
+	self assert: (ir includesSubstring: 'call preserve_mostcc i32 @llvmir_rt_aot_events(').
 	self assert: (ir includesSubstring: 'call void @llvmir_rt_return(').
 	self assert: (ir includesSubstring: 'switch i32 ').
 	self assert: (ir includesSubstring: '!llvmir.aot.entries = !{!').

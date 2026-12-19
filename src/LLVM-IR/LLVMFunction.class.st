@@ -9,6 +9,7 @@ Class {
 		'context',
 		'name',
 		'linkage',
+		'callingConv',
 		'returnType',
 		'paramTypes',
 		'paramNames',
@@ -79,6 +80,18 @@ LLVMFunction >> blocks [
 ]
 
 { #category : 'accessing' }
+LLVMFunction >> callingConv [
+
+	^ callingConv
+]
+
+{ #category : 'accessing' }
+LLVMFunction >> callingConv: aCallingConvStringOrNil [
+
+	callingConv := aCallingConvStringOrNil
+]
+
+{ #category : 'accessing' }
 LLVMFunction >> context [
 
 	^ context
@@ -91,6 +104,7 @@ LLVMFunction >> initializeNamed: aName returnType: aRetType paramTypes: aParamTy
 	context := LLVMContext new.
 	name := aName.
 	linkage := nil.
+	callingConv := nil.
 	returnType := aRetType.
 	paramTypes := aParamTypes asArray.
 	paramNames := aParamNames asArray.

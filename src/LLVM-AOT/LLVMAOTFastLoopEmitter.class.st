@@ -438,21 +438,7 @@ LLVMAOTFastLoopEmitter >> emitEventsHeartbeatCallAtPc: pcOffset methodValue: cur
 { #category : 'private - helpers' }
 LLVMAOTFastLoopEmitter >> declareFastLoopAotEvents [
 
-	| attrs |
-	attrs := (self targetLayout isWasm or: [ LLVMAOTRuntimeABI isWasmModule: self module ])
-		         ifTrue: [ 'cold noinline' ]
-		         ifFalse: [ 'cold noinline nounwind' ].
-	self module
-		declareFunction: 'llvmir_rt_aot_events'
-		returnType: LLVMType i32
-		paramTypes: {
-				LLVMType ptr.
-				LLVMType ptr.
-				LLVMType ptr.
-				LLVMType ptr.
-				LLVMType i64.
-				LLVMType i32 }
-		attributes: attrs
+	^ LLVMAOTRuntimeABI declareAotEventsOn: self module
 ]
 
 { #category : 'private - helpers' }

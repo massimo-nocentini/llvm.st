@@ -46,7 +46,8 @@ Class {
 		'targetDataLayout',
 		'address32',
 		'callingConventionName',
-		'isWasm'
+		'isWasm',
+		'preserveMostColdHelpers'
 	],
 	#category : 'LLVM-IR',
 	#package : 'LLVM-IR'
@@ -63,6 +64,7 @@ LLVMTargetLayout class >> defaultNativeAArch64DarwinNoJIT [
 		  callingConventionName: 'preserve_nonecc';
 		  isWasm: false;
 		  address32: false;
+		  preserveMostColdHelpers: true;
 		  yourself
 ]
 
@@ -77,6 +79,7 @@ LLVMTargetLayout class >> defaultNativeAArch64DarwinWithJIT [
 		  callingConventionName: 'preserve_nonecc';
 		  isWasm: false;
 		  address32: false;
+		  preserveMostColdHelpers: true;
 		  yourself
 ]
 
@@ -91,6 +94,7 @@ LLVMTargetLayout class >> defaultNativeAArch64LinuxNoJIT [
 		  callingConventionName: 'preserve_nonecc';
 		  isWasm: false;
 		  address32: false;
+		  preserveMostColdHelpers: true;
 		  yourself
 ]
 
@@ -105,6 +109,7 @@ LLVMTargetLayout class >> defaultNativeAArch64LinuxWithJIT [
 		  callingConventionName: 'preserve_nonecc';
 		  isWasm: false;
 		  address32: false;
+		  preserveMostColdHelpers: true;
 		  yourself
 ]
 
@@ -118,6 +123,7 @@ LLVMTargetLayout class >> defaultNativeX86_64DarwinNoJIT [
 		  callingConventionName: 'ghccc';
 		  isWasm: false;
 		  address32: false;
+		  preserveMostColdHelpers: true;
 		  yourself
 ]
 
@@ -131,6 +137,7 @@ LLVMTargetLayout class >> defaultNativeX86_64DarwinWithJIT [
 		  callingConventionName: 'ghccc';
 		  isWasm: false;
 		  address32: false;
+		  preserveMostColdHelpers: true;
 		  yourself
 ]
 
@@ -144,6 +151,7 @@ LLVMTargetLayout class >> defaultNativeX86_64LinuxNoJIT [
 		  callingConventionName: 'ghccc';
 		  isWasm: false;
 		  address32: false;
+		  preserveMostColdHelpers: true;
 		  yourself
 ]
 
@@ -157,6 +165,7 @@ LLVMTargetLayout class >> defaultNativeX86_64LinuxWithJIT [
 		  callingConventionName: 'ghccc';
 		  isWasm: false;
 		  address32: false;
+		  preserveMostColdHelpers: true;
 		  yourself
 ]
 
@@ -164,7 +173,7 @@ LLVMTargetLayout class >> defaultNativeX86_64LinuxWithJIT [
 LLVMTargetLayout class >> defaultNativeX86_64NoJIT [
 	"Exact Spur64 LLVMIRHotState offsets matching pharo-vm/src/llvmir/src/runtime_bridge.inc without LLVM_IR_JIT."
 
-	^ self fromPrimitiveResult: {
+	^ (self fromPrimitiveResult: {
 			  #( 1 8 0 1 0 400 48 64
 			     40 0 16 8 24 48
 			     192 200 208 216 224
@@ -173,14 +182,16 @@ LLVMTargetLayout class >> defaultNativeX86_64NoJIT [
 			     280 348 16rFFFFFFFF
 			     7 64 ).
 			  #( 'llvmir_rt_aot_events' 'llvmir_rt_aot_send_miss' 'llvmir_rt_return'
-			     'llvmir_rt_generic' 'llvmir_aot_force_bail' ) }
+			     'llvmir_rt_generic' 'llvmir_aot_force_bail' ) })
+		  preserveMostColdHelpers: true;
+		  yourself
 ]
 
 { #category : 'instance creation' }
 LLVMTargetLayout class >> defaultNativeX86_64WithJIT [
 	"Exact Spur64 LLVMIRHotState offsets matching pharo-vm/src/llvmir/src/runtime_bridge.inc with LLVM_IR_JIT + LLVM_IR_AOT."
 
-	^ self fromPrimitiveResult: {
+	^ (self fromPrimitiveResult: {
 			  #( 1 8 1 1 0 520 48 64
 			     40 0 16 8 24 48
 			     192 200 208 216 224
@@ -189,7 +200,9 @@ LLVMTargetLayout class >> defaultNativeX86_64WithJIT [
 			     280 468 16rFFFFFFFF
 			     7 64 ).
 			  #( 'llvmir_rt_aot_events' 'llvmir_rt_aot_send_miss' 'llvmir_rt_return'
-			     'llvmir_rt_generic' 'llvmir_aot_force_bail' ) }
+			     'llvmir_rt_generic' 'llvmir_aot_force_bail' ) })
+		  preserveMostColdHelpers: true;
+		  yourself
 ]
 
 { #category : 'instance creation' }
@@ -209,6 +222,7 @@ LLVMTargetLayout class >> defaultWasm64EmscriptenAddress32: aBoolean [
 		  callingConventionName: 'ccc';
 		  isWasm: true;
 		  address32: aBoolean == true;
+		  preserveMostColdHelpers: false;
 		  yourself
 ]
 
@@ -481,7 +495,8 @@ LLVMTargetLayout >> initializeFromInts: ints symbolNames: syms [
 	symbolNameSet := symbolNames asSet.
 	address32 := false.
 	isWasm := nil.
-	callingConventionName := nil
+	callingConventionName := nil.
+	preserveMostColdHelpers := false
 ]
 
 { #category : 'accessing' }
@@ -822,6 +837,19 @@ LLVMTargetLayout >> offStackLimitPtr [
 LLVMTargetLayout >> offTrueObj [
 
 	^ offTrueObj
+]
+
+{ #category : 'accessing' }
+LLVMTargetLayout >> preserveMostColdHelpers [
+	"Answer whether the 7 AOT-only cold runtime helpers use preserve_mostcc (fail-closed false on Wasm or when unset)."
+
+	^ preserveMostColdHelpers == true and: [ self isWasm not ]
+]
+
+{ #category : 'accessing' }
+LLVMTargetLayout >> preserveMostColdHelpers: aBoolean [
+
+	preserveMostColdHelpers := aBoolean == true
 ]
 
 { #category : 'printing' }
