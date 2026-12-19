@@ -142,7 +142,31 @@ LLVMGeneratorPluginTest >> testRejectsInvalidYieldPlacementAndThisContext [
 	<llvmGenerator>
 	self yield: thisContext'
 				in: testClass ]
+		raise: Error.
+	self
+		should: [
+			LLVMCompiler
+				compile: 'badReturnInYieldExpr: flag
+	<llvmGenerator>
+	self yield: (flag ifTrue: [ ^ 1 ] ifFalse: [ 2 ])'
+				in: testClass ]
 		raise: Error
+]
+
+{ #category : 'tests' }
+LLVMGeneratorPluginTest >> testInnerBlockShadowingOuterLoopVariable [
+
+	| gen |
+	self compileGenerator: 'shadowLoopVar
+	<llvmGenerator>
+	1 to: 3 do: [ :i |
+		| mapped |
+		mapped := #( 10 20 ) collect: [ :i | i + 1 ].
+		self yield: { i. mapped } ]'.
+	gen := testClass new shadowLoopVar.
+	self
+		assert: gen upToEnd
+		equals: #( #( 1 #( 11 21 ) ) #( 2 #( 11 21 ) ) #( 3 #( 11 21 ) ) )
 ]
 
 { #category : 'tests' }

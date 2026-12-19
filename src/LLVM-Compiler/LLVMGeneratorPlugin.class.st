@@ -123,7 +123,8 @@ LLVMGeneratorPlugin >> transform [
 								            self
 									            message: (self varNode: genArgName)
 									            selector: #yieldValue:
-									            arguments: { self varNode: valVarName } }) } }.
+									            arguments: { self varNode: valVarName }.
+								            self assign: valVarName value: (self literalNode: nil) }) } }.
 	stepBlock := self blockNodeClass
 		             arguments: { self varNode: genArgName }
 		             body: stepSeq.
@@ -345,7 +346,7 @@ LLVMGeneratorPlugin >> lowerStatement: stmt inState: curState nextState: afterSt
 	stmt isReturn ifTrue: [
 		| valNode |
 		valNode := stmt value.
-		(self containsYieldIn: valNode) ifTrue: [
+		(self containsYieldOrReturnIn: valNode) ifTrue: [
 			^ self failUnsupportedYieldOn: stmt ].
 		self emitToState: curState statement: (self renameVariablesIn: valNode copy using: renames).
 		self emitToState: curState statement: (self assign: stateVarName value: (self literalNode: -1)).
@@ -356,7 +357,7 @@ LLVMGeneratorPlugin >> lowerStatement: stmt inState: curState nextState: afterSt
 	isYield ifTrue: [
 		| expr |
 		expr := stmt arguments first.
-		(self containsYieldIn: expr) ifTrue: [
+		(self containsYieldOrReturnIn: expr) ifTrue: [
 			^ self failUnsupportedYieldOn: expr ].
 		self emitToState: curState statement: (self assign: valVarName value: (self renameVariablesIn: expr copy using: renames)).
 		self emitToState: curState statement: (self assign: stateVarName value: (self literalNode: afterState)).
@@ -534,10 +535,26 @@ LLVMGeneratorPlugin >> failUnsupportedYieldOn: aNode [
 { #category : 'private - naming' }
 LLVMGeneratorPlugin >> renameVariablesIn: aNode using: renameDict [
 
-	renameDict isEmpty ifTrue: [ ^ aNode ].
-	aNode nodesDo: [ :n |
-		n isVariable ifTrue: [
-			renameDict at: n name asSymbol ifPresent: [ :newName |
-				n name: newName ] ] ].
+	(aNode isNil or: [ renameDict isEmpty ]) ifTrue: [ ^ aNode ].
+	aNode isVariable ifTrue: [
+		renameDict at: aNode name asSymbol ifPresent: [ :newName |
+			aNode name: newName ].
+		^ aNode ].
+	aNode isBlock ifTrue: [
+		| inner |
+		inner := renameDict copy.
+		aNode arguments do: [ :arg | inner removeKey: arg name asSymbol ifAbsent: [ ] ].
+		aNode body temporaries do: [ :tmp | inner removeKey: tmp name asSymbol ifAbsent: [ ] ].
+		inner isEmpty ifFalse: [
+			aNode body statements do: [ :s | self renameVariablesIn: s using: inner ] ].
+		^ aNode ].
+	aNode isSequence ifTrue: [
+		| inner |
+		inner := renameDict copy.
+		aNode temporaries do: [ :tmp | inner removeKey: tmp name asSymbol ifAbsent: [ ] ].
+		inner isEmpty ifFalse: [
+			aNode statements do: [ :s | self renameVariablesIn: s using: inner ] ].
+		^ aNode ].
+	aNode children do: [ :child | self renameVariablesIn: child using: renameDict ].
 	^ aNode
 ]

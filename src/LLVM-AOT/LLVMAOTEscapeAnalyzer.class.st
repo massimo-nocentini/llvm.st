@@ -456,39 +456,144 @@ LLVMAOTEscapeAnalyzer >> stackValAt: oneBasedIndex in: aState [
 ]
 
 { #category : 'private' }
+LLVMAOTEscapeAnalyzer >> pushAbstractValue: aVal ontoStack: stack depth: inDepth [
+
+	| newStack |
+	newStack := Array new: inDepth + 1 withAll: #unknown.
+	1 to: inDepth do: [ :i | newStack at: i put: (stack at: i) ].
+	newStack at: inDepth + 1 put: aVal.
+	^ newStack
+]
+
+{ #category : 'private' }
+LLVMAOTEscapeAnalyzer >> replaceTopN: popCount onStack: stack depth: inDepth with: aVal [
+
+	| resDepth newStack |
+	resDepth := inDepth - popCount + 1.
+	newStack := Array new: resDepth withAll: #unknown.
+	1 to: resDepth - 1 do: [ :i | newStack at: i put: (stack at: i) ].
+	newStack at: resDepth put: aVal.
+	^ newStack
+]
+
+{ #category : 'private' }
+LLVMAOTEscapeAnalyzer >> stepLiteralPush: ins temps: temps stack: stack inDepth: inDepth [
+
+	| op litIdx lit litVal |
+	op := ins opcode.
+	litIdx := (op between: 32 and: 63)
+		          ifTrue: [ op - 32 ]
+		          ifFalse: [ ins literalIndex ].
+	lit := method isCompiledMethod
+		       ifTrue: [ [ method literalAt: litIdx + 1 ] on: Error do: [ :ignore | nil ] ]
+		       ifFalse: [ nil ].
+	litVal := (lit class == SmallInteger or: [ lit class == SmallFloat64 ])
+		          ifTrue: [ #knownNumeric ]
+		          ifFalse: [ #unknown ].
+	^ { temps. (self pushAbstractValue: litVal ontoStack: stack depth: inDepth) }
+]
+
+{ #category : 'private' }
+LLVMAOTEscapeAnalyzer >> stepSpecialSend: ins temps: temps stack: stack inDepth: inDepth [
+
+	| op na base |
+	op := ins opcode.
+	op = 107 ifTrue: [
+		| resVal |
+		self markAbstractValEscaped: (stack at: inDepth - 1).
+		self markAbstractValEscaped: (stack at: inDepth).
+		resVal := (self allowsPoint and: [ (escapedSites includes: ins pc) not ])
+			          ifTrue: [ { #point. ins pc } ]
+			          ifFalse: [ #unknown ].
+		^ { temps. (self replaceTopN: 2 onStack: stack depth: inDepth with: resVal) } ].
+
+	(op = 126 or: [ op = 127 ]) ifTrue: [
+		| rv newStack |
+		rv := stack at: inDepth.
+		(self isPointLikeAbstractVal: rv) ifFalse: [ self markAbstractValEscaped: rv ].
+		newStack := stack copy.
+		newStack at: inDepth put: #unknown.
+		^ { temps. newStack } ].
+
+	na := LLVMSistaDecoder specialSelectorArgCounts at: op - 96 + 1.
+	base := inDepth - na.
+	base to: inDepth do: [ :idx | self markAbstractValEscaped: (stack at: idx) ].
+	^ { temps. (self replaceTopN: na + 1 onStack: stack depth: inDepth with: #unknown) }
+]
+
+{ #category : 'private' }
+LLVMAOTEscapeAnalyzer >> stepLiteralSend: ins temps: temps stack: stack inDepth: inDepth [
+
+	| sel na base rv av newStack |
+	sel := self selectorForSend: ins.
+	na := ins sendNumArgs.
+	base := inDepth - na.
+	rv := stack at: base.
+	(na = 1 and: [ sel == #corner: and: [ self allowsRectangle and: [ (escapedSites includes: ins pc) not ] ] ]) ifTrue: [
+		av := stack at: inDepth.
+		((self isPointLikeAbstractVal: rv) and: [ self isPointLikeAbstractVal: av ]) ifTrue: [
+			rectConstituents at: ins pc put: { rv. av }.
+			^ { temps. (self replaceTopN: na + 1 onStack: stack depth: inDepth with: { #rect. ins pc }) } ] ].
+	(na = 0 and: [ self isRectAbstractVal: rv ]) ifTrue: [
+		(#( #left #top #right #bottom ) identityIncludes: sel) ifTrue: [
+			newStack := stack copy.
+			newStack at: base put: #unknown.
+			^ { temps. newStack } ].
+		sel == #origin ifTrue: [
+			newStack := stack copy.
+			newStack at: base put: { #rectOrigin. rv second }.
+			^ { temps. newStack } ].
+		sel == #corner ifTrue: [
+			newStack := stack copy.
+			newStack at: base put: { #rectCorner. rv second }.
+			^ { temps. newStack } ] ].
+	base to: inDepth do: [ :idx | self markAbstractValEscaped: (stack at: idx) ].
+	^ { temps. (self replaceTopN: na + 1 onStack: stack depth: inDepth with: #unknown) }
+]
+
+{ #category : 'private' }
+LLVMAOTEscapeAnalyzer >> stepArrayOrClosure: ins temps: temps stack: stack inDepth: inDepth [
+
+	| op |
+	op := ins opcode.
+	op = 231 ifTrue: [
+		| k popVals |
+		k := ins pushNewArrayCount.
+		popVals := ins pushNewArrayPopValues.
+		popVals ifTrue: [
+			inDepth - k + 1 to: inDepth do: [ :idx |
+				self markAbstractValEscaped: (stack at: idx) ].
+			^ { temps. (self replaceTopN: k onStack: stack depth: inDepth with: #unknown) } ].
+		^ { temps. (self pushAbstractValue: #unknown ontoStack: stack depth: inDepth) } ].
+
+	"pushFullClosure (249): copied values escape!"
+	inDepth - ins closurePopCount + 1 to: inDepth do: [ :idx |
+		self markAbstractValEscaped: (stack at: idx) ].
+	^ { temps. (self replaceTopN: ins closurePopCount onStack: stack depth: inDepth with: #unknown) }
+]
+
+{ #category : 'private' }
 LLVMAOTEscapeAnalyzer >> stepAbstractInstruction: ins state: state inDepth: inDepth [
 
-	| op temps stack newStack |
+	| op temps stack |
 	op := ins opcode.
 	temps := state first copy.
 	stack := state second copy.
 
 	"Push temp"
 	((op between: 64 and: 75) or: [ op = 229 ]) ifTrue: [
-		| v |
-		v := temps at: ins tempIndex + 1.
-		newStack := Array new: inDepth + 1 withAll: #unknown.
-		1 to: inDepth do: [ :i | newStack at: i put: (stack at: i) ].
-		newStack at: inDepth + 1 put: v.
-		^ { temps. newStack } ].
+		^ { temps. (self pushAbstractValue: (temps at: ins tempIndex + 1) ontoStack: stack depth: inDepth) } ].
 
 	"Dup"
 	op = 83 ifTrue: [
-		newStack := Array new: inDepth + 1 withAll: #unknown.
-		1 to: inDepth do: [ :i | newStack at: i put: (stack at: i) ].
-		newStack at: inDepth + 1 put: (stack at: inDepth).
-		^ { temps. newStack } ].
+		^ { temps. (self pushAbstractValue: (stack at: inDepth) ontoStack: stack depth: inDepth) } ].
 
 	"Pop / store temp"
 	((op between: 208 and: 215) or: [ op = 242 or: [ op = 245 ] ]) ifTrue: [
-		| v isPop |
-		v := stack at: inDepth.
-		temps at: ins tempIndex + 1 put: v.
-		isPop := (op between: 208 and: 215) or: [ op = 242 ].
-		newStack := isPop
-			            ifTrue: [ stack copyFrom: 1 to: inDepth - 1 ]
-			            ifFalse: [ stack copy ].
-		^ { temps. newStack } ].
+		temps at: ins tempIndex + 1 put: (stack at: inDepth).
+		^ { temps. (((op between: 208 and: 215) or: [ op = 242 ])
+			   ifTrue: [ stack copyFrom: 1 to: inDepth - 1 ]
+			   ifFalse: [ stack copy ]) } ].
 
 	"Pop stack top"
 	op = 216 ifTrue: [
@@ -496,36 +601,17 @@ LLVMAOTEscapeAnalyzer >> stepAbstractInstruction: ins state: state inDepth: inDe
 
 	"Numeric literal pushes (0, 1, pushInteger 232) produce #knownNumeric"
 	(op = 80 or: [ op = 81 or: [ op = 232 ] ]) ifTrue: [
-		newStack := Array new: inDepth + 1 withAll: #unknown.
-		1 to: inDepth do: [ :i | newStack at: i put: (stack at: i) ].
-		newStack at: inDepth + 1 put: #knownNumeric.
-		^ { temps. newStack } ].
+		^ { temps. (self pushAbstractValue: #knownNumeric ontoStack: stack depth: inDepth) } ].
 
-	"Literal pushes (32..63, 228): produce #knownNumeric if literal is SmallInteger or SmallFloat64"
+	"Literal pushes (32..63, 228)"
 	((op between: 32 and: 63) or: [ op = 228 ]) ifTrue: [
-		| litIdx lit litVal |
-		litIdx := (op between: 32 and: 63)
-			          ifTrue: [ op - 32 ]
-			          ifFalse: [ ins literalIndex ].
-		lit := method isCompiledMethod
-			       ifTrue: [ [ method literalAt: litIdx + 1 ] on: Error do: [ :ignore | nil ] ]
-			       ifFalse: [ nil ].
-		litVal := (lit class == SmallInteger or: [ lit class == SmallFloat64 ])
-			          ifTrue: [ #knownNumeric ]
-			          ifFalse: [ #unknown ].
-		newStack := Array new: inDepth + 1 withAll: #unknown.
-		1 to: inDepth do: [ :i | newStack at: i put: (stack at: i) ].
-		newStack at: inDepth + 1 put: litVal.
-		^ { temps. newStack } ].
+		^ self stepLiteralPush: ins temps: temps stack: stack inDepth: inDepth ].
 
-	"Pure pushes (ivars, litVars, receiver, booleans, nil, thisContext, pushChar)"
+	"Pure pushes (ivars, litVars, receiver, booleans, nil, thisContext, pushChar, remote temp)"
 	((op between: 0 and: 31) or: [
 		 (op between: 76 and: 82) or: [
-			 (#( 226 227 233 ) includes: op) ] ]) ifTrue: [
-		newStack := Array new: inDepth + 1 withAll: #unknown.
-		1 to: inDepth do: [ :i | newStack at: i put: (stack at: i) ].
-		newStack at: inDepth + 1 put: #unknown.
-		^ { temps. newStack } ].
+			 (#( 226 227 233 251 ) includes: op) ] ]) ifTrue: [
+		^ { temps. (self pushAbstractValue: #unknown ontoStack: stack depth: inDepth) } ].
 
 	"Nop / unconditional jump"
 	(op = 95 or: [ (op between: 176 and: 183) or: [ op = 237 ] ]) ifTrue: [
@@ -544,123 +630,29 @@ LLVMAOTEscapeAnalyzer >> stepAbstractInstruction: ins state: state inDepth: inDe
 
 	"Ivar store / remote temp store: value escapes!"
 	((op between: 200 and: 207) or: [ op = 240 or: [ op = 243 or: [ op = 252 or: [ op = 253 ] ] ] ]) ifTrue: [
-		| isPop |
 		self markAbstractValEscaped: (stack at: inDepth).
-		isPop := (op between: 200 and: 207) or: [ op = 240 or: [ op = 253 ] ].
-		newStack := isPop
-			            ifTrue: [ stack copyFrom: 1 to: inDepth - 1 ]
-			            ifFalse: [ stack copy ].
-		^ { temps. newStack } ].
+		^ { temps. (((op between: 200 and: 207) or: [ op = 240 or: [ op = 253 ] ])
+			   ifTrue: [ stack copyFrom: 1 to: inDepth - 1 ]
+			   ifFalse: [ stack copy ]) } ].
 
-	"Push remote temp"
-	op = 251 ifTrue: [
-		newStack := Array new: inDepth + 1 withAll: #unknown.
-		1 to: inDepth do: [ :i | newStack at: i put: (stack at: i) ].
-		newStack at: inDepth + 1 put: #unknown.
-		^ { temps. newStack } ].
+	"pushNewArray (231) / pushFullClosure (249)"
+	(op = 231 or: [ op = 249 ]) ifTrue: [
+		^ self stepArrayOrClosure: ins temps: temps stack: stack inDepth: inDepth ].
 
-	"pushNewArray (231): popped elements escape!"
-	op = 231 ifTrue: [
-		| k popVals resDepth |
-		k := ins pushNewArrayCount.
-		popVals := ins pushNewArrayPopValues.
-		popVals ifTrue: [
-			inDepth - k + 1 to: inDepth do: [ :idx |
-				self markAbstractValEscaped: (stack at: idx) ] ].
-		resDepth := popVals
-			            ifTrue: [ inDepth - k + 1 ]
-			            ifFalse: [ inDepth + 1 ].
-		newStack := Array new: resDepth withAll: #unknown.
-		1 to: resDepth - 1 do: [ :i | newStack at: i put: (stack at: i) ].
-		^ { temps. newStack } ].
-
-	"pushFullClosure (249): copied values escape!"
-	op = 249 ifTrue: [
-		| popCount resDepth |
-		popCount := ins closurePopCount.
-		inDepth - popCount + 1 to: inDepth do: [ :idx |
-			self markAbstractValEscaped: (stack at: idx) ].
-		resDepth := inDepth - popCount + 1.
-		newStack := Array new: resDepth withAll: #unknown.
-		1 to: resDepth - 1 do: [ :i | newStack at: i put: (stack at: i) ].
-		^ { temps. newStack } ].
-
-	"Special send: Point creation @ (107)"
-	op = 107 ifTrue: [
-		| resVal |
-		self markAbstractValEscaped: (stack at: inDepth - 1).
-		self markAbstractValEscaped: (stack at: inDepth).
-		resVal := (self allowsPoint and: [ (escapedSites includes: ins pc) not ])
-			          ifTrue: [ { #point. ins pc } ]
-			          ifFalse: [ #unknown ].
-		newStack := Array new: inDepth - 1 withAll: #unknown.
-		1 to: inDepth - 2 do: [ :i | newStack at: i put: (stack at: i) ].
-		newStack at: inDepth - 1 put: resVal.
-		^ { temps. newStack } ].
-
-	"Special send: Point>>x (126) / Point>>y (127)"
-	(op = 126 or: [ op = 127 ]) ifTrue: [
-		| rv |
-		rv := stack at: inDepth.
-		(self isPointLikeAbstractVal: rv) ifFalse: [ self markAbstractValEscaped: rv ].
-		newStack := stack copy.
-		newStack at: inDepth put: #unknown.
-		^ { temps. newStack } ].
-
-	"Other special sends: receiver and all args escape"
+	"Special sends (96..127)"
 	(op between: 96 and: 127) ifTrue: [
-		| na base |
-		na := LLVMSistaDecoder specialSelectorArgCounts at: op - 96 + 1.
-		base := inDepth - na.
-		base to: inDepth do: [ :idx | self markAbstractValEscaped: (stack at: idx) ].
-		newStack := Array new: base withAll: #unknown.
-		1 to: base - 1 do: [ :i | newStack at: i put: (stack at: i) ].
-		^ { temps. newStack } ].
+		^ self stepSpecialSend: ins temps: temps stack: stack inDepth: inDepth ].
 
-	"Literal sends: check Rectangle corner: and Rectangle accessors"
+	"Literal sends (128..175, 234)"
 	((op between: 128 and: 175) or: [ op = 234 ]) ifTrue: [
-		| sel na base rv av resVal |
-		sel := self selectorForSend: ins.
-		na := ins sendNumArgs.
-		base := inDepth - na.
-		rv := stack at: base.
-		(na = 1 and: [ sel == #corner: and: [ self allowsRectangle and: [ (escapedSites includes: ins pc) not ] ] ]) ifTrue: [
-			av := stack at: inDepth.
-			((self isPointLikeAbstractVal: rv) and: [ self isPointLikeAbstractVal: av ]) ifTrue: [
-				rectConstituents at: ins pc put: { rv. av }.
-				newStack := Array new: base withAll: #unknown.
-				1 to: base - 1 do: [ :i | newStack at: i put: (stack at: i) ].
-				newStack at: base put: { #rect. ins pc }.
-				^ { temps. newStack } ] ].
-		(na = 0 and: [ self isRectAbstractVal: rv ]) ifTrue: [
-			(#( #left #top #right #bottom ) identityIncludes: sel) ifTrue: [
-				newStack := stack copy.
-				newStack at: base put: #unknown.
-				^ { temps. newStack } ].
-			sel == #origin ifTrue: [
-				newStack := stack copy.
-				newStack at: base put: { #rectOrigin. rv second }.
-				^ { temps. newStack } ].
-			sel == #corner ifTrue: [
-				newStack := stack copy.
-				newStack at: base put: { #rectCorner. rv second }.
-				^ { temps. newStack } ] ].
-		base to: inDepth do: [ :idx | self markAbstractValEscaped: (stack at: idx) ].
-		resVal := #unknown.
-		newStack := Array new: base withAll: #unknown.
-		1 to: base - 1 do: [ :i | newStack at: i put: (stack at: i) ].
-		newStack at: base put: resVal.
-		^ { temps. newStack } ].
+		^ self stepLiteralSend: ins temps: temps stack: stack inDepth: inDepth ].
 
 	"Super send (235): receiver and args escape"
 	op = 235 ifTrue: [
-		| na base |
+		| na |
 		na := ins sendNumArgs.
-		base := inDepth - na.
-		base to: inDepth do: [ :idx | self markAbstractValEscaped: (stack at: idx) ].
-		newStack := Array new: base withAll: #unknown.
-		1 to: base - 1 do: [ :i | newStack at: i put: (stack at: i) ].
-		^ { temps. newStack } ].
+		inDepth - na to: inDepth do: [ :idx | self markAbstractValEscaped: (stack at: idx) ].
+		^ { temps. (self replaceTopN: na + 1 onStack: stack depth: inDepth with: #unknown) } ].
 
 	"Fallback conservative escape"
 	1 to: inDepth do: [ :idx | self markAbstractValEscaped: (stack at: idx) ].

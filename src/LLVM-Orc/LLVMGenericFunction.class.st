@@ -63,7 +63,7 @@ LLVMGenericFunction >> buildDispatcherIRForSymbol: symName [
 	and heap header & 0x3FFFFF), packs (tag0 | (tag1 << 32)) for 2-arg dispatch (or cascades
 	switches for 1/3+ args), and returns the 1-based SmallInteger handler index (or 0 on miss)."
 
-	| mod fn b entryBlk epOkBlk missBlk casesPair handlerPairs argc okArgc epOop epVal epMatch argTags keyVal switchBlk |
+	| mod fn b entryBlk argcOkBlk argcFailBlk epOkBlk missBlk casesPair handlerPairs argc okArgc epOop epIsSmi epVal epMatch argTags keyVal switchBlk |
 	mod := LLVMModule named: 'gf_' , name asString.
 	mod
 		declareFunction: 'llvmir_prim_arg_count'
@@ -91,6 +91,8 @@ LLVMGenericFunction >> buildDispatcherIRForSymbol: symName [
 	b := LLVMIRBuilder new.
 
 	entryBlk := fn appendBlock: 'entry'.
+	argcOkBlk := fn appendBlock: 'argc_ok'.
+	argcFailBlk := fn appendBlock: 'argc_fail'.
 	epOkBlk := fn appendBlock: 'epoch_ok'.
 	missBlk := fn appendBlock: 'miss'.
 
@@ -102,16 +104,27 @@ LLVMGenericFunction >> buildDispatcherIRForSymbol: symName [
 		        args: #(  )
 		        name: 'argc'.
 	okArgc := b icmp: #eq lhs: argc rhs: (LLVMValue i64: arity + 1).
+	b condBr: okArgc then: argcOkBlk else: argcFailBlk.
+
+	b positionAtEnd: argcFailBlk.
+	b
+		call: 'llvmir_prim_fail_for'
+		returnType: LLVMType void
+		args: { LLVMValue i64: 2 }.
+	b retVoid.
+
+	b positionAtEnd: argcOkBlk.
 	"Check epoch SmallInteger passed as first argument (stackValue(arity))"
 	epOop := b
 		         call: 'llvmir_prim_stack_value'
 		         returnType: LLVMType i64
 		         args: { LLVMValue i64: arity }
 		         name: 'ep_oop'.
+	epIsSmi := b icmp: #eq lhs: (b and: epOop and: (LLVMValue i64: 7)) rhs: (LLVMValue i64: 1).
 	epVal := b ashr: epOop by: (LLVMValue i64: 3).
 	epMatch := b icmp: #eq lhs: epVal rhs: (LLVMValue i64: epoch).
 	b
-		condBr: (b and: okArgc and: epMatch)
+		condBr: (b and: epIsSmi and: epMatch)
 		then: epOkBlk
 		else: missBlk.
 
