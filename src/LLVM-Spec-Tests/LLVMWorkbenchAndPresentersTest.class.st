@@ -190,3 +190,51 @@ LLVMWorkbenchAndPresentersTest >> testConsistentSyntaxHighlightingAcrossAllLLVMP
 	self assert: (ovPres text runs values anySatisfy: [ :attrs |
 			 attrs anySatisfy: [ :a | a isKindOf: TextColor ] ])
 ]
+
+{ #category : 'tests' }
+LLVMWorkbenchAndPresentersTest >> testGenericDispatchInspectorExtensionAndMultiArgPicBadges [
+
+	| anon entry stub normalCm builder gdPres model v4Site rows |
+	anon := Object newAnonymousSubclass.
+	[
+		entry := LLVMGenericDispatch
+			         for: #xrayGenericOp:
+			         on: anon
+			         whenExact: { anon. SmallInteger }
+			         compile: 'xrayGenericOp: x ^ x + 1'.
+		stub := anon >> #xrayGenericOp:.
+		normalCm := SmallInteger >> #gcd:.
+		builder := SpPresenter new.
+
+		self assert: entry compiledSymbolName isNil.
+		self assert: (normalCm inspectionGenericDispatch: builder) isNil.
+		gdPres := stub inspectionGenericDispatch: builder.
+		self assert: (gdPres isKindOf: LLVMGenericDispatchPresenter).
+		self assert: gdPres rulesTable items size equals: 1.
+		self assert: gdPres statsTable items notEmpty.
+		self assert: (gdPres irText text asString includesSubstring: 'define i32 @llvm_gd_').
+		"Viewing in presenter MUST NOT mutate compiledSymbolName or compiledAotEpoch"
+		self assert: entry compiledSymbolName isNil.
+		self assert: entry compiledAotEpoch equals: 0.
+
+		model := LLVMXRayModel forMethod: normalCm.
+		v4Site := LLVMOrcPicSite fromPrimitiveTuple:
+			          #( 0 2 1 1 0 0 0 0 0 1 50 28 ).
+		model instVarNamed: #picProfile put: (Dictionary new
+				 at: #aotEpoch put: 1;
+				 at: #sites put: { v4Site };
+				 at: #monoCount put: 1;
+				 at: #polyCount put: 0;
+				 at: #emptyCount put: 0;
+				 yourself).
+		rows := model picSiteRows.
+		self assert: rows size equals: 1.
+		self assert: (rows first at: #isGenericDispatch).
+		self assert: ((rows first at: #stateDisplay) includesSubstring: '[Generic]').
+		self assert: ((rows first at: #calleeDisplay) includesSubstring: '[Generic]').
+		self assert: ((rows first at: #argClassesDisplay) includesSubstring: 'SmallInteger') ]
+		ensure: [
+			[ LLVMGenericDispatch undefine: #xrayGenericOp: on: anon ]
+				on: Error
+				do: [ :ignore | ] ]
+]

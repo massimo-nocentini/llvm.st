@@ -78,7 +78,11 @@ LLVMXRayModel >> buildSpeculativePicInputsFromProfile [
 			picMap at: site bcOff put: site.
 			(site isMonomorphicQuick
 				 or: [ (site isMonomorphicPure and: [ site resolvedCalleeMethod notNil ])
-				 or: [ site rcvrClassIdx = 1 or: [ site rcvrClassIdx = 4 ] ] ]) ifTrue: [
+				 or: [ site rcvrClassIdx = 1 or: [
+					 site rcvrClassIdx = 4 or: [
+						 site isGenericDispatch and: [
+							 (site isArg0Monomorphic and: [ site arg0ClassIdx = 1 or: [ site arg0ClassIdx = 4 ] ])
+								 or: [ site isArg1Monomorphic and: [ site arg1ClassIdx = 1 or: [ site arg1ClassIdx = 4 ] ] ] ] ] ] ] ]) ifTrue: [
 				hasUsable := true ] ] ].
 	hasUsable ifFalse: [ ^ nil ].
 	^ { picMap. epoch }
@@ -103,7 +107,9 @@ LLVMXRayModel >> bytecodeRows [
 		(osrSet includes: pc) ifTrue: [ flags add: 'OSR' ].
 		ins isBackwardJump ifTrue: [ flags add: 'LOOP' ].
 		picSite ifNotNil: [
-			picSite isPopulated ifTrue: [ flags add: picSite stateName ] ].
+			picSite isPopulated ifTrue: [
+				flags add: picSite stateName.
+				picSite isGenericDispatch ifTrue: [ flags add: '[Generic]' ] ] ].
 		rows add: (Dictionary new
 				 at: #pc put: pc;
 				 at: #opcode put: ins opcode;
@@ -220,6 +226,22 @@ LLVMXRayModel >> engine [
 LLVMXRayModel >> engine: anLLVMOrcEngine [
 
 	engine := anLLVMOrcEngine
+]
+
+{ #category : 'private - formatting' }
+LLVMXRayModel >> formatArgClassesForSite: aPicSite [
+
+	| a0 a1 |
+	(aPicSite isNil or: [ aPicSite nargs <= 0 ]) ifTrue: [ ^ '-' ].
+	a0 := (aPicSite isArg0Monomorphic and: [ aPicSite arg0ClassIdx > 0 ])
+		      ifTrue: [ aPicSite arg0ClassName ifNil: [ '*' ] ]
+		      ifFalse: [ nil ].
+	aPicSite nargs = 1 ifTrue: [ ^ a0 ifNil: [ '-' ] ].
+	a1 := (aPicSite isArg1Monomorphic and: [ aPicSite arg1ClassIdx > 0 ])
+		      ifTrue: [ aPicSite arg1ClassName ifNil: [ '*' ] ]
+		      ifFalse: [ nil ].
+	(a0 isNil and: [ a1 isNil ]) ifTrue: [ ^ '-' ].
+	^ '(' , (a0 ifNil: [ '*' ]) , ', ' , (a1 ifNil: [ '*' ]) , ')'
 ]
 
 { #category : 'private - formatting' }
@@ -557,28 +579,44 @@ LLVMXRayModel >> picProfile [
 
 { #category : 'accessing' }
 LLVMXRayModel >> picSiteRows [
-	"Answer an Array of Dictionaries describing each live Pass 2 PIC site."
+	"Answer an Array of Dictionaries describing each live Pass 2 PIC site, including multi-arg (arg0, arg1) class names and [Generic] dispatch badges."
 
 	| sites |
 	picProfile ifNil: [ ^ #(  ) ].
 	sites := picProfile at: #sites ifAbsent: [ #(  ) ].
 	^ (sites collect: [ :site |
-		   | callee |
+		   | callee baseCallee stateDisp badgePrefix |
 		   callee := site resolvedCalleeMethod.
+		   baseCallee := callee
+			                 ifNotNil: [ self engine methodDisplayNameFor: callee ]
+			                 ifNil: [
+				                 site isMonomorphicPrimitive
+					                 ifTrue: [ 'prim #' , site calleePrimIdx printString ]
+					                 ifFalse: [
+						                 site isMonomorphicQuick
+							                 ifTrue: [ 'quick #' , site calleePrimIdx printString ]
+							                 ifFalse: [ '-' ] ] ].
+		   stateDisp := site isGenericDispatch
+			                ifTrue: [ site stateName asString , ' [Generic]' ]
+			                ifFalse: [ site stateName asString ].
+		   badgePrefix := site isGenericDispatch
+			                  ifTrue: [
+				                  site isPredicated
+					                  ifTrue: [ '[Generic+Pred] ' ]
+					                  ifFalse: [ '[Generic] ' ] ]
+			                  ifFalse: [ '' ].
 		   Dictionary new
 			   at: #bcOff put: site bcOff;
 			   at: #nargs put: site nargs;
 			   at: #stateName put: site stateName;
+			   at: #stateDisplay put: stateDisp;
 			   at: #rcvrClassIdx put: site rcvrClassIdx;
-			   at: #calleeDisplay put: (callee
-					    ifNotNil: [ self engine methodDisplayNameFor: callee ]
-					    ifNil: [
-						    site isMonomorphicPrimitive
-							    ifTrue: [ 'prim #' , site calleePrimIdx printString ]
-							    ifFalse: [
-								    site isMonomorphicQuick
-									    ifTrue: [ 'quick #' , site calleePrimIdx printString ]
-									    ifFalse: [ '-' ] ] ]);
+			   at: #rcvrClassName put: (site rcvrClassName ifNil: [ '-' ]);
+			   at: #arg0ClassName put: site arg0ClassName;
+			   at: #arg1ClassName put: site arg1ClassName;
+			   at: #argClassesDisplay put: (self formatArgClassesForSite: site);
+			   at: #isGenericDispatch put: site isGenericDispatch;
+			   at: #calleeDisplay put: badgePrefix , baseCallee;
 			   at: #site put: site;
 			   at: #calleeMethod put: callee;
 			   yourself ]) asArray

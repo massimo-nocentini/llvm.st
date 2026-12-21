@@ -10,9 +10,39 @@ Any guard miss, arithmetic overflow, `SmallInteger minVal abs`, negative `bitCou
 Class {
 	#name : 'LLVMAOTSpeculativeInliner',
 	#superclass : 'LLVMAOTEmitterBase',
+	#instVars : [
+		'standaloneBuilder',
+		'standaloneFunction',
+		'standaloneModule',
+		'standaloneVmNil',
+		'standaloneVmTrue',
+		'standaloneVmFalse'
+	],
 	#category : 'LLVM-AOT',
 	#package : 'LLVM-AOT'
 }
+
+{ #category : 'standalone leaf lowering' }
+LLVMAOTSpeculativeInliner class >> emitStandaloneLeafBodyFor: calleeMethod onBuilder: aBuilder function: aFunction module: aModule rcvr: rcvrVal args: argValuesArray vmNil: nilVal vmTrue: trueVal vmFalse: falseVal prefix: prefixString doneBlock: doneBlk fallbackBlock: fallbackBlk [
+	"Emit the pure SistaV1 leaf body of calleeMethod directly into aFunction (used by LLVMGenericDecisionTreeCompiler for zero-frame ORC return=1 direct execution) and return the entryAlloca return-value slot."
+
+	| emitter |
+	emitter := self new
+		           initializeStandaloneBuilder: aBuilder
+		           function: aFunction
+		           module: aModule
+		           vmNil: nilVal
+		           vmTrue: trueVal
+		           vmFalse: falseVal;
+		           yourself.
+	^ emitter
+		  emitStandaloneCallee: calleeMethod
+		  rcvr: rcvrVal
+		  args: argValuesArray
+		  prefix: prefixString
+		  doneBlock: doneBlk
+		  fallbackBlock: fallbackBlk
+]
 
 { #category : 'eligibility' }
 LLVMAOTSpeculativeInliner class >> extractBytecodesFrom: aCompiledMethod [
@@ -605,6 +635,39 @@ LLVMAOTSpeculativeInliner class >> isSupportedPureLeafOpcode: op [
 	^ false
 ]
 
+{ #category : 'eligibility' }
+LLVMAOTSpeculativeInliner class >> satisfiesMultiArgGuardsForSite: picSite nargs: nargs [
+
+	^ self
+		  satisfiesMultiArgGuardsForSite: picSite
+		  nargs: nargs
+		  selector: nil
+]
+
+{ #category : 'eligibility' }
+LLVMAOTSpeculativeInliner class >> satisfiesMultiArgGuardsForSite: picSite nargs: nargs selector: selectorOrNil [
+	"Verify multi-argument guard eligibility for a PIC site.
+	Generic dispatch sends (`isGenericDispatch`) require `isPredicated not`, `nargs <= 2`, positive `rcvrClassIdx`, monomorphic positive `arg0ClassIdx` (and `arg1ClassIdx` when `nargs = 2`), and live descriptor verification that NO rule in the generic descriptor has a predicate or incompatible methodClass."
+
+	| gdCls |
+	picSite ifNil: [ ^ false ].
+	picSite isGenericDispatch ifFalse: [ ^ true ].
+	picSite isPredicated ifTrue: [ ^ false ].
+	((nargs between: 0 and: 2) and: [ picSite nargs = nargs ]) ifFalse: [ ^ false ].
+	(picSite rcvrClassIdx isInteger and: [ picSite rcvrClassIdx > 0 ]) ifFalse: [ ^ false ].
+	nargs >= 1 ifTrue: [
+		(picSite isArg0Monomorphic and: [
+			 picSite arg0ClassIdx isInteger and: [ picSite arg0ClassIdx > 0 ] ]) ifFalse: [
+			^ false ] ].
+	nargs >= 2 ifTrue: [
+		(picSite isArg1Monomorphic and: [
+			 picSite arg1ClassIdx isInteger and: [ picSite arg1ClassIdx > 0 ] ]) ifFalse: [
+			^ false ] ].
+	gdCls := Smalltalk globals at: #LLVMGenericDispatch ifAbsent: [ nil ].
+	gdCls ifNil: [ ^ false ].
+	^ gdCls isSafeForCallerDevirtualizationSite: picSite selector: selectorOrNil
+]
+
 { #category : 'helpers' }
 LLVMAOTSpeculativeInliner class >> signedI64ForUnsignedOop: anUnsigned64 [
 
@@ -615,15 +678,140 @@ LLVMAOTSpeculativeInliner class >> signedI64ForUnsignedOop: anUnsigned64 [
 		  ifFalse: [ masked ]
 ]
 
+{ #category : 'accessing' }
+LLVMAOTSpeculativeInliner >> builder [
+
+	^ lowering
+		  ifNil: [ standaloneBuilder ]
+		  ifNotNil: [ lowering builder ]
+]
+
+{ #category : 'accessing' }
+LLVMAOTSpeculativeInliner >> function [
+
+	^ lowering
+		  ifNil: [ standaloneFunction ]
+		  ifNotNil: [ lowering function ]
+]
+
+{ #category : 'initialization' }
+LLVMAOTSpeculativeInliner >> initializeStandaloneBuilder: aBuilder function: aFunction module: aModule vmNil: nilVal vmTrue: trueVal vmFalse: falseVal [
+
+	standaloneBuilder := aBuilder.
+	standaloneFunction := aFunction.
+	standaloneModule := aModule.
+	standaloneVmNil := nilVal.
+	standaloneVmTrue := trueVal.
+	standaloneVmFalse := falseVal
+]
+
+{ #category : 'accessing' }
+LLVMAOTSpeculativeInliner >> module [
+
+	^ lowering
+		  ifNil: [ standaloneModule ]
+		  ifNotNil: [ lowering module ]
+]
+
+{ #category : 'accessing' }
+LLVMAOTSpeculativeInliner >> vmFalse [
+
+	^ lowering
+		  ifNil: [ standaloneVmFalse ]
+		  ifNotNil: [ lowering vmFalse ]
+]
+
+{ #category : 'accessing' }
+LLVMAOTSpeculativeInliner >> vmNil [
+
+	^ lowering
+		  ifNil: [ standaloneVmNil ]
+		  ifNotNil: [ lowering vmNil ]
+]
+
+{ #category : 'accessing' }
+LLVMAOTSpeculativeInliner >> vmTrue [
+
+	^ lowering
+		  ifNil: [ standaloneVmTrue ]
+		  ifNotNil: [ lowering vmTrue ]
+]
+
+{ #category : 'public' }
+LLVMAOTSpeculativeInliner >> canLowerSpeculativeSendAtPc: aPc nargs: nargs [
+
+	^ self
+		  canLowerSpeculativeSendAtPc: aPc
+		  selector: nil
+		  nargs: nargs
+]
+
+{ #category : 'public' }
+LLVMAOTSpeculativeInliner >> canLowerSpeculativeSendAtPc: aPc selector: selectorOrNil nargs: nargs [
+
+	| picSite specEpoch callee |
+	picSite := self lowering picSiteAtPc: aPc.
+	picSite ifNil: [ ^ false ].
+	specEpoch := self lowering speculativeEpoch.
+	(specEpoch isInteger and: [ specEpoch > 0 ]) ifFalse: [ ^ false ].
+	(self class
+		 satisfiesMultiArgGuardsForSite: picSite
+		 nargs: nargs
+		 selector: selectorOrNil) ifFalse: [ ^ false ].
+	(self class isEligibleQuickSite: picSite nargs: nargs) ifTrue: [ ^ true ].
+	(self class intrinsicKindForSite: picSite nargs: nargs) ifNotNil: [ ^ true ].
+	callee := picSite resolvedCalleeMethod.
+	^ picSite isMonomorphicPure and: [
+		  picSite nargs = nargs and: [
+			  (picSite calleeLitHash isInteger and: [ picSite calleeLitHash ~= 0 ]) and: [
+				  (self class
+					   isEligibleForSpeculativeLeafInline: callee
+					   nargs: nargs
+					   rcvrClassIdx: picSite rcvrClassIdx) and: [
+					  (LLVMAOTRuntimeABI literalHashForMethod: callee) = picSite calleeLitHash ] ] ] ]
+]
+
+{ #category : 'public' }
+LLVMAOTSpeculativeInliner >> canLowerSpeculativeSendForIns: ins nargs: nargs [
+
+	^ self
+		  canLowerSpeculativeSendAtPc: ins pc
+		  selector: (self sendSelectorForInstruction: ins)
+		  nargs: nargs
+]
+
+{ #category : 'private - helpers' }
+LLVMAOTSpeculativeInliner >> sendSelectorForInstruction: ins [
+
+	| op callerCm idx |
+	ins ifNil: [ ^ nil ].
+	op := ins opcode.
+	(op between: 96 and: 127) ifTrue: [
+		^ [ Smalltalk specialSelectorAt: op - 96 + 1 ]
+			  on: Error
+			  do: [ nil ] ].
+	((op between: 128 and: 175) or: [ op = 234 ]) ifTrue: [
+		callerCm := self lowering ifNotNil: [ :l | l method ].
+		idx := ins sendLiteralIndex + 1.
+		(callerCm notNil and: [ idx between: 1 and: callerCm numLiterals ]) ifTrue: [
+			^ callerCm literalAt: idx ] ].
+	^ nil
+]
+
 { #category : 'public' }
 LLVMAOTSpeculativeInliner >> tryLowerSpeculativeSend: ins rcvr: rcvr ctag: ctag nargs: nargs inDepth: inDepth fastNextBlock: fastNextBlk fallbackBlock: fallbackBlk [
-	"Attempt to emit an epoch+classIndex guarded MONO_QUICK, hardware intrinsic, or MONO_PURE inline fast path at `ins pc`, branching to `fallbackBlk` on guard miss or overflow/type miss. Answers true if emitted."
+	"Attempt to emit an epoch+classIndex (and multi-arg classIndex for generic dispatch sends) guarded MONO_QUICK, hardware intrinsic, or MONO_PURE inline fast path at `ins pc`, branching to `fallbackBlk` on guard miss or overflow/type miss. Answers true if emitted."
 
-	| picSite specEpoch intrinsicKind callee |
+	| picSite specEpoch sendSel intrinsicKind callee |
 	picSite := self lowering picSiteAtPc: ins pc.
 	picSite ifNil: [ ^ false ].
 	specEpoch := self lowering speculativeEpoch.
 	(specEpoch isInteger and: [ specEpoch > 0 ]) ifFalse: [ ^ false ].
+	sendSel := self sendSelectorForInstruction: ins.
+	(self class
+		 satisfiesMultiArgGuardsForSite: picSite
+		 nargs: nargs
+		 selector: sendSel) ifFalse: [ ^ false ].
 
 	(self class isEligibleQuickSite: picSite nargs: nargs) ifTrue: [
 		self
@@ -675,6 +863,87 @@ LLVMAOTSpeculativeInliner >> tryLowerSpeculativeSend: ins rcvr: rcvr ctag: ctag 
 ]
 
 { #category : 'private - guards' }
+LLVMAOTSpeculativeInliner >> emitArgClassGuardForOop: oopVal expectedClassIdx: expectedCi labelPrefix: pfx fastBlock: fastBlk fallbackBlock: fallbackBlk [
+	"Emit an LICM-hoistable Spur64 classIndex guard on `oopVal` (!prof 2000:1, !tbaa !spur_header for heap classes)."
+
+	| b isSmi isImm isPtr ptrBlk ptr hdr32 ci ciOk |
+	b := self builder.
+	expectedCi = LLVMAOTFrameModel spurSmiTag ifTrue: [
+		isSmi := b
+			         icmp: #ne
+			         lhs: (b and: oopVal and: (LLVMValue i64: LLVMAOTFrameModel spurSmiTag))
+			         rhs: (LLVMValue i64: 0).
+		^ b condBrLikely: isSmi trueBlock: fastBlk falseBlock: fallbackBlk ].
+	expectedCi <= LLVMAOTFrameModel spurTagMask ifTrue: [
+		isImm := b
+			         icmp: #eq
+			         lhs: (b and: oopVal and: (LLVMValue i64: LLVMAOTFrameModel spurTagMask))
+			         rhs: (LLVMValue i64: expectedCi).
+		^ b condBrLikely: isImm trueBlock: fastBlk falseBlock: fallbackBlk ].
+
+	isPtr := b
+		         icmp: #eq
+		         lhs: (b and: oopVal and: (LLVMValue i64: LLVMAOTFrameModel spurTagMask))
+		         rhs: (LLVMValue i64: 0).
+	ptrBlk := self function appendBlock: pfx , '_ptr'.
+	b condBrLikely: isPtr trueBlock: ptrBlk falseBlock: fallbackBlk.
+
+	b positionAtEnd: ptrBlk.
+	ptr := b intToPtr: oopVal type: LLVMType ptr.
+	hdr32 := b load: LLVMType i32 from: ptr align: 4 tbaa: self module tbaaSpurHeaderId.
+	ci := b and: hdr32 and: (LLVMValue i32: LLVMAOTFrameModel spurClassIndexMask).
+	ciOk := b icmp: #eq lhs: ci rhs: (LLVMValue i32: expectedCi).
+	b condBrLikely: ciOk trueBlock: fastBlk falseBlock: fallbackBlk
+]
+
+{ #category : 'private - guards' }
+LLVMAOTSpeculativeInliner >> emitEpochAndGuardsForSite: picSite ctag: ctag nargs: nargs inDepth: inDepth fastBlock: fastBlk fallbackBlock: fallbackBlk [
+	"Emit epoch + receiver classIndex guard, plus multi-argument (arg0, [arg1]) classIndex guards strictly for `picSite isGenericDispatch` sites."
+
+	| needArg0 needArg1 surviving afterRcvrBlk afterArg0Blk arg0Val arg1Val |
+	needArg0 := nargs >= 1 and: [ picSite isGenericDispatch ].
+	needArg1 := nargs >= 2 and: [ picSite isGenericDispatch ].
+
+	needArg0 ifFalse: [
+		^ self
+			  emitEpochAndClassGuardForSite: picSite
+			  ctag: ctag
+			  fastBlock: fastBlk
+			  fallbackBlock: fallbackBlk ].
+
+	surviving := inDepth - nargs - 1.
+	afterRcvrBlk := self function appendBlock: 'spec_arg0'.
+	afterArg0Blk := needArg1
+		                ifTrue: [ self function appendBlock: 'spec_arg1' ]
+		                ifFalse: [ fastBlk ].
+
+	self
+		emitEpochAndClassGuardForSite: picSite
+		ctag: ctag
+		fastBlock: afterRcvrBlk
+		fallbackBlock: fallbackBlk.
+
+	self builder positionAtEnd: afterRcvrBlk.
+	arg0Val := self loadStackAt: surviving + 2.
+	self
+		emitArgClassGuardForOop: arg0Val
+		expectedClassIdx: picSite arg0ClassIdx
+		labelPrefix: 'spec_a0'
+		fastBlock: afterArg0Blk
+		fallbackBlock: fallbackBlk.
+
+	needArg1 ifTrue: [
+		self builder positionAtEnd: afterArg0Blk.
+		arg1Val := self loadStackAt: surviving + 3.
+		self
+			emitArgClassGuardForOop: arg1Val
+			expectedClassIdx: picSite arg1ClassIdx
+			labelPrefix: 'spec_a1'
+			fastBlock: fastBlk
+			fallbackBlock: fallbackBlk ]
+]
+
+{ #category : 'private - guards' }
 LLVMAOTSpeculativeInliner >> emitEpochAndClassGuardForSite: picSite ctag: ctag fastBlock: fastBlk fallbackBlock: fallbackBlk [
 	"Emit *vm->aotEpochPtr == speculativeEpoch && ctag == picSite rcvrClassIdx (!prof 2000:1).
 	 `vm->aotEpochPtr` is loaded with `!invariant.load` via `LLVMAOTRuntimeABI >> emitLoadAotEpochPtrOn:vm:layout:`, while dereferencing `*aotEpochPtr` remains a normal non-invariant load.
@@ -714,8 +983,10 @@ LLVMAOTSpeculativeInliner >> emitSpeculativeMonoQuick: picSite rcvr: rcvr ctag: 
 	surviving := inDepth - 1.
 	fastBlk := self function appendBlock: 'spec_qk'.
 	self
-		emitEpochAndClassGuardForSite: picSite
+		emitEpochAndGuardsForSite: picSite
 		ctag: ctag
+		nargs: 0
+		inDepth: inDepth
 		fastBlock: fastBlk
 		fallbackBlock: fallbackBlk.
 
@@ -753,8 +1024,10 @@ LLVMAOTSpeculativeInliner >> emitSpeculativeIntrinsic: intrinsicKind site: picSi
 	surviving := inDepth - nargs - 1.
 	fastBlk := self function appendBlock: 'spec_intr'.
 	self
-		emitEpochAndClassGuardForSite: picSite
+		emitEpochAndGuardsForSite: picSite
 		ctag: ctag
+		nargs: nargs
+		inDepth: inDepth
 		fastBlock: fastBlk
 		fallbackBlock: fallbackBlk.
 
@@ -922,32 +1195,54 @@ LLVMAOTSpeculativeInliner >> emitIntrinsicSmiMinMax: rcvr isMin: isMin surviving
 { #category : 'private - mono pure' }
 LLVMAOTSpeculativeInliner >> emitSpeculativeMonoPure: picSite rcvr: rcvr ctag: ctag nargs: nargs inDepth: inDepth fastNextBlock: fastNextBlk fallbackBlock: fallbackBlk [
 
-	| b callee bytes dec surviving inlineEntryBlk inlineDoneBlk inTempSlots inStackSlots inRetSlot calleePcBlocks retVal |
+	| b callee surviving inlineEntryBlk inlineDoneBlk argVals inRetSlot retVal |
 	b := self builder.
 	callee := picSite resolvedCalleeMethod.
-	bytes := self class extractBytecodesFrom: callee.
-	dec := LLVMSistaDecoder decodeBytecodes: bytes.
 	surviving := inDepth - nargs - 1.
 
 	inlineEntryBlk := self function appendBlock: 'spec_inl'.
 	inlineDoneBlk := self function appendBlock: 'spec_inl_dn'.
 	self
-		emitEpochAndClassGuardForSite: picSite
+		emitEpochAndGuardsForSite: picSite
 		ctag: ctag
+		nargs: nargs
+		inDepth: inDepth
 		fastBlock: inlineEntryBlk
 		fallbackBlock: fallbackBlk.
 
 	b positionAtEnd: inlineEntryBlk.
+	argVals := (0 to: nargs - 1) collect: [ :a | self loadStackAt: surviving + 2 + a ].
+	inRetSlot := self
+		             emitStandaloneCallee: callee
+		             rcvr: rcvr
+		             args: argVals
+		             prefix: 'inl'
+		             doneBlock: inlineDoneBlk
+		             fallbackBlock: fallbackBlk.
+
+	b positionAtEnd: inlineDoneBlk.
+	retVal := b load: LLVMType i64 from: inRetSlot align: 8.
+	self store: retVal toStackAt: surviving + 1.
+	b br: fastNextBlk
+]
+
+{ #category : 'private - mono pure' }
+LLVMAOTSpeculativeInliner >> emitStandaloneCallee: callee rcvr: rcvr args: argValuesArray prefix: pfx doneBlock: inlineDoneBlk fallbackBlock: fallbackBlk [
+
+	| b bytes dec nargs inTempSlots inStackSlots inRetSlot calleePcBlocks |
+	b := self builder.
+	bytes := self class extractBytecodesFrom: callee.
+	dec := LLVMSistaDecoder decodeBytecodes: bytes.
+	nargs := argValuesArray size.
+
 	inTempSlots := (0 to: callee numTemps - 1) collect: [ :ti |
-		               b entryAlloca: LLVMType i64 name: 'inl.tmp.' , ti asString align: 8 ].
+		               b entryAlloca: LLVMType i64 name: pfx , '.tmp.' , ti asString align: 8 ].
 	inStackSlots := (0 to: dec maxStackDepth) collect: [ :si |
-		                b entryAlloca: LLVMType i64 name: 'inl.stk.' , si asString align: 8 ].
-	inRetSlot := b entryAlloca: LLVMType i64 name: 'inl.ret' align: 8.
+		                b entryAlloca: LLVMType i64 name: pfx , '.stk.' , si asString align: 8 ].
+	inRetSlot := b entryAlloca: LLVMType i64 name: pfx , '.ret' align: 8.
 
 	0 to: nargs - 1 do: [ :a |
-		| argVal |
-		argVal := self loadStackAt: surviving + 2 + a.
-		b store: argVal to: (inTempSlots at: a + 1) align: 8 ].
+		b store: (argValuesArray at: a + 1) to: (inTempSlots at: a + 1) align: 8 ].
 	nargs to: callee numTemps - 1 do: [ :t |
 		b store: self vmNil to: (inTempSlots at: t + 1) align: 8 ].
 
@@ -955,7 +1250,7 @@ LLVMAOTSpeculativeInliner >> emitSpeculativeMonoPure: picSite rcvr: rcvr ctag: c
 	dec reachableInstructions do: [ :cIns |
 		calleePcBlocks
 			at: cIns pc
-			put: (self function appendBlock: 'inl_pc_' , cIns pc asString) ].
+			put: (self function appendBlock: pfx , '_pc_' , cIns pc asString) ].
 	b br: (calleePcBlocks at: 0).
 
 	dec reachableInstructions do: [ :cIns |
@@ -976,11 +1271,7 @@ LLVMAOTSpeculativeInliner >> emitSpeculativeMonoPure: picSite rcvr: rcvr ctag: c
 			nextBlock: cNextBlk
 			doneBlock: inlineDoneBlk
 			fallbackBlock: fallbackBlk ].
-
-	b positionAtEnd: inlineDoneBlk.
-	retVal := b load: LLVMType i64 from: inRetSlot align: 8.
-	self store: retVal toStackAt: surviving + 1.
-	b br: fastNextBlk
+	^ inRetSlot
 ]
 
 { #category : 'private - mono pure' }

@@ -15,9 +15,12 @@ Class {
 		'cachedAsyncSession',
 		'cachedTelemetrySupported',
 		'cachedTelemetrySession',
+		'cachedGenericDispatcherSupported',
+		'cachedGenericDispatcherSession',
 		'activeUnits',
 		'installedBySlot',
 		'primitiveOverrides',
+		'genericDispatcherUnits',
 		'inFlightAsyncJobs',
 		'idleInFlightAsyncJobs',
 		'hooksInstalled',
@@ -69,6 +72,12 @@ LLVMOrcEngine class >> default [
 LLVMOrcEngine class >> initialize [
 
 	SessionManager default registerSystemClassNamed: self name
+]
+
+{ #category : 'accessing' }
+LLVMOrcEngine class >> invalidateDefaultMethodHeaderIndex [
+
+	Default ifNotNil: [ :eng | eng invalidateMethodHeaderIndex ]
 ]
 
 { #category : 'testing' }
@@ -1117,6 +1126,9 @@ LLVMOrcEngine >> handleSessionShutDown: quitting [
 		on: Error
 		do: [ :ignore | ].
 	quitting == true ifTrue: [
+		[ self uninstallAllGenericDispatchers ]
+			on: Error
+			do: [ :ignore | ].
 		[ self revertAllPrimitives ]
 			on: Error
 			do: [ :ignore | ] ]
@@ -1171,6 +1183,7 @@ LLVMOrcEngine >> handleSessionStartUp [
 		activeUnits := Dictionary new.
 		installedBySlot := Dictionary new.
 		primitiveOverrides := Dictionary new.
+		genericDispatcherUnits := Dictionary new.
 		inFlightAsyncJobs := Dictionary new.
 		idleInFlightAsyncJobs := Dictionary new.
 		self pendingTierUpQueue removeAll.
@@ -1183,6 +1196,8 @@ LLVMOrcEngine >> handleSessionStartUp [
 		cachedAsyncSession := nil.
 		cachedTelemetrySupported := nil.
 		cachedTelemetrySession := nil.
+		cachedGenericDispatcherSupported := nil.
+		cachedGenericDispatcherSession := nil.
 		lastAdaptivePollMs := nil.
 		adaptiveFailedKeys := Set new.
 		adaptivePromotedCount := 0.
@@ -1264,6 +1279,7 @@ LLVMOrcEngine >> initialize [
 	activeUnits := Dictionary new.
 	installedBySlot := Dictionary new.
 	primitiveOverrides := Dictionary new.
+	genericDispatcherUnits := Dictionary new.
 	inFlightAsyncJobs := Dictionary new.
 	idleInFlightAsyncJobs := Dictionary new.
 	hooksInstalled := false.
@@ -1673,7 +1689,11 @@ LLVMOrcEngine >> speculativePicInputsFor: aCompiledMethod [
 			picMap at: site bcOff put: site.
 			(site isMonomorphicQuick
 				 or: [ (site isMonomorphicPure and: [ site resolvedCalleeMethod notNil ])
-				 or: [ site rcvrClassIdx = 1 or: [ site rcvrClassIdx = 4 ] ] ]) ifTrue: [
+				 or: [ site rcvrClassIdx = 1 or: [
+					 site rcvrClassIdx = 4 or: [
+						 site isGenericDispatch and: [
+							 (site isArg0Monomorphic and: [ site arg0ClassIdx = 1 or: [ site arg0ClassIdx = 4 ] ])
+								 or: [ site isArg1Monomorphic and: [ site arg1ClassIdx = 1 or: [ site arg1ClassIdx = 4 ] ] ] ] ] ] ] ]) ifTrue: [
 				hasUsable := true ] ] ].
 	hasUsable ifFalse: [ ^ nil ].
 	^ { picMap. epoch }
@@ -2036,7 +2056,8 @@ LLVMOrcEngine >> resolveCompiledMethodForHeader: headerOop hash: hash bcLen: bcL
 	cached := self lock critical: [
 		          resolvedKeyCache ifNotNil: [ :c | c at: cacheKey ifAbsent: [ nil ] ] ].
 	cached ifNotNil: [
-		((self isMethodValidForTierUp: cached)
+		(((self isMethodValidForTierUp: cached) or: [
+			  self isRegisteredGenericTargetMethod: cached ])
 			 and: [ (self methodKeyFor: cached) = baseKey
 			 and: [ normLit = 0 or: [ (self literalHashFor: cached) = normLit ] ] ])
 			ifTrue: [ ^ cached ]
@@ -2273,6 +2294,23 @@ LLVMOrcEngine >> isMethodEligibleForAdaptivePromotion: aCompiledMethod [
 ]
 
 { #category : 'private - adaptive' }
+LLVMOrcEngine >> invalidateMethodHeaderIndex [
+
+	self lock critical: [
+		methodHeaderBcIndex := nil.
+		resolvedKeyCache := nil ]
+]
+
+{ #category : 'private - adaptive' }
+LLVMOrcEngine >> isRegisteredGenericTargetMethod: aCompiledMethod [
+
+	| gdCls |
+	gdCls := Smalltalk globals at: #LLVMGenericDispatch ifAbsent: [ nil ].
+	gdCls ifNil: [ ^ false ].
+	^ gdCls isActiveTargetMethod: aCompiledMethod
+]
+
+{ #category : 'private - adaptive' }
 LLVMOrcEngine >> lookupMethodInHeaderBcIndexForKey: baseKey cacheKey: cacheKey header: headerOop bcLen: bcLen litHash: normLit [
 
 	| bucket candidates |
@@ -2283,7 +2321,8 @@ LLVMOrcEngine >> lookupMethodInHeaderBcIndexForKey: baseKey cacheKey: cacheKey h
 				              bucket := idx at: { headerOop. bcLen } ifAbsent: [ nil ].
 				              bucket ifNil: [ #(  ) ] ifNotNil: [ bucket asArray ] ] ].
 	candidates do: [ :m |
-		((self isMethodValidForTierUp: m)
+		(((self isMethodValidForTierUp: m) or: [
+			  self isRegisteredGenericTargetMethod: m ])
 			 and: [ (self methodKeyFor: m) = baseKey
 			 and: [ normLit = 0 or: [ (self literalHashFor: m) = normLit ] ] ]) ifTrue: [
 			self lock critical: [
@@ -2338,6 +2377,13 @@ LLVMOrcEngine >> rebuildMethodHeaderBcIndex [
 				hbKey ifNotNil: [
 					bucket := newIndex at: hbKey ifAbsentPut: [ OrderedCollection new: 2 ].
 					bucket add: method ] ] ] ].
+	(Smalltalk globals at: #LLVMGenericDispatch ifAbsent: [ nil ]) ifNotNil: [ :gdCls |
+		gdCls allActiveTargetMethods do: [ :method |
+			| hbKey bucket |
+			hbKey := self methodHeaderBcKeyFor: method.
+			hbKey ifNotNil: [
+				bucket := newIndex at: hbKey ifAbsentPut: [ OrderedCollection new: 2 ].
+				(bucket identityIncludes: method) ifFalse: [ bucket add: method ] ] ] ].
 	self lock critical: [
 		methodHeaderBcIndex := newIndex.
 		methodKeyIndexSession := currentSession.
@@ -2814,6 +2860,13 @@ LLVMOrcEngine >> primitiveEnable: aBoolean [
 ]
 
 { #category : 'primitives' }
+LLVMOrcEngine >> primitiveGenericDispatchStats [
+
+	<primitive: 'primitiveGenericDispatchStats' module: 'LLVMOrcPlugin' error: ec>
+	self signalPrimitiveFailure: 'primitiveGenericDispatchStats' errorCode: ec
+]
+
+{ #category : 'primitives' }
 LLVMOrcEngine >> primitiveHotMethods: maxCount minScore: minScore [
 
 	<primitive: 'primitiveHotMethods' module: 'LLVMOrcPlugin' error: ec>
@@ -2825,6 +2878,13 @@ LLVMOrcEngine >> primitiveInfo [
 
 	<primitive: 'primitiveInfo' module: 'LLVMOrcPlugin' error: ec>
 	^ nil
+]
+
+{ #category : 'primitives' }
+LLVMOrcEngine >> primitiveInstallGenericDispatcherId: dispatcherId epoch: descEpoch ir: irString symbol: symbolNameString opt: optLevel [
+
+	<primitive: 'primitiveInstallGenericDispatcher' module: 'LLVMOrcPlugin' error: ec>
+	self signalPrimitiveFailure: 'primitiveInstallGenericDispatcher' errorCode: ec
 ]
 
 { #category : 'primitives' }
@@ -2937,6 +2997,13 @@ LLVMOrcEngine >> primitiveRegisterNumberedPrimitive: unitHandle index: primIndex
 
 	<primitive: 'primitiveRegisterNumberedPrimitive' module: 'LLVMOrcPlugin' error: ec>
 	self signalPrimitiveFailure: 'primitiveRegisterNumberedPrimitive' errorCode: ec
+]
+
+{ #category : 'primitives' }
+LLVMOrcEngine >> primitiveUninstallGenericDispatcher: dispatcherId [
+
+	<primitive: 'primitiveUninstallGenericDispatcher' module: 'LLVMOrcPlugin' error: ec>
+	self signalPrimitiveFailure: 'primitiveUninstallGenericDispatcher' errorCode: ec
 ]
 
 { #category : 'primitives' }
@@ -3192,6 +3259,104 @@ LLVMOrcEngine >> vmPrimitiveOverrides [
 			  yourself ]
 ]
 
+{ #category : 'generic dispatch - abi v4' }
+LLVMOrcEngine >> genericDispatchStats [
+	"Query 9-element generic dispatch statistics via ORC ABI v4 (or fallback to GenericDispatchVM)."
+
+	| arr |
+	self isGenericDispatcherSupported ifTrue: [
+		arr := [ self primitiveGenericDispatchStats ]
+			       on: LLVMOrcError
+			       do: [ :ignore | nil ].
+		(arr isArray and: [ arr size >= 9 ]) ifTrue: [
+			^ Dictionary new
+				  at: #cacheHits put: (arr at: 1);
+				  at: #cacheMisses put: (arr at: 2);
+				  at: #resolves put: (arr at: 3);
+				  at: #orcDirectHits put: (arr at: 4);
+				  at: #orcIndexHits put: (arr at: 5);
+				  at: #ambiguousCount put: (arr at: 6);
+				  at: #notFoundCount put: (arr at: 7);
+				  at: #activeCacheEntries put: (arr at: 8);
+				  at: #cacheFlushes put: (arr at: 9);
+				  yourself ] ].
+	^ LLVMGenericDispatch stats
+]
+
+{ #category : 'private' }
+LLVMOrcEngine >> genericDispatcherUnits [
+
+	^ genericDispatcherUnits ifNil: [ genericDispatcherUnits := Dictionary new ]
+]
+
+{ #category : 'generic dispatch - abi v4' }
+LLVMOrcEngine >> installGenericDispatcherId: dispatcherId epoch: descEpoch ir: anIRString symbol: symbolNameString optLevel: optLevel [
+	"Compile and install a native LLVM IR generic decision-tree function (LLVMIRGenericOrcFn) via ORC ABI v4. Answers the tracked LLVMOrcCodeUnit."
+
+	^ self lock critical: [
+		  | unitHandle unit oldUnit |
+		  unitHandle := self
+			                primitiveInstallGenericDispatcherId: dispatcherId
+			                epoch: descEpoch
+			                ir: anIRString
+			                symbol: symbolNameString asString
+			                opt: optLevel.
+		  unit := LLVMOrcCodeUnit
+			          engine: self
+			          handle: unitHandle
+			          name: 'gd_' , dispatcherId asString , '_e' , descEpoch asString
+			          optLevel: optLevel.
+		  activeUnits at: unitHandle put: unit.
+		  oldUnit := self genericDispatcherUnits at: dispatcherId ifAbsent: [ nil ].
+		  (oldUnit notNil and: [ oldUnit isValid and: [ oldUnit handle ~= unitHandle ] ]) ifTrue: [
+			  [ self retireCodeUnit: oldUnit ] on: Error do: [ :ignore | ] ].
+		  self genericDispatcherUnits at: dispatcherId put: unit.
+		  unit ]
+]
+
+{ #category : 'generic dispatch - abi v4' }
+LLVMOrcEngine >> isGenericDispatcherSupported [
+
+	| currentSession info |
+	self isAvailable ifFalse: [ ^ false ].
+	currentSession := Smalltalk session.
+	(cachedGenericDispatcherSupported notNil and: [
+		 cachedGenericDispatcherSession == currentSession ]) ifTrue: [
+		^ cachedGenericDispatcherSupported ].
+	info := [ self info ] on: Error do: [ :ignore | ^ false ].
+	cachedGenericDispatcherSupported := (info at: #abiVersion ifAbsent: [ 0 ]) >= 4.
+	cachedGenericDispatcherSession := currentSession.
+	^ cachedGenericDispatcherSupported
+]
+
+{ #category : 'generic dispatch - abi v4' }
+LLVMOrcEngine >> uninstallAllGenericDispatchers [
+
+	^ self lock critical: [
+		  | ids |
+		  ids := self genericDispatcherUnits keys asArray.
+		  ids do: [ :id |
+			  [ self uninstallGenericDispatcherId: id ]
+				  on: Error
+				  do: [ :ignore | ] ].
+		  ids size ]
+]
+
+{ #category : 'generic dispatch - abi v4' }
+LLVMOrcEngine >> uninstallGenericDispatcherId: dispatcherId [
+	"Unregister a native ORC generic decision tree for dispatcherId and retire its tracked code unit. Answers Boolean."
+
+	^ self lock critical: [
+		  | removed oldUnit |
+		  removed := self isGenericDispatcherSupported
+			             ifTrue: [ self primitiveUninstallGenericDispatcher: dispatcherId ]
+			             ifFalse: [ false ].
+		  oldUnit := self genericDispatcherUnits removeKey: dispatcherId ifAbsent: [ nil ].
+		  (oldUnit notNil and: [ oldUnit isValid ]) ifTrue: [
+			  [ self retireCodeUnit: oldUnit ] on: Error do: [ :ignore | ] ].
+		  removed == true or: [ oldUnit notNil ] ]
+]
+
 { #category : 'primitives' }
 LLVMOrcEngine >> primitiveVMLayout [
 
@@ -3322,7 +3487,10 @@ LLVMOrcEngine >> retireCodeUnit: aCodeUnit [
 					  installedBySlot removeKey: m slotHandle ifAbsent: [ ] ].
 				  (self primitiveOverrides keys select: [ :k |
 					   (self primitiveOverrides at: k) unit == aCodeUnit ]) do: [ :k |
-					  (self primitiveOverrides removeKey: k) markReverted ] ].
+					  (self primitiveOverrides removeKey: k) markReverted ].
+				  (self genericDispatcherUnits keys select: [ :k |
+					   (self genericDispatcherUnits at: k) == aCodeUnit ]) do: [ :k |
+					  self genericDispatcherUnits removeKey: k ifAbsent: [ ] ] ].
 		  count ]
 ]
 

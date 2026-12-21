@@ -1,7 +1,7 @@
 "
-I am an immutable-like value object representing a single Pass 2 polymorphic inline cache (PIC) send site reported by `LLVMOrcPlugin>>primitivePicProfileFor:`.
+I am an immutable-like value object representing a single Pass 2 polymorphic inline cache (PIC) send site reported by `LLVMOrcPlugin>>primitivePicProfileFor:` (supporting V2 8-element, V3 9-element, and V4 12-element multi-argument & generic dispatch rows).
 
-Each site records its 0-based bytecode offset (`bcOff`), argument count (`nargs`), cache state (`0` = empty, `1` = monomorphic pure Smalltalk, `2` = monomorphic quick primitive, `3` = monomorphic C primitive, `4` = polymorphic/megamorphic), Spur64 receiver `classIndex`, and monomorphic callee identity (`calleeHeaderOop`, `calleeHash`, `calleeBcLen`, `calleePrimIdx`), plus an optional lazily resolved `CompiledMethod` (`resolvedCalleeMethod`).
+Each site records its 0-based bytecode offset (`bcOff`), argument count (`nargs`), cache state (`0` = empty, `1` = monomorphic pure Smalltalk, `2` = monomorphic quick primitive, `3` = monomorphic C primitive, `4` = polymorphic/megamorphic), Spur64 receiver `classIndex`, monomorphic callee identity (`calleeHeaderOop`, `calleeHash`, `calleeBcLen`, `calleePrimIdx`, `calleeLitHash`), optional V4 multi-arg class indices (`arg0ClassIdx`, `arg1ClassIdx`) and `picFlags` (`bit0=overflow`, `bit1=super`, `bit2=generic`, `bit3=arg0_mono`, `bit4=arg1_mono`, `bit5=predicated`), plus an optional lazily resolved `CompiledMethod` (`resolvedCalleeMethod`).
 "
 Class {
 	#name : 'LLVMOrcPicSite',
@@ -16,6 +16,9 @@ Class {
 		'calleeBcLen',
 		'calleePrimIdx',
 		'calleeLitHash',
+		'arg0ClassIdx',
+		'arg1ClassIdx',
+		'picFlags',
 		'resolvedCalleeMethod'
 	],
 	#category : 'LLVM-Orc',
@@ -27,7 +30,7 @@ LLVMOrcPicSite class >> fromPrimitiveTuple: anArray [
 
 	(anArray isArray and: [ anArray size >= 8 ]) ifFalse: [
 		LLVMOrcError signal:
-			'Invalid PIC site tuple (expected 8-element Array, got ' , anArray printString , ')' ].
+			'Invalid PIC site tuple (expected >= 8-element Array, got ' , anArray printString , ')' ].
 	^ self new
 		  initializeFromTuple: anArray;
 		  yourself
@@ -46,7 +49,34 @@ LLVMOrcPicSite >> = anObject [
 						  calleeHash = anObject calleeHash and: [
 							  calleeBcLen = anObject calleeBcLen and: [
 								  calleePrimIdx = anObject calleePrimIdx and: [
-									  self calleeLitHash = anObject calleeLitHash ] ] ] ] ] ] ] ]
+									  self calleeLitHash = anObject calleeLitHash and: [
+										  self arg0ClassIdx = anObject arg0ClassIdx and: [
+											  self arg1ClassIdx = anObject arg1ClassIdx and: [
+												  self picFlags = anObject picFlags ] ] ] ] ] ] ] ] ] ] ]
+]
+
+{ #category : 'accessing' }
+LLVMOrcPicSite >> arg0ClassIdx [
+
+	^ arg0ClassIdx ifNil: [ 0 ]
+]
+
+{ #category : 'accessing' }
+LLVMOrcPicSite >> arg0ClassName [
+
+	^ LLVMGenericDispatch classNameForClassIndex: self arg0ClassIdx
+]
+
+{ #category : 'accessing' }
+LLVMOrcPicSite >> arg1ClassIdx [
+
+	^ arg1ClassIdx ifNil: [ 0 ]
+]
+
+{ #category : 'accessing' }
+LLVMOrcPicSite >> arg1ClassName [
+
+	^ LLVMGenericDispatch classNameForClassIndex: self arg1ClassIdx
 ]
 
 { #category : 'converting' }
@@ -63,6 +93,13 @@ LLVMOrcPicSite >> asDictionary [
 		  at: #calleeBcLen put: calleeBcLen;
 		  at: #calleePrimIdx put: calleePrimIdx;
 		  at: #calleeLitHash put: self calleeLitHash;
+		  at: #arg0ClassIdx put: self arg0ClassIdx;
+		  at: #arg1ClassIdx put: self arg1ClassIdx;
+		  at: #picFlags put: self picFlags;
+		  at: #isGenericDispatch put: self isGenericDispatch;
+		  at: #isArg0Monomorphic put: self isArg0Monomorphic;
+		  at: #isArg1Monomorphic put: self isArg1Monomorphic;
+		  at: #isPredicated put: self isPredicated;
 		  at: #resolvedCalleeMethod put: resolvedCalleeMethod;
 		  yourself
 ]
@@ -92,6 +129,12 @@ LLVMOrcPicSite >> calleeHeaderOop [
 ]
 
 { #category : 'accessing' }
+LLVMOrcPicSite >> calleeLitHash [
+
+	^ calleeLitHash ifNil: [ 0 ]
+]
+
+{ #category : 'accessing' }
 LLVMOrcPicSite >> calleeMethodKey [
 	"Answer the 3-element VM registry key { calleeHeaderOop. calleeHash. calleeBcLen } for a populated monomorphic callee, or nil."
 
@@ -103,12 +146,6 @@ LLVMOrcPicSite >> calleeMethodKey [
 ]
 
 { #category : 'accessing' }
-LLVMOrcPicSite >> calleeLitHash [
-
-	^ calleeLitHash ifNil: [ 0 ]
-]
-
-{ #category : 'accessing' }
 LLVMOrcPicSite >> calleePrimIdx [
 
 	^ calleePrimIdx
@@ -117,10 +154,11 @@ LLVMOrcPicSite >> calleePrimIdx [
 { #category : 'comparing' }
 LLVMOrcPicSite >> hash [
 
-	^ ((((((bcOff hash bitXor: nargs hash) bitXor: state hash)
-		      bitXor: rcvrClassIdx hash) bitXor: calleeHash hash)
-		    bitXor: calleeBcLen hash) bitXor: calleePrimIdx hash)
-		  bitXor: self calleeLitHash hash
+	^ (((((((((bcOff hash bitXor: nargs hash) bitXor: state hash)
+		         bitXor: rcvrClassIdx hash) bitXor: calleeHash hash)
+		       bitXor: calleeBcLen hash) bitXor: calleePrimIdx hash)
+		     bitXor: self calleeLitHash hash) bitXor: self arg0ClassIdx hash)
+		   bitXor: self arg1ClassIdx hash) bitXor: self picFlags hash
 ]
 
 { #category : 'initialization' }
@@ -137,13 +175,40 @@ LLVMOrcPicSite >> initializeFromTuple: anArray [
 	calleeLitHash := anArray size >= 9
 		                 ifTrue: [ (anArray at: 9) ifNil: [ 0 ] ]
 		                 ifFalse: [ 0 ].
+	arg0ClassIdx := anArray size >= 10
+		                ifTrue: [ (anArray at: 10) ifNil: [ 0 ] ]
+		                ifFalse: [ 0 ].
+	arg1ClassIdx := anArray size >= 11
+		                ifTrue: [ (anArray at: 11) ifNil: [ 0 ] ]
+		                ifFalse: [ 0 ].
+	picFlags := anArray size >= 12
+		            ifTrue: [ (anArray at: 12) ifNil: [ 0 ] ]
+		            ifFalse: [ 0 ].
 	resolvedCalleeMethod := nil
+]
+
+{ #category : 'testing' }
+LLVMOrcPicSite >> isArg0Monomorphic [
+
+	^ (self picFlags bitAnd: 8) ~= 0
+]
+
+{ #category : 'testing' }
+LLVMOrcPicSite >> isArg1Monomorphic [
+
+	^ (self picFlags bitAnd: 16) ~= 0
 ]
 
 { #category : 'testing' }
 LLVMOrcPicSite >> isEmpty [
 
 	^ state = 0
+]
+
+{ #category : 'testing' }
+LLVMOrcPicSite >> isGenericDispatch [
+
+	^ (self picFlags bitAnd: 4) ~= 0
 ]
 
 { #category : 'testing' }
@@ -171,6 +236,12 @@ LLVMOrcPicSite >> isMonomorphicQuick [
 ]
 
 { #category : 'testing' }
+LLVMOrcPicSite >> isOverflowed [
+
+	^ (self picFlags bitAnd: 1) ~= 0
+]
+
+{ #category : 'testing' }
 LLVMOrcPicSite >> isPolymorphic [
 
 	^ state = 4
@@ -182,10 +253,28 @@ LLVMOrcPicSite >> isPopulated [
 	^ self isMonomorphic or: [ self isPolymorphic ]
 ]
 
+{ #category : 'testing' }
+LLVMOrcPicSite >> isPredicated [
+
+	^ (self picFlags bitAnd: 32) ~= 0
+]
+
+{ #category : 'testing' }
+LLVMOrcPicSite >> isSuperSend [
+
+	^ (self picFlags bitAnd: 2) ~= 0
+]
+
 { #category : 'accessing' }
 LLVMOrcPicSite >> nargs [
 
 	^ nargs
+]
+
+{ #category : 'accessing' }
+LLVMOrcPicSite >> picFlags [
+
+	^ picFlags ifNil: [ 0 ]
 ]
 
 { #category : 'printing' }
@@ -200,10 +289,19 @@ LLVMOrcPicSite >> printOn: aStream [
 		print: nargs;
 		nextPutAll: ' state=';
 		nextPutAll: self stateName asString.
+	self isGenericDispatch ifTrue: [ aStream nextPutAll: ' [Generic]' ].
 	self isMonomorphic ifTrue: [
 		aStream
 			nextPutAll: ' rcvrClassIdx=';
 			print: rcvrClassIdx.
+		self arg0ClassIdx > 0 ifTrue: [
+			aStream
+				nextPutAll: ' arg0ClassIdx=';
+				print: self arg0ClassIdx ].
+		self arg1ClassIdx > 0 ifTrue: [
+			aStream
+				nextPutAll: ' arg1ClassIdx=';
+				print: self arg1ClassIdx ].
 		(calleePrimIdx notNil and: [ calleePrimIdx > 0 ]) ifTrue: [
 			aStream
 				nextPutAll: ' prim=';
@@ -227,6 +325,12 @@ LLVMOrcPicSite >> printOn: aStream [
 LLVMOrcPicSite >> rcvrClassIdx [
 
 	^ rcvrClassIdx
+]
+
+{ #category : 'accessing' }
+LLVMOrcPicSite >> rcvrClassName [
+
+	^ LLVMGenericDispatch classNameForClassIndex: rcvrClassIdx
 ]
 
 { #category : 'resolving' }

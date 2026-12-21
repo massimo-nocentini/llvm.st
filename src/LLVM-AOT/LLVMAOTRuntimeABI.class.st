@@ -165,15 +165,17 @@ LLVMAOTRuntimeABI class >> fnv1a64ForHeaderOop: headerOop bytecodes: aByteArray 
 
 { #category : 'hashing' }
 LLVMAOTRuntimeABI class >> immediateOopFor: anObject [
-	"Return the exact 64-bit unsigned Spur64 immediate Oop for SmallInteger, Character, or SmallFloat64, or nil for heap objects."
+	"Return the exact 64-bit unsigned Spur64 immediate Oop for SmallInteger, Character, or SmallFloat64, or nil for heap objects. Uses mirror primitive objectClass: so ProtoObject proxies never receive #isKindOf: or #class."
 
-	(anObject isKindOf: SmallInteger) ifTrue: [
+	| cls |
+	cls := thisContext objectClass: anObject.
+	cls == SmallInteger ifTrue: [
 		^ ((anObject bitShift: 3) bitOr: LLVMAOTFrameModel spurSmiTag)
 			  bitAnd: 16rFFFFFFFFFFFFFFFF ].
-	(anObject isKindOf: Character) ifTrue: [
+	cls == Character ifTrue: [
 		^ ((anObject codePoint bitShift: 3) bitOr: LLVMAOTFrameModel spurCharTag)
 			  bitAnd: 16rFFFFFFFFFFFFFFFF ].
-	(self isSmallFloat64Object: anObject) ifTrue: [
+	(self isSmallFloat64Class: cls) ifTrue: [
 		^ self smallFloat64OopFor: anObject ].
 	^ nil
 ]
@@ -181,19 +183,28 @@ LLVMAOTRuntimeABI class >> immediateOopFor: anObject [
 { #category : 'hashing' }
 LLVMAOTRuntimeABI class >> isImmediateObject: anObject [
 
-	^ (anObject isKindOf: SmallInteger)
-		  or: [ (anObject isKindOf: Character)
-		  or: [ self isSmallFloat64Object: anObject ] ]
+	| cls |
+	cls := thisContext objectClass: anObject.
+	^ cls == SmallInteger
+		  or: [ cls == Character
+		  or: [ self isSmallFloat64Class: cls ] ]
+]
+
+{ #category : 'hashing' }
+LLVMAOTRuntimeABI class >> isSmallFloat64Class: aBehavior [
+
+	| sfClass |
+	aBehavior == nil ifTrue: [ ^ false ].
+	sfClass := Smalltalk globals at: #SmallFloat64 ifAbsent: [ nil ].
+	sfClass ifNotNil: [ ^ aBehavior == sfClass ].
+	^ aBehavior name == #SmallFloat64
 ]
 
 { #category : 'hashing' }
 LLVMAOTRuntimeABI class >> isSmallFloat64Object: anObject [
 
-	| sfClass |
-	anObject ifNil: [ ^ false ].
-	sfClass := Smalltalk globals at: #SmallFloat64 ifAbsent: [ nil ].
-	sfClass ifNotNil: [ ^ anObject class == sfClass ].
-	^ anObject class name == #SmallFloat64
+	anObject == nil ifTrue: [ ^ false ].
+	^ self isSmallFloat64Class: (thisContext objectClass: anObject)
 ]
 
 { #category : 'hashing' }

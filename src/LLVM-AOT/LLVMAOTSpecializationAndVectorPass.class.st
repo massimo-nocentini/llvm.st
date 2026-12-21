@@ -558,30 +558,40 @@ LLVMAOTSpecializationAndVectorPass >> inferPicSpecializations [
 { #category : 'private - extraction' }
 LLVMAOTSpecializationAndVectorPass >> observePicOriginAt: ins stack: sOut picMap: picMap into: observed [
 
-	| op site inferredType na rcvrIdx src existing |
+	| op site na rcvrIdx recordTag |
 	op := ins opcode.
 	((op between: 96 and: 175) or: [ op = 234 ]) ifFalse: [ ^ self ].
 	site := picMap at: ins pc ifAbsent: [ ^ self ].
 	site isMonomorphic ifFalse: [ ^ self ].
-	inferredType := site rcvrClassIdx = 1
-		                ifTrue: [ 'SmallInteger' ]
-		                ifFalse: [
-			                site rcvrClassIdx = 4
-				                ifTrue: [ 'SmallFloat64' ]
-				                ifFalse: [ nil ] ].
-	inferredType ifNil: [ ^ self ].
 	na := (op between: 96 and: 127)
 		      ifTrue: [ LLVMSistaDecoder specialSelectorArgCounts at: op - 96 + 1 ]
 		      ifFalse: [ ins sendNumArgs ].
 	rcvrIdx := sOut size - na.
 	(rcvrIdx >= 1 and: [ rcvrIdx <= sOut size ]) ifFalse: [ ^ self ].
-	src := sOut at: rcvrIdx.
-	src ifNil: [ ^ self ].
-	existing := observed at: src ifAbsent: [ nil ].
-	existing
-		ifNil: [ observed at: src put: inferredType ]
-		ifNotNil: [
-			existing = inferredType ifFalse: [ observed at: src put: #conflict ] ]
+
+	recordTag := [ :stackIdx :classIdx |
+		| inferredType src existing |
+		inferredType := classIdx = 1
+			                ifTrue: [ 'SmallInteger' ]
+			                ifFalse: [
+				                classIdx = 4
+					                ifTrue: [ 'SmallFloat64' ]
+					                ifFalse: [ nil ] ].
+		(inferredType notNil and: [ stackIdx between: 1 and: sOut size ]) ifTrue: [
+			src := sOut at: stackIdx.
+			src ifNotNil: [
+				existing := observed at: src ifAbsent: [ nil ].
+				existing
+					ifNil: [ observed at: src put: inferredType ]
+					ifNotNil: [
+						existing = inferredType ifFalse: [ observed at: src put: #conflict ] ] ] ] ].
+
+	recordTag value: rcvrIdx value: site rcvrClassIdx.
+	site isGenericDispatch ifTrue: [
+		(na >= 1 and: [ site isArg0Monomorphic ]) ifTrue: [
+			recordTag value: rcvrIdx + 1 value: site arg0ClassIdx ].
+		(na >= 2 and: [ site isArg1Monomorphic ]) ifTrue: [
+			recordTag value: rcvrIdx + 2 value: site arg1ClassIdx ] ]
 ]
 
 { #category : 'private - extraction' }

@@ -101,17 +101,23 @@ LLVMCompiledMethodDiagnosticsPresenter >> initializePresenters [
 	picTable := self newTable
 		            addColumn: ((SpStringTableColumn
 				              title: 'PC'
-				              evaluated: [ :row | (row at: #bcOff) printString ]) width: 42);
+				              evaluated: [ :row | (row at: #bcOff) printString ]) width: 40);
 		            addColumn: ((SpStringTableColumn
 				              title: 'Args'
-				              evaluated: [ :row | (row at: #nargs) printString ]) width: 42);
+				              evaluated: [ :row | (row at: #nargs) printString ]) width: 38);
 		            addColumn: ((SpStringTableColumn
 				              title: 'PIC State'
-				              evaluated: [ :row | row at: #stateName ]) width: 96);
+				              evaluated: [ :row |
+					              row at: #stateDisplay ifAbsent: [ row at: #stateName ] ])
+				             width: 112);
 		            addColumn: ((SpStringTableColumn
 				              title: 'ClsIdx'
 				              evaluated: [ :row | (row at: #rcvrClassIdx) printString ])
-				             width: 58);
+				             width: 54);
+		            addColumn: ((SpStringTableColumn
+				              title: 'Arg Types'
+				              evaluated: [ :row | row at: #argClassesDisplay ifAbsent: [ '-' ] ])
+				             width: 120);
 		            addColumn: (SpStringTableColumn
 				             title: 'Resolved Callee / Prim'
 				             evaluated: [ :row | row at: #calleeDisplay ]);

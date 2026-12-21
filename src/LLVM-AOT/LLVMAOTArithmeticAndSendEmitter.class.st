@@ -278,6 +278,20 @@ LLVMAOTArithmeticAndSendEmitter >> lowerSpecialSend: ins inDepth: inDepth fastNe
 		^ self builder br: (self bailBlockForPc: ins pc depth: inDepth) ].
 
 	((op between: 96 and: 104) or: [ op = 110 or: [ op = 111 ] ]) ifTrue: [
+		(rType isNil and: [ aType isNil ]) ifTrue: [
+			(self
+				 tryLowerSpeculativeHeapSpecialSend: ins
+				 nargs: 1
+				 inDepth: inDepth
+				 fastNextBlock: fastNextBlk
+				 fallbackEmitBlock: [
+					 self
+						 lowerBinaryArithOrCmp: ins
+						 opcode: op
+						 inDepth: inDepth
+						 nextBlock: nextBlk
+						 rcvrType: rType
+						 argType: aType ]) ifTrue: [ ^ self ] ].
 		^ self
 			  lowerBinaryArithOrCmp: ins
 			  opcode: op
@@ -1099,6 +1113,38 @@ LLVMAOTArithmeticAndSendEmitter >> emitCheckNotForwarded: oopVal knownType: type
 	b condBrLikely: notFwd trueBlock: doneBlk falseBlock: bailBlk.
 
 	b positionAtEnd: doneBlk
+]
+
+{ #category : 'private - sends' }
+LLVMAOTArithmeticAndSendEmitter >> tryLowerSpeculativeHeapSpecialSend: ins nargs: nargs inDepth: inDepth fastNextBlock: fastNextBlk fallbackEmitBlock: fallbackEmitBlock [
+	"When a binary special selector (`+`, `-`, `*`, `<`, `=`, etc.) was observed monomorphically on a non-immediate heap receiver (`rcvrClassIdx > 7`, e.g. a generic or overloaded operator on a custom class), attempt speculative multi-arg/monomorphic inlining before falling back to the standard dynamic arithmetic/mixed path."
+
+	| picSite inliner surviving rcvr ctag fallbackBlk |
+	self lowering ifNil: [ ^ false ].
+	inliner := self lowering speculativeInliner.
+	inliner ifNil: [ ^ false ].
+	picSite := self lowering picSiteAtPc: ins pc.
+	(picSite notNil and: [
+		 picSite isMonomorphic and: [
+			 picSite rcvrClassIdx isInteger and: [ picSite rcvrClassIdx > 7 ] ] ])
+		ifFalse: [ ^ false ].
+	(inliner canLowerSpeculativeSendForIns: ins nargs: nargs) ifFalse: [ ^ false ].
+
+	surviving := inDepth - nargs - 1.
+	rcvr := self loadStackAt: surviving + 1.
+	fallbackBlk := self function appendBlock: 'spec_op_fb'.
+	ctag := self emitSendReceiverClassTag: rcvr bailBlock: fallbackBlk.
+	inliner
+		tryLowerSpeculativeSend: ins
+		rcvr: rcvr
+		ctag: ctag
+		nargs: nargs
+		inDepth: inDepth
+		fastNextBlock: fastNextBlk
+		fallbackBlock: fallbackBlk.
+	self builder positionAtEnd: fallbackBlk.
+	fallbackEmitBlock value.
+	^ true
 ]
 
 { #category : 'private - sends' }
