@@ -1231,6 +1231,8 @@ LLVMOrcEngine >> info [
 	arr size >= 8 ifTrue: [ dict at: #hotColdSplit put: (arr at: 8) == true ].
 	arr size >= 9 ifTrue: [
 		dict at: #preserveMostColdHelpers put: (arr at: 9) == true ].
+	arr size >= 10 ifTrue: [
+		dict at: #matrixIntrinsicsSupported put: (arr at: 10) == true ].
 	^ dict
 ]
 
@@ -3145,6 +3147,17 @@ LLVMOrcEngine >> installNumberedPrimitive: primIndexInteger ir: anIRString symbo
 			              ir: anIRString.
 		  self primitiveOverrides at: key put: override.
 		  override ]
+]
+
+{ #category : 'live primitives' }
+LLVMOrcEngine >> isMatrixIntrinsicsSupported [
+	"Answer whether the loaded LLVMOrcPlugin explicitly reports @llvm.matrix.* security validation and LowerMatrixIntrinsicsPass support at index 10 of primitiveInfo."
+
+	| info |
+	self isAvailable ifFalse: [ ^ false ].
+	info := [ self info ] on: Error do: [ :ignore | ^ false ].
+	^ (info at: #abiVersion ifAbsent: [ 0 ]) >= 3 and: [
+		  (info at: #matrixIntrinsicsSupported ifAbsent: [ false ]) == true ]
 ]
 
 { #category : 'live primitives' }

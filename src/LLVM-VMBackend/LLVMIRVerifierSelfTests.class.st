@@ -1789,12 +1789,66 @@ LLVMIRVerifierSelfTests >> runSimdPrimsTests [
 	self
 		expectPass: 'simd_x64_valid'
 		errors: (LLVMIRVerifier verifySimdPrimsIr: simdGood target: 'x86_64' expectSimd: true) first;
+		expectPass: 'simd_mat2x2_v2f32_and_mat3x3_v3f64_valid'
+		errors: (LLVMIRVerifier
+				 verifySimdPrimsIr: ((simdGood
+						   copyReplaceAll:
+							   '@llvmir_simd_mat2x2_mul_f32(ptr %a) {' , String lf , 'entry:' , String lf
+							   , '  %v = load <4 x float>, ptr %a, align 4'
+						   with:
+							   '@llvmir_simd_mat2x2_mul_f32(ptr %a) {' , String lf , 'entry:' , String lf
+							   , '  %v = load <2 x float>, ptr %a, align 4')
+						  copyReplaceAll:
+							  '@llvmir_simd_mat3x3_mul_f64(ptr %a) {' , String lf , 'entry:' , String lf
+							  , '  %v = load <2 x double>, ptr %a, align 8'
+						  with:
+							  '@llvmir_simd_mat3x3_mul_f64(ptr %a) {' , String lf , 'entry:' , String lf
+							  , '  %v = load <3 x double>, ptr %a, align 8')
+				 target: 'x86_64'
+				 expectSimd: true) first;
 		expectFail: 'simd_missing_export'
 		errors: (LLVMIRVerifier
 				 verifySimdPrimsIr: (simdGood copyReplaceAll: '@llvmir_simd_f32_hash' with: '@other_fn')
 				 target: 'x86_64'
 				 expectSimd: true) first
 		substring: 'Missing required SIMD kernel export `@llvmir_simd_f32_hash`';
+		expectFail: 'simd_missing_matrix_export'
+		errors: (LLVMIRVerifier
+				 verifySimdPrimsIr: (simdGood copyReplaceAll: '@llvmir_simd_gemm_f32' with: '@other_gemm')
+				 target: 'x86_64'
+				 expectSimd: true) first
+		substring: 'Missing required SIMD kernel export `@llvmir_simd_gemm_f32`';
+		expectFail: 'simd_matrix_kernel_went_scalar'
+		errors: (LLVMIRVerifier
+				 verifySimdPrimsIr: (simdGood
+						  copyReplaceAll:
+							  '@llvmir_simd_mat3x3_mul_f32(ptr %a) {' , String lf , 'entry:' , String lf
+							  , '  %v = load <4 x float>, ptr %a, align 4' , String lf
+						  with:
+							  '@llvmir_simd_mat3x3_mul_f32(ptr %a) {' , String lf , 'entry:' , String lf
+							  , '  %v = load float, ptr %a, align 4' , String lf)
+				 target: 'x86_64'
+				 expectSimd: true) first
+		substring: 'SIMD kernel `@llvmir_simd_mat3x3_mul_f32` went scalar';
+		expectFail: 'simd_unlowered_matrix_decl'
+		errors: (LLVMIRVerifier
+				 verifySimdPrimsIr: simdGood , String lf
+					 , 'declare <4 x float> @llvm.matrix.transpose.v4f32(<4 x float>, i32 immarg, i32 immarg)' , String lf
+				 target: 'x86_64'
+				 expectSimd: true) first
+		substring: 'unlowered `@llvm.matrix.transpose.v4f32` declaration';
+		expectFail: 'simd_unlowered_matrix_call'
+		errors: (LLVMIRVerifier
+				 verifySimdPrimsIr: (simdGood
+						  copyReplaceAll:
+							  '@llvmir_simd_mat2x2_mul_f32(ptr %a) {' , String lf , 'entry:' , String lf
+						  with:
+							  '@llvmir_simd_mat2x2_mul_f32(ptr %a) {' , String lf , 'entry:' , String lf
+							  , '  %m = call <4 x float> @llvm.matrix.transpose.v4f32(<4 x float> zeroinitializer, i32 2, i32 2)'
+							  , String lf)
+				 target: 'x86_64'
+				 expectSimd: true) first
+		substring: 'unlowered `@llvm.matrix.*` call';
 		expectFail: 'simd_vm_callback'
 		errors: (LLVMIRVerifier
 				 verifySimdPrimsIr: simdGood , String lf , 'declare void @llvmir_rt_generic(ptr)' , String lf

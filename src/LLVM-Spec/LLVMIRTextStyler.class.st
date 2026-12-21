@@ -22,7 +22,7 @@ LLVMIRTextStyler class >> attributeWords [
 	^ AttributeWords ifNil: [
 		  AttributeWords := Set withAll: #(
 			  'align' 'alwaysinline' 'argmemonly' 'cc' 'ccc' 'cold' 'contract'
-			  'dso_local' 'eq' 'exact' 'fast' 'fastcc' 'false' 'inaccessiblememonly'
+			  'dso_local' 'eq' 'exact' 'fast' 'fastcc' 'false' 'immarg' 'inaccessiblememonly'
 			  'inbounds' 'internal' 'linkonce_odr' 'local_unnamed_addr' 'memory'
 			  'ne' 'noalias' 'nocapture' 'nofree' 'noinline' 'nonnull' 'noundef'
 			  'nounwind' 'nsw' 'null' 'nuw' 'oeq' 'oge' 'ogt' 'ole' 'olt' 'one'

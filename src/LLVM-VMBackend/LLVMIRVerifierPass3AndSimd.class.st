@@ -978,6 +978,27 @@ LLVMIRVerifierPass3AndSimd class >> scanForbiddenX64DisasmTokensIn: dis [
 ]
 
 { #category : 'private - simd' }
+LLVMIRVerifierPass3AndSimd class >> hasVectorOfElement: elemIrName in: ins [
+	"Answer true if `ins` mentions any fixed LLVM vector type `<N x elemIrName>` with integer `N >= 2`."
+
+	| suffix pos hit |
+	suffix := ' x ' , elemIrName , '>'.
+	(ins includesSubstring: suffix) ifFalse: [ ^ false ].
+	pos := 1.
+	[
+		hit := ins findString: suffix startingAt: pos.
+		hit > 0 ] whileTrue: [
+		| p digits |
+		p := hit - 1.
+		[ p >= 1 and: [ (ins at: p) isDigit ] ] whileTrue: [ p := p - 1 ].
+		(p >= 1 and: [ p < (hit - 1) and: [ (ins at: p) == $< ] ]) ifTrue: [
+			digits := (ins copyFrom: p + 1 to: hit - 1) asInteger.
+			digits >= 2 ifTrue: [ ^ true ] ].
+		pos := hit + suffix size ].
+	^ false
+]
+
+{ #category : 'private - simd' }
 LLVMIRVerifierPass3AndSimd class >> simdExpectedExports [
 
 	^ #(
@@ -1003,6 +1024,20 @@ LLVMIRVerifierPass3AndSimd class >> simdExpectedExports [
 		  'llvmir_simd_f32_dot'
 		  'llvmir_simd_f64_add_array'
 		  'llvmir_simd_f64_dot'
+		  'llvmir_simd_mat2x2_mul_f32'
+		  'llvmir_simd_mat2x2_mul_f64'
+		  'llvmir_simd_mat3x3_mul_f32'
+		  'llvmir_simd_mat3x3_mul_f64'
+		  'llvmir_simd_mat4x4_mul_f32'
+		  'llvmir_simd_mat4x4_mul_f64'
+		  'llvmir_simd_mat4x4_transpose_f32'
+		  'llvmir_simd_mat4x4_transpose_f64'
+		  'llvmir_simd_mat4x4_vec_mul_f32'
+		  'llvmir_simd_mat4x4_vec_mul_f64'
+		  'llvmir_simd_mat_transpose_f32'
+		  'llvmir_simd_mat_transpose_f64'
+		  'llvmir_simd_gemm_f32'
+		  'llvmir_simd_gemm_f64'
 	  )
 ]
 
@@ -1010,7 +1045,7 @@ LLVMIRVerifierPass3AndSimd class >> simdExpectedExports [
 LLVMIRVerifierPass3AndSimd class >> simdPerFnVecReq [
 
 	| d |
-	d := Dictionary new: 32.
+	d := Dictionary new: 48.
 	d
 		at: 'llvmir_simd_first_diff_u8' put: 'i8';
 		at: 'llvmir_simd_bytes_equal' put: 'i8';
@@ -1031,7 +1066,21 @@ LLVMIRVerifierPass3AndSimd class >> simdPerFnVecReq [
 		at: 'llvmir_simd_f32_hash' put: 'i32';
 		at: 'llvmir_simd_f32_dot' put: 'f32';
 		at: 'llvmir_simd_f64_add_array' put: 'f64';
-		at: 'llvmir_simd_f64_dot' put: 'f64'.
+		at: 'llvmir_simd_f64_dot' put: 'f64';
+		at: 'llvmir_simd_mat2x2_mul_f32' put: 'f32';
+		at: 'llvmir_simd_mat2x2_mul_f64' put: 'f64';
+		at: 'llvmir_simd_mat3x3_mul_f32' put: 'f32';
+		at: 'llvmir_simd_mat3x3_mul_f64' put: 'f64';
+		at: 'llvmir_simd_mat4x4_mul_f32' put: 'f32';
+		at: 'llvmir_simd_mat4x4_mul_f64' put: 'f64';
+		at: 'llvmir_simd_mat4x4_transpose_f32' put: 'f32';
+		at: 'llvmir_simd_mat4x4_transpose_f64' put: 'f64';
+		at: 'llvmir_simd_mat4x4_vec_mul_f32' put: 'f32';
+		at: 'llvmir_simd_mat4x4_vec_mul_f64' put: 'f64';
+		at: 'llvmir_simd_mat_transpose_f32' put: 'f32';
+		at: 'llvmir_simd_mat_transpose_f64' put: 'f64';
+		at: 'llvmir_simd_gemm_f32' put: 'f32';
+		at: 'llvmir_simd_gemm_f64' put: 'f64'.
 	^ d
 ]
 
@@ -1618,6 +1667,11 @@ LLVMIRVerifierPass3AndSimd class >> verifySimdPrimsLlOn: mod target: target expe
 				errors add:
 					'L' , ln printString , ': forbidden VM callback `@' , name
 					, '` in leaf SIMD primitives IR' ].
+		(name beginsWith: 'llvm.matrix.') ifTrue: [
+			errors add:
+				'L' , ln printString
+				, ': unlowered `@' , name
+				, '` declaration in SIMD primitives IR' ].
 		((name beginsWith: 'llvm.') or: [ allowedExt includes: name ])
 			ifFalse: [
 				errors add:
@@ -1657,16 +1711,18 @@ LLVMIRVerifierPass3AndSimd class >> verifySimdPrimsLlOn: mod target: target expe
 					errors add:
 						'L' , lineno printString , ' (@' , fname
 						, '): forbidden `invoke` in leaf SIMD kernel' ].
+				(ins includesSubstring: '@llvm.matrix.') ifTrue: [
+					errors add:
+						'L' , lineno printString , ' (@' , fname
+						, '): unlowered `@llvm.matrix.*` call in leaf SIMD kernel' ].
 				((ins includesSubstring: '<16 x i8>') or: [
 					 ins includesSubstring: '<16 x i1>' ]) ifTrue: [
 					vecI8 := vecI8 + 1.
 					fnI8 := fnI8 + 1 ].
-				((ins includesSubstring: '<4 x float>') or: [
-					 ins includesSubstring: '<8 x float>' ]) ifTrue: [
+				(self hasVectorOfElement: 'float' in: ins) ifTrue: [
 					vecF32 := vecF32 + 1.
 					fnF32 := fnF32 + 1 ].
-				((ins includesSubstring: '<2 x double>') or: [
-					 ins includesSubstring: '<4 x double>' ]) ifTrue: [
+				(self hasVectorOfElement: 'double' in: ins) ifTrue: [
 					vecF64 := vecF64 + 1.
 					fnF64 := fnF64 + 1 ].
 				((ins includesSubstring: '<4 x i32>') or: [

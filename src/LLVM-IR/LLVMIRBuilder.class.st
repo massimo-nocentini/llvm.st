@@ -311,6 +311,28 @@ LLVMIRBuilder >> castOp: opString value: aValue to: targetType name: prefixStrin
 	^ reg
 ]
 
+{ #category : 'private - matrix' }
+LLVMIRBuilder >> coerceMatrixElementType: anLLVMTypeOrSymbol [
+
+	| sym |
+	(anLLVMTypeOrSymbol isKindOf: LLVMType) ifTrue: [
+		(anLLVMTypeOrSymbol isFloatingPoint or: [ anLLVMTypeOrSymbol isInteger ])
+			ifTrue: [ ^ anLLVMTypeOrSymbol ].
+		self error:
+			'Matrix element type must be a scalar floating-point or integer LLVMType, got '
+			, anLLVMTypeOrSymbol irString ].
+	(anLLVMTypeOrSymbol isSymbol or: [ anLLVMTypeOrSymbol isString ]) ifTrue: [
+		sym := anLLVMTypeOrSymbol asSymbol.
+		(sym == #f32 or: [ sym == #float ]) ifTrue: [ ^ LLVMType float ].
+		(sym == #f64 or: [ sym == #double ]) ifTrue: [ ^ LLVMType double ].
+		sym == #i8 ifTrue: [ ^ LLVMType i8 ].
+		sym == #i16 ifTrue: [ ^ LLVMType i16 ].
+		sym == #i32 ifTrue: [ ^ LLVMType i32 ].
+		sym == #i64 ifTrue: [ ^ LLVMType i64 ] ].
+	self error:
+		'Unsupported matrix element type: ' , anLLVMTypeOrSymbol printString
+]
+
 { #category : 'terminators' }
 LLVMIRBuilder >> condBr: condValue then: thenBlock else: elseBlock [
 
@@ -626,6 +648,15 @@ LLVMIRBuilder >> fadd: lhsValue and: rhsValue fastMath: flagsOrNil [
 		  name: 'fadd'
 ]
 
+{ #category : 'floating-point' }
+LLVMIRBuilder >> fadd: lhsValue and: rhsValue fastMathFlags: flagsOrNil [
+
+	^ self
+		  fadd: lhsValue
+		  and: rhsValue
+		  fastMath: flagsOrNil
+]
+
 { #category : 'comparisons' }
 LLVMIRBuilder >> fcmp: predicateSymbol lhs: lhsValue rhs: rhsValue [
 
@@ -658,6 +689,15 @@ LLVMIRBuilder >> fdiv: lhsValue and: rhsValue fastMath: flagsOrNil [
 		  rhs: rhsValue
 		  fastMath: flagsOrNil
 		  name: 'fdiv'
+]
+
+{ #category : 'floating-point' }
+LLVMIRBuilder >> fdiv: lhsValue and: rhsValue fastMathFlags: flagsOrNil [
+
+	^ self
+		  fdiv: lhsValue
+		  and: rhsValue
+		  fastMath: flagsOrNil
 ]
 
 { #category : 'intrinsics' }
@@ -695,6 +735,15 @@ LLVMIRBuilder >> fmul: lhsValue and: rhsValue fastMath: flagsOrNil [
 ]
 
 { #category : 'floating-point' }
+LLVMIRBuilder >> fmul: lhsValue and: rhsValue fastMathFlags: flagsOrNil [
+
+	^ self
+		  fmul: lhsValue
+		  and: rhsValue
+		  fastMath: flagsOrNil
+]
+
+{ #category : 'floating-point' }
 LLVMIRBuilder >> fneg: aValue [
 
 	| reg |
@@ -706,7 +755,19 @@ LLVMIRBuilder >> fneg: aValue [
 { #category : 'private' }
 LLVMIRBuilder >> fpBinaryOp: opString lhs: lhsValue rhs: rhsValue fastMath: flagsOrNil name: prefixString [
 
-	| normFlags fullOp |
+	| normFlags fullOp lhsTy |
+	(lhsValue notNil and: [ rhsValue notNil and: [ lhsValue type = rhsValue type ] ])
+		ifFalse: [
+			self error:
+				opString , ' requires matching non-nil operand types, got '
+				, (lhsValue ifNil: [ 'nil' ] ifNotNil: [ lhsValue type irString ]) , ' and '
+				, (rhsValue ifNil: [ 'nil' ] ifNotNil: [ rhsValue type irString ]) ].
+	lhsTy := lhsValue type.
+	(lhsTy isFloatingPoint or: [ lhsTy isVector and: [ lhsTy elementType isFloatingPoint ] ])
+		ifFalse: [
+			self error:
+				opString , ' requires floating-point scalar or vector operands, got '
+				, lhsTy irString ].
 	normFlags := self validateAndNormalizeFastMathFlags: flagsOrNil.
 	fullOp := normFlags isEmpty
 		          ifTrue: [ opString ]
@@ -795,6 +856,15 @@ LLVMIRBuilder >> fsub: lhsValue and: rhsValue fastMath: flagsOrNil [
 		  rhs: rhsValue
 		  fastMath: flagsOrNil
 		  name: 'fsub'
+]
+
+{ #category : 'floating-point' }
+LLVMIRBuilder >> fsub: lhsValue and: rhsValue fastMathFlags: flagsOrNil [
+
+	^ self
+		  fsub: lhsValue
+		  and: rhsValue
+		  fastMath: flagsOrNil
 ]
 
 { #category : 'memory' }
@@ -1111,6 +1181,280 @@ LLVMIRBuilder >> loadVolatile: anLLVMType from: ptrValue align: alignInteger nam
 LLVMIRBuilder >> lshr: lhsValue by: rhsValue [
 
 	^ self binaryOp: 'lshr' lhs: lhsValue rhs: rhsValue name: 'lshr'
+]
+
+{ #category : 'matrix' }
+LLVMIRBuilder >> matrixColumnMajorLoad: ptrVal stride: strideVal rows: r cols: c elemType: elemTy [
+
+	^ self
+		  matrixColumnMajorLoad: ptrVal
+		  stride: strideVal
+		  rows: r
+		  cols: c
+		  elemType: elemTy
+		  isVolatile: false
+		  align: nil
+]
+
+{ #category : 'matrix' }
+LLVMIRBuilder >> matrixColumnMajorLoad: ptrVal stride: strideVal rows: r cols: c elemType: elemTy align: alignOrNil [
+
+	^ self
+		  matrixColumnMajorLoad: ptrVal
+		  stride: strideVal
+		  rows: r
+		  cols: c
+		  elemType: elemTy
+		  isVolatile: false
+		  align: alignOrNil
+]
+
+{ #category : 'matrix' }
+LLVMIRBuilder >> matrixColumnMajorLoad: ptrVal stride: strideVal rows: r cols: c elemType: elemTy isVolatile: volBool [
+
+	^ self
+		  matrixColumnMajorLoad: ptrVal
+		  stride: strideVal
+		  rows: r
+		  cols: c
+		  elemType: elemTy
+		  isVolatile: volBool
+		  align: nil
+]
+
+{ #category : 'matrix' }
+LLVMIRBuilder >> matrixColumnMajorLoad: ptrVal stride: strideVal rows: r cols: c elemType: elemTy isVolatile: volBool align: alignOrNil [
+	"Emit LLVM 23 `@llvm.matrix.column.major.load.v<RC><t>.<idxTy>(ptr [align N] %ptr, <idxTy> %stride, i1 %vol, i32 R, i32 C)` and auto-declare the intrinsic once on the enclosing module."
+
+	| scalarTy idxTy strideOperand volOperand vecLen vecTy intrName ptrStr reg |
+	self validateMatrixDimension: r named: 'rows'.
+	self validateMatrixDimension: c named: 'cols'.
+	self validateMatrixElementCount: r * c named: 'rows * cols'.
+	self validateMatrixPointer: ptrVal.
+	self validateMatrixAlign: alignOrNil.
+	scalarTy := self coerceMatrixElementType: elemTy.
+	idxTy := self matrixIndexType.
+	strideOperand := self validateMatrixStride: strideVal forIndexType: idxTy minRows: r.
+	volOperand := self validateMatrixVolatile: volBool.
+	vecLen := r * c.
+	vecTy := LLVMType vector: scalarTy length: vecLen.
+	intrName := 'llvm.matrix.column.major.load.' , vecTy intrinsicSuffix , '.' , idxTy irString.
+	self currentModule
+		declareFunction: intrName
+		returnType: vecTy
+		paramTypes: {
+				LLVMType ptr.
+				idxTy.
+				'i1 immarg'.
+				'i32 immarg'.
+				'i32 immarg' }.
+	ptrStr := alignOrNil
+		          ifNil: [ 'ptr ' , ptrVal irOperand ]
+		          ifNotNil: [ 'ptr align ' , alignOrNil asString , ' ' , ptrVal irOperand ].
+	reg := self newRegisterPrefixed: 'mload' type: vecTy.
+	currentBlock addInstruction:
+		reg irOperand , ' = call ' , vecTy irString , ' @' , intrName , '(' , ptrStr
+		, ', ' , strideOperand typedOperand
+		, ', ' , volOperand typedOperand
+		, ', i32 ' , r asString
+		, ', i32 ' , c asString , ')'.
+	^ reg
+]
+
+{ #category : 'matrix' }
+LLVMIRBuilder >> matrixColumnMajorStore: matVal to: ptrVal stride: strideVal rows: r cols: c elemType: elemTy [
+
+	^ self
+		  matrixColumnMajorStore: matVal
+		  to: ptrVal
+		  stride: strideVal
+		  rows: r
+		  cols: c
+		  elemType: elemTy
+		  isVolatile: false
+		  align: nil
+]
+
+{ #category : 'matrix' }
+LLVMIRBuilder >> matrixColumnMajorStore: matVal to: ptrVal stride: strideVal rows: r cols: c elemType: elemTy align: alignOrNil [
+
+	^ self
+		  matrixColumnMajorStore: matVal
+		  to: ptrVal
+		  stride: strideVal
+		  rows: r
+		  cols: c
+		  elemType: elemTy
+		  isVolatile: false
+		  align: alignOrNil
+]
+
+{ #category : 'matrix' }
+LLVMIRBuilder >> matrixColumnMajorStore: matVal to: ptrVal stride: strideVal rows: r cols: c elemType: elemTy isVolatile: volBool [
+
+	^ self
+		  matrixColumnMajorStore: matVal
+		  to: ptrVal
+		  stride: strideVal
+		  rows: r
+		  cols: c
+		  elemType: elemTy
+		  isVolatile: volBool
+		  align: nil
+]
+
+{ #category : 'matrix' }
+LLVMIRBuilder >> matrixColumnMajorStore: matVal to: ptrVal stride: strideVal rows: r cols: c elemType: elemTy isVolatile: volBool align: alignOrNil [
+	"Emit LLVM 23 `@llvm.matrix.column.major.store.v<RC><t>.<idxTy>(<R*C x T> %mat, ptr [align N] %ptr, <idxTy> %stride, i1 %vol, i32 R, i32 C)` and auto-declare the intrinsic once on the enclosing module."
+
+	| scalarTy idxTy strideOperand volOperand vecLen vecTy intrName ptrStr |
+	self validateMatrixDimension: r named: 'rows'.
+	self validateMatrixDimension: c named: 'cols'.
+	self validateMatrixElementCount: r * c named: 'rows * cols'.
+	self validateMatrixPointer: ptrVal.
+	self validateMatrixAlign: alignOrNil.
+	scalarTy := self coerceMatrixElementType: elemTy.
+	vecLen := r * c.
+	self
+		validateMatrixVector: matVal
+		expectedLength: vecLen
+		elemType: scalarTy
+		named: 'matVal'.
+	idxTy := self matrixIndexType.
+	strideOperand := self validateMatrixStride: strideVal forIndexType: idxTy minRows: r.
+	volOperand := self validateMatrixVolatile: volBool.
+	vecTy := LLVMType vector: scalarTy length: vecLen.
+	intrName := 'llvm.matrix.column.major.store.' , vecTy intrinsicSuffix , '.' , idxTy irString.
+	self currentModule
+		declareFunction: intrName
+		returnType: LLVMType void
+		paramTypes: {
+				vecTy.
+				LLVMType ptr.
+				idxTy.
+				'i1 immarg'.
+				'i32 immarg'.
+				'i32 immarg' }.
+	ptrStr := alignOrNil
+		          ifNil: [ 'ptr ' , ptrVal irOperand ]
+		          ifNotNil: [ 'ptr align ' , alignOrNil asString , ' ' , ptrVal irOperand ].
+	currentBlock addInstruction:
+		'call void @' , intrName , '(' , matVal typedOperand
+		, ', ' , ptrStr
+		, ', ' , strideOperand typedOperand
+		, ', ' , volOperand typedOperand
+		, ', i32 ' , r asString
+		, ', i32 ' , c asString , ')'.
+	^ nil
+]
+
+{ #category : 'private - matrix' }
+LLVMIRBuilder >> matrixIndexType [
+
+	^ self address32
+		  ifTrue: [ LLVMType i32 ]
+		  ifFalse: [ LLVMType i64 ]
+]
+
+{ #category : 'matrix' }
+LLVMIRBuilder >> matrixMultiply: lhsVal by: rhsVal rows: r inner: k cols: c elemType: elemTy [
+
+	^ self
+		  matrixMultiply: lhsVal
+		  by: rhsVal
+		  rows: r
+		  inner: k
+		  cols: c
+		  elemType: elemTy
+		  fastMathFlags: nil
+]
+
+{ #category : 'matrix' }
+LLVMIRBuilder >> matrixMultiply: lhsVal by: rhsVal rows: r inner: k cols: c elemType: elemTy fastMathFlags: fmfStringOrNil [
+	"Emit LLVM 23 `call [fmf] <R*C x T> @llvm.matrix.multiply.v<RC><t>.v<RK><t>.v<KC><t>(<R*K x T> %lhs, <K*C x T> %rhs, i32 R, i32 K, i32 C)`."
+
+	| scalarTy normFlags lhsTy rhsTy resTy intrName fmfPrefix reg |
+	self validateMatrixDimension: r named: 'rows'.
+	self validateMatrixDimension: k named: 'inner'.
+	self validateMatrixDimension: c named: 'cols'.
+	self validateMatrixElementCount: r * k named: 'rows * inner'.
+	self validateMatrixElementCount: k * c named: 'inner * cols'.
+	self validateMatrixElementCount: r * c named: 'rows * cols'.
+	scalarTy := self coerceMatrixElementType: elemTy.
+	self
+		validateMatrixVector: lhsVal
+		expectedLength: r * k
+		elemType: scalarTy
+		named: 'lhsVal'.
+	self
+		validateMatrixVector: rhsVal
+		expectedLength: k * c
+		elemType: scalarTy
+		named: 'rhsVal'.
+	normFlags := self validateAndNormalizeFastMathFlags: fmfStringOrNil.
+	(normFlags isNotEmpty and: [ scalarTy isFloatingPoint not ]) ifTrue: [
+		self error:
+			'matrixMultiply fast-math flags require a floating-point element type, got '
+			, scalarTy irString ].
+	lhsTy := LLVMType vector: scalarTy length: r * k.
+	rhsTy := LLVMType vector: scalarTy length: k * c.
+	resTy := LLVMType vector: scalarTy length: r * c.
+	intrName := 'llvm.matrix.multiply.' , resTy intrinsicSuffix , '.'
+	            , lhsTy intrinsicSuffix , '.' , rhsTy intrinsicSuffix.
+	self currentModule
+		declareFunction: intrName
+		returnType: resTy
+		paramTypes: {
+				lhsTy.
+				rhsTy.
+				'i32 immarg'.
+				'i32 immarg'.
+				'i32 immarg' }.
+	fmfPrefix := normFlags isEmpty
+		             ifTrue: [ '' ]
+		             ifFalse: [ normFlags , ' ' ].
+	reg := self newRegisterPrefixed: 'mmul' type: resTy.
+	currentBlock addInstruction:
+		reg irOperand , ' = call ' , fmfPrefix , resTy irString , ' @' , intrName
+		, '(' , lhsVal typedOperand
+		, ', ' , rhsVal typedOperand
+		, ', i32 ' , r asString
+		, ', i32 ' , k asString
+		, ', i32 ' , c asString , ')'.
+	^ reg
+]
+
+{ #category : 'matrix' }
+LLVMIRBuilder >> matrixTranspose: matVal rows: r cols: c elemType: elemTy [
+	"Emit LLVM 23 `call <C*R x T> @llvm.matrix.transpose.v<RC><t>(<R*C x T> %m, i32 R, i32 C)`."
+
+	| scalarTy vecLen vecTy intrName reg |
+	self validateMatrixDimension: r named: 'rows'.
+	self validateMatrixDimension: c named: 'cols'.
+	self validateMatrixElementCount: r * c named: 'rows * cols'.
+	scalarTy := self coerceMatrixElementType: elemTy.
+	vecLen := r * c.
+	self
+		validateMatrixVector: matVal
+		expectedLength: vecLen
+		elemType: scalarTy
+		named: 'matVal'.
+	vecTy := LLVMType vector: scalarTy length: vecLen.
+	intrName := 'llvm.matrix.transpose.' , vecTy intrinsicSuffix.
+	self currentModule
+		declareFunction: intrName
+		returnType: vecTy
+		paramTypes: {
+				vecTy.
+				'i32 immarg'.
+				'i32 immarg' }.
+	reg := self newRegisterPrefixed: 'mtrans' type: vecTy.
+	currentBlock addInstruction:
+		reg irOperand , ' = call ' , vecTy irString , ' @' , intrName
+		, '(' , matVal typedOperand
+		, ', i32 ' , r asString
+		, ', i32 ' , c asString , ')'.
+	^ reg
 ]
 
 { #category : 'intrinsics' }
@@ -1451,6 +1795,44 @@ LLVMIRBuilder >> smulWithOverflow64: lhsValue and: rhsValue [
 	^ self overflowIntrinsic64: 'smul' lhs: lhsValue rhs: rhsValue
 ]
 
+{ #category : 'vector' }
+LLVMIRBuilder >> splatScalar: scalarVal toVectorLength: lenInteger [
+
+	^ self
+		  splatScalar: scalarVal
+		  toVectorLength: lenInteger
+		  elemType: (scalarVal ifNotNil: [ scalarVal type ])
+]
+
+{ #category : 'vector' }
+LLVMIRBuilder >> splatScalar: scalarVal toVectorLength: lenInteger elemType: elemTyOrNil [
+	"Broadcast scalarVal across a fixed vector `<lenInteger x elemTy>` via canonical LLVM 23 `insertelement poison, %s, i32 0` + `shufflevector ..., poison, <N x i32> zeroinitializer`."
+
+	| scalarTy vecTy maskTy ins |
+	(lenInteger isInteger and: [ lenInteger >= 1 ]) ifFalse: [
+		self error:
+			'splatScalar:toVectorLength:elemType: requires a positive integer length, got '
+			, lenInteger printString ].
+	scalarTy := elemTyOrNil
+		            ifNil: [
+			            scalarVal ifNil: [
+				            self error: 'splatScalar:toVectorLength:elemType: requires a non-nil scalar operand' ].
+			            scalarVal type ]
+		            ifNotNil: [ self coerceMatrixElementType: elemTyOrNil ].
+	(scalarVal notNil and: [ scalarVal type = scalarTy ]) ifFalse: [
+		self error:
+			'splatScalar:toVectorLength:elemType: expected scalar operand of type '
+			, scalarTy irString , ', got '
+			, (scalarVal ifNil: [ 'nil' ] ifNotNil: [ scalarVal type irString ]) ].
+	vecTy := LLVMType vector: scalarTy length: lenInteger.
+	maskTy := LLVMType vector: LLVMType i32 length: lenInteger.
+	ins := self insertElement: (LLVMValue poison: vecTy) value: scalarVal index: 0.
+	^ self
+		  shuffleVector: ins
+		  with: (LLVMValue poison: vecTy)
+		  mask: (LLVMValue zeroInitializer: maskTy)
+]
+
 { #category : 'intrinsics' }
 LLVMIRBuilder >> sqrtF64: aDoubleValue [
 
@@ -1615,6 +1997,105 @@ LLVMIRBuilder >> validateAndNormalizeFastMathFlags: flagsOrNil [
 			self error: 'Invalid or forbidden LLVM fast-math flag: ' , tok printString ].
 		(unique includes: tok) ifFalse: [ unique add: tok ] ].
 	^ ' ' join: unique
+]
+
+{ #category : 'private - matrix' }
+LLVMIRBuilder >> validateMatrixAlign: alignOrNil [
+
+	alignOrNil ifNil: [ ^ self ].
+	(alignOrNil isInteger and: [
+		 alignOrNil >= 1 and: [ (alignOrNil bitAnd: alignOrNil - 1) = 0 ] ]) ifFalse: [
+		self error:
+			'Matrix alignment must be nil or a power-of-two integer >= 1, got '
+			, alignOrNil printString ]
+]
+
+{ #category : 'private - matrix' }
+LLVMIRBuilder >> validateMatrixDimension: dimValue named: aNameString [
+
+	(dimValue isInteger and: [
+		 dimValue >= 1 and: [ dimValue <= 16r7FFFFFFF ] ]) ifFalse: [
+		self error:
+			'Matrix ' , aNameString , ' dimension must be an integer in 1..2147483647, got '
+			, dimValue printString ]
+]
+
+{ #category : 'private - matrix' }
+LLVMIRBuilder >> validateMatrixElementCount: elemCount named: aLabelString [
+
+	(elemCount isInteger and: [
+		 elemCount >= 1 and: [ elemCount <= 16r7FFFFFFF ] ]) ifFalse: [
+		self error:
+			'Matrix ' , aLabelString , ' element count (' , elemCount printString
+			, ') must be in 1..2147483647' ]
+]
+
+{ #category : 'private - matrix' }
+LLVMIRBuilder >> validateMatrixPointer: ptrVal [
+
+	(ptrVal notNil and: [ (ptrVal isKindOf: LLVMValue) and: [ ptrVal type = LLVMType ptr ] ])
+		ifFalse: [
+			self error:
+				'Matrix pointer operand must be an LLVMValue of type ptr, got '
+				, (ptrVal
+						 ifNil: [ 'nil' ]
+						 ifNotNil: [
+							 (ptrVal respondsTo: #type)
+								 ifTrue: [ ptrVal type irString ]
+								 ifFalse: [ ptrVal printString ] ]) ]
+]
+
+{ #category : 'private - matrix' }
+LLVMIRBuilder >> validateMatrixStride: strideValOrInt forIndexType: idxTy minRows: rowsInteger [
+
+	strideValOrInt isInteger ifTrue: [
+		strideValOrInt >= rowsInteger ifFalse: [
+			self error:
+				'Matrix column-major stride (' , strideValOrInt asString
+				, ') must be >= rows (' , rowsInteger asString , ')' ].
+		^ LLVMValue constantInt: strideValOrInt type: idxTy ].
+	((strideValOrInt isKindOf: LLVMValue) and: [ strideValOrInt type = idxTy ])
+		ifFalse: [
+			self error:
+				'Matrix stride operand must be an Integer or LLVMValue of type '
+				, idxTy irString , ', got ' , strideValOrInt printString ].
+	(strideValOrInt isConstant and: [
+		 strideValOrInt constantValue isInteger and: [
+			 strideValOrInt constantValue < rowsInteger ] ]) ifTrue: [
+		self error:
+			'Matrix column-major constant stride (' , strideValOrInt constantValue asString
+			, ') must be >= rows (' , rowsInteger asString , ')' ].
+	^ strideValOrInt
+]
+
+{ #category : 'private - matrix' }
+LLVMIRBuilder >> validateMatrixVector: vecVal expectedLength: expectedLen elemType: scalarTy named: aNameString [
+
+	| expectedTy |
+	expectedTy := LLVMType vector: scalarTy length: expectedLen.
+	(vecVal notNil and: [ (vecVal isKindOf: LLVMValue) and: [ vecVal type = expectedTy ] ])
+		ifFalse: [
+			self error:
+				'Matrix operand ' , aNameString , ' must have type ' , expectedTy irString
+				, ', got ' , (vecVal
+						 ifNil: [ 'nil' ]
+						 ifNotNil: [
+							 (vecVal respondsTo: #type)
+								 ifTrue: [ vecVal type irString ]
+								 ifFalse: [ vecVal printString ] ]) ]
+]
+
+{ #category : 'private - matrix' }
+LLVMIRBuilder >> validateMatrixVolatile: volBoolOrValue [
+
+	(volBoolOrValue == true or: [ volBoolOrValue == false ]) ifTrue: [
+		^ LLVMValue i1: volBoolOrValue ].
+	((volBoolOrValue isKindOf: LLVMValue) and: [
+		 volBoolOrValue isConstant and: [ volBoolOrValue type = LLVMType i1 ] ])
+		ifTrue: [ ^ volBoolOrValue ].
+	self error:
+		'Matrix isVolatile flag must be a Boolean (immarg i1 constant), got '
+		, volBoolOrValue printString
 ]
 
 { #category : 'vector' }

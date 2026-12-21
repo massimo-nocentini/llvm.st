@@ -155,6 +155,103 @@ LLVMWorkbenchAndPresentersTest >> testLLVMIRTextStylerHighlightsAllTokenKinds [
 ]
 
 { #category : 'tests' }
+LLVMWorkbenchAndPresentersTest >> testLLVMMatrixInspectorTabsAndLargeMatrixCap [
+
+	| builder small gridPres irPres rect rectIR huge hugeGrid hugeIR win standaloneKernel parent child parentWin childKernel |
+	builder := SpPresenter new.
+	small := LLVMMatrix fromRowsF32: #(
+		         #( 1.0 2.0 3.0 4.0 )
+		         #( 5.0 6.0 7.0 8.0 )
+		         #( 9.0 10.0 11.0 12.0 )
+		         #( 13.0 14.0 15.0 16.0 ) ).
+	gridPres := small inspectionMatrixGrid: builder.
+	irPres := small inspectionMatrixIR: builder.
+	win := nil.
+	parentWin := nil.
+	standaloneKernel := nil.
+	childKernel := nil.
+	[
+		self assert: (gridPres isKindOf: LLVMMatrixPresenter).
+		self assert: gridPres mode equals: #grid.
+		self assert: gridPres gridTable items size equals: 4.
+		self assert: gridPres summaryTable items notEmpty.
+		self assert: (gridPres headerLabel label includesSubstring: '4x4').
+		self assert: (gridPres headerLabel label includesSubstring: 'Float32').
+		"Grid-only mode builds zero IR preview eagerly; switching mode to #ir builds it lazily"
+		self assert: gridPres irText text asString isEmpty.
+		gridPres mode: #ir.
+		self assert: (gridPres irText text asString includesSubstring: '@llvm.matrix.multiply.v16f32.v16f32.v16f32').
+
+		self assert: (irPres isKindOf: LLVMMatrixPresenter).
+		self assert: irPres mode equals: #ir.
+		self deny: irPres irText isWrapWord.
+		self assert: (irPres irText text asString includesSubstring: '@llvm.matrix.column.major.load.v16f32.i64').
+		self assert: (irPres irText text asString includesSubstring: '@llvm.matrix.multiply.v16f32.v16f32.v16f32').
+		self assert: (irPres irText text asString includesSubstring: '((4x4) * (4x4) -> (4x4) for 4x4 Float32 matrix)').
+		self assert: (irPres irText text runs values anySatisfy: [ :attrs |
+				 attrs anySatisfy: [ :a | a isKindOf: TextColor ] ]).
+
+		"Rectangular matrix IR header accurately describes (R x C) * (C x C)"
+		rect := LLVMMatrix f64Rows: 3 cols: 5.
+		rectIR := rect inspectionMatrixIR: builder.
+		self assert: (rectIR irText text asString includesSubstring: '((3x5) * (5x5) -> (3x5) for 3x5 Float64 matrix)').
+
+		"Directly verify compileFusedOrcKernel status & kernel state (without masking behind shouldnt:raise:)"
+		irPres compileFusedOrcKernel.
+		self assert: irPres compiledKernel notNil.
+		self deny: irPres compiledKernel isDisposed.
+		self deny: (irPres statusLabel label beginsWith: 'Compile failed:').
+		LLVMMatrixCompiler isOrcMatrixSupported
+			ifTrue: [
+				self assert: irPres compiledKernel isInstalled.
+				self assert: (irPres statusLabel label includesSubstring: 'Compiled & installed live ORC fused kernel') ]
+			ifFalse: [
+				self deny: irPres compiledKernel isInstalled.
+				self assert: (irPres statusLabel label includesSubstring: 'Generated fused @llvm.matrix.* IR') ].
+
+		"M6a: Standalone window close disposes compiledKernel automatically"
+		win := irPres open.
+		irPres compileFusedOrcKernel.
+		standaloneKernel := irPres compiledKernel.
+		self assert: standaloneKernel notNil.
+		self deny: standaloneKernel isDisposed.
+		win close.
+		win := nil.
+		self assert: standaloneKernel isDisposed.
+		self assert: irPres compiledKernel isNil.
+
+		"M6b: Enclosing parent/Inspector window close disposes child tab's compiledKernel automatically"
+		parent := SpPresenter new.
+		child := LLVMMatrixPresenter owner: parent.
+		child mode: #ir.
+		child matrix: small.
+		parent layout: (SpBoxLayout newTopToBottom add: child; yourself).
+		parentWin := parent open.
+		child compileFusedOrcKernel.
+		childKernel := child compiledKernel.
+		self assert: childKernel notNil.
+		self deny: childKernel isDisposed.
+		parentWin close.
+		parentWin := nil.
+		self assert: childKernel isDisposed.
+		self assert: child compiledKernel isNil.
+
+		huge := LLVMMatrix f64Rows: 512 cols: 512.
+		huge at: 1 at: 1 put: 42.5.
+		hugeGrid := huge inspectionMatrixGrid: builder.
+		hugeIR := huge inspectionMatrixIR: builder.
+		self assert: hugeGrid gridTable items size equals: LLVMMatrixPresenter maxDisplayRows + 1.
+		self assert: hugeGrid irText text asString isEmpty.
+		self assert: (hugeIR irText text asString includesSubstring: '((16x16) * (16x16) tile for 512x512') ]
+		ensure: [
+			win ifNotNil: [ [ win close ] on: Error do: [ :ignore | ] ].
+			parentWin ifNotNil: [ [ parentWin close ] on: Error do: [ :ignore | ] ].
+			irPres disposeCompiledKernel.
+			standaloneKernel ifNotNil: [ :k | [ k dispose ] on: Error do: [ :ignore | ] ].
+			childKernel ifNotNil: [ :k | [ k dispose ] on: Error do: [ :ignore | ] ] ]
+]
+
+{ #category : 'tests' }
 LLVMWorkbenchAndPresentersTest >> testConsistentSyntaxHighlightingAcrossAllLLVMPresenters [
 
 	| builder irPres wb benchCode gf gfPres ov ovPres |

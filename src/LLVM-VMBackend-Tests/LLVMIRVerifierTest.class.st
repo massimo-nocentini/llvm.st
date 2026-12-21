@@ -131,7 +131,31 @@ LLVMIRVerifierTest >> testOptionalRealRepoArtifactsWhenEnvProvided [
 					        yourself)
 			       stdout: silentOut
 			       stderr: silentErr.
-		self assert: mut equals: #( 5 0 ) ]
+		self assert: mut equals: #( 5 0 ) ].
+
+	(nativeDir / 'simd_prims_x86_64.ll') isFile ifTrue: [
+		| res |
+		res := LLVMIRVerifier
+			       runWithOptions: (Dictionary new
+					        at: #mode put: 'simd-prims';
+					        at: #target put: 'x86_64';
+					        at: #inputPath put: (nativeDir / 'simd_prims_x86_64.ll') pathString;
+					        yourself)
+			       stdout: silentOut
+			       stderr: silentErr.
+		self assert: res first isEmpty ].
+
+	(wasmDir / 'simd_prims_wasm.ll') isFile ifTrue: [
+		| res |
+		res := LLVMIRVerifier
+			       runWithOptions: (Dictionary new
+					        at: #mode put: 'simd-prims';
+					        at: #target put: 'wasm64';
+					        at: #inputPath put: (wasmDir / 'simd_prims_wasm.ll') pathString;
+					        yourself)
+			       stdout: silentOut
+			       stderr: silentErr.
+		self assert: res first isEmpty ]
 ]
 
 { #category : 'tests' }

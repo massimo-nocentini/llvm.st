@@ -335,7 +335,9 @@ LLVMModule >> declareFunction: aNameString callingConv: ccStringOrNil returnType
 			            nextPut: $(.
 		            aParamTypesArray withIndexDo: [ :pt :i |
 			            i > 1 ifTrue: [ s nextPutAll: ', ' ].
-			            s nextPutAll: pt irString ].
+			            s nextPutAll: (pt isString
+					             ifTrue: [ pt ]
+					             ifFalse: [ pt irString ]) ].
 		            s nextPut: $).
 		            (attrStringOrNil notNil and: [ attrStringOrNil isNotEmpty ]) ifTrue: [
 			            s
