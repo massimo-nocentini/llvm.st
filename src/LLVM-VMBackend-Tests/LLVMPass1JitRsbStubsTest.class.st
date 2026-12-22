@@ -372,7 +372,7 @@ LLVMPass1JitRsbStubsTest >> testHardwareRsbReturnInlineAsmConstraints [
 				self
 					assert: (lines at: idx + 1)
 					equals: '  unreachable' ] ].
-		self assert: asmCount equals: 50 ]
+		self assert: asmCount equals: 52 ]
 ]
 
 { #category : 'tests' }
@@ -394,6 +394,7 @@ LLVMPass1JitRsbStubsTest >> testZeroRawHeapOopsDiscipline [
 		                         8589934592          "2 << 32 mega ctna tag"
 		                         72057593513639937   "abs(clone_hdr_mask)"
 		                         72057594037927935   "0x00FFFFFFFFFFFFFF Spur64 overflow slot-count mask"
+		                         1152921504606846976 "1 << 60 SmallInteger maxVal + 1"
 		                         2305843009213693950 "SmallFloat64 exponent range span"
 		                         8070450532247928832 "SmallFloat64 exponent bias"
 	                         ) asSet.
@@ -494,6 +495,8 @@ LLVMPass1JitRsbStubsTest >> testObjectAllocationCollectionAndStringStubs [
 
 		atFn := self extractFunctionNamed: 'llvmir_jit_prim_at' from: ir.
 		self assert: (atFn includesSubstring: '72057594037927935').
+		#( 'load i32, ptr %wp, align 4' 'zext i16 %h16 to i64' 'icmp ult i64 %q64, 1152921504606846976' ) do: [ :piece |
+			self assert: (atFn includesSubstring: piece) ].
 
 		atPutFn := self extractFunctionNamed: 'llvmir_jit_prim_at_put' from: ir.
 		self assert: (atPutFn includesSubstring: 'i64 ' , LLVMHotStateOffsets offSpaceMask printString).
@@ -501,6 +504,14 @@ LLVMPass1JitRsbStubsTest >> testObjectAllocationCollectionAndStringStubs [
 		self assert: (atPutFn includesSubstring: 'i64 ' , LLVMHotStateOffsets offPermStart printString).
 		self assert: (atPutFn includesSubstring: 'i64 ' , LLVMHotStateOffsets offNewMask printString).
 		self assert: (atPutFn includesSubstring: '@llvmir_jit_prim_fallback_2').
+		"32-, 16- and 64-bit elements: SmallInteger tag, value range, store width"
+		#(
+			'icmp eq i64 %ivt, 1'
+			'icmp ult i64 %iv, 4294967296' 'store i32 %w32, ptr %wp, align 4'
+			'icmp ult i64 %iv, 65536' 'store i16 %h16, ptr %hp, align 2'
+			'icmp sge i64 %val, 0' 'store i64 %iv, ptr %qp, align 8'
+		) do: [ :piece |
+			self assert: (atPutFn includesSubstring: piece) ].
 
 		strCmp := self extractFunctionNamed: 'llvmir_jit_prim_string_compare' from: ir.
 		self assert: (strCmp includesSubstring: 'icmp uge i64 %minl, 32').

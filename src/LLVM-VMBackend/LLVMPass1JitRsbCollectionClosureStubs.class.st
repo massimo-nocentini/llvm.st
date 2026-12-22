@@ -107,7 +107,9 @@ LLVMPass1JitRsbCollectionClosureStubs class >> appendPicBlockCopyAndNilsNargs: n
 ]
 
 { #category : 'private' }
-LLVMPass1JitRsbCollectionClosureStubs class >> appendPrimAtFixVarAndWord32CallingConvention: cc retAsm: retAsm to: lines [
+LLVMPass1JitRsbCollectionClosureStubs class >> appendPrimAtFixVarAndBitsCallingConvention: cc retAsm: retAsm to: lines [
+	"Formats 3/4 (fixed + indexable pointers), 10-11 (32-bit), 12-15 (16-bit) and
+	 9 (64-bit; an element above SmallInteger maxVal needs a LargePositiveInteger: slow)."
 
 	lines
 		add: 'chk_fixvar:';
@@ -166,7 +168,7 @@ LLVMPass1JitRsbCollectionClosureStubs class >> appendPrimAtFixVarAndWord32Callin
 		add: 'chk_w32:';
 		add: '  %f32_hi = and i32 %fmt, -2';
 		add: '  %is_w32 = icmp eq i32 %f32_hi, 10';
-		add: '  br i1 %is_w32, label %do_w32, label %slow, !prof !0';
+		add: '  br i1 %is_w32, label %do_w32, label %chk_w16';
 		add: 'do_w32:';
 		add: '  %ns2x = shl i64 %ns, 1';
 		add: '  %wrem = and i32 %fmt, 1';
@@ -189,6 +191,48 @@ LLVMPass1JitRsbCollectionClosureStubs class >> appendPrimAtFixVarAndWord32Callin
 		tag: '_w'
 		retAsm: retAsm
 		to: lines.
+	lines
+		add: 'chk_w16:';
+		add: '  %f16_hi = and i32 %fmt, -4';
+		add: '  %is_w16 = icmp eq i32 %f16_hi, 12';
+		add: '  br i1 %is_w16, label %do_w16, label %chk_w64';
+		add: 'do_w16:';
+		add: '  %ns4x = shl i64 %ns, 2';
+		add: '  %hodd = and i32 %fmt, 3';
+		add: '  %hodd64 = zext i32 %hodd to i64';
+		add: '  %hlen = sub i64 %ns4x, %hodd64';
+		add: '  %inb_h = icmp ult i64 %ix, %hlen';
+		add: '  br i1 %inb_h, label %ld_w16, label %slow, !prof !0';
+		add: 'ld_w16:';
+		add: '  %hix2 = shl i64 %ix, 1';
+		add: '  %hoff = add i64 %hix2, 8';
+		add: '  %hp = getelementptr inbounds i8, ptr %rp, i64 %hoff';
+		add: '  %h16 = load i16, ptr %hp, align 2';
+		add: '  %h64 = zext i16 %h16 to i64';
+		add: '  br label %ret_int';
+		add: 'chk_w64:';
+		add: '  %is_w64 = icmp eq i32 %fmt, 9';
+		add: '  %inb_q = icmp ult i64 %ix, %ns';
+		add: '  %qok = and i1 %is_w64, %inb_q';
+		add: '  br i1 %qok, label %ld_w64, label %slow, !prof !0';
+		add: 'ld_w64:';
+		add: '  %qix8 = shl i64 %ix, 3';
+		add: '  %qoff = add i64 %qix8, 8';
+		add: '  %qp = getelementptr inbounds i8, ptr %rp, i64 %qoff';
+		add: '  %q64 = load i64, ptr %qp, align 8';
+		add: '  %q_smi = icmp ult i64 %q64, 1152921504606846976';
+		add: '  br i1 %q_smi, label %ret_int, label %slow, !prof !0';
+		add: 'ret_int:';
+		add: '  %iu = phi i64 [ %h64, %ld_w16 ], [ %q64, %ld_w64 ]';
+		add: '  %ish = shl i64 %iu, 3';
+		add: '  %iv = or i64 %ish, 1';
+		add: '  %nsp_i = getelementptr inbounds i64, ptr %sp, i64 2'.
+	LLVMPass1JitRsbStubsEmitter
+		appendRsbRetSp: '%nsp_i'
+		res: '%iv'
+		tag: '_i'
+		retAsm: retAsm
+		to: lines.
 	lines add: 'slow:'.
 	LLVMPass1JitRsbStubsEmitter
 		appendTailFallbackNargs: 1
@@ -198,7 +242,11 @@ LLVMPass1JitRsbCollectionClosureStubs class >> appendPrimAtFixVarAndWord32Callin
 ]
 
 { #category : 'private' }
-LLVMPass1JitRsbCollectionClosureStubs class >> appendPrimAtPutFixVarAndByteCallingConvention: cc retAsm: retAsm to: lines [
+LLVMPass1JitRsbCollectionClosureStubs class >> appendPrimAtPutFixVarAndBitsCallingConvention: cc retAsm: retAsm to: lines [
+	"Formats 16-23 (bytes), 3/4 (fixed + indexable pointers), 10-11 (32-bit), 12-15 (16-bit)
+	 and 9 (64-bit). The bits formats take non-negative SmallIntegers that fit the element;
+	 negative values (huge once shifted unsigned), LargeIntegers and all other objects go
+	 to the C primitive, which stores or fails with the right error code."
 
 	lines
 		add: 'chk_byte:';
@@ -209,7 +257,7 @@ LLVMPass1JitRsbCollectionClosureStubs class >> appendPrimAtPutFixVarAndByteCalli
 		add: '  %is_f3 = icmp eq i32 %fmt, 3';
 		add: '  %is_f4 = icmp eq i32 %fmt, 4';
 		add: '  %is_fv = or i1 %is_f3, %is_f4';
-		add: '  br i1 %is_fv, label %do_fixvar, label %slow, !prof !0';
+		add: '  br i1 %is_fv, label %do_fixvar, label %chk_int';
 		add: 'do_fixvar:';
 		add: '  %ci = and i32 %hdr, 4194303';
 		add: '  %ci_ge32 = icmp uge i32 %ci, 32';
@@ -281,6 +329,73 @@ LLVMPass1JitRsbCollectionClosureStubs class >> appendPrimAtPutFixVarAndByteCalli
 		appendRsbRetSp: '%nsp_b'
 		res: '%val'
 		tag: '_b'
+		retAsm: retAsm
+		to: lines.
+	lines
+		add: 'chk_int:';
+		add: '  %ivt = and i64 %val, 7';
+		add: '  %iv_smi = icmp eq i64 %ivt, 1';
+		add: '  %iv = lshr i64 %val, 3';
+		add: '  br i1 %iv_smi, label %chk_w32, label %slow, !prof !0';
+		add: 'chk_w32:';
+		add: '  %f32_hi = and i32 %fmt, -2';
+		add: '  %is_w32 = icmp eq i32 %f32_hi, 10';
+		add: '  br i1 %is_w32, label %do_w32, label %chk_w16, !prof !0';
+		add: 'do_w32:';
+		add: '  %ns2x = shl i64 %ns, 1';
+		add: '  %wrem = and i32 %fmt, 1';
+		add: '  %wrem64 = zext i32 %wrem to i64';
+		add: '  %wlen = sub i64 %ns2x, %wrem64';
+		add: '  %inb_w = icmp ult i64 %ix, %wlen';
+		add: '  %w_ok = icmp ult i64 %iv, 4294967296';
+		add: '  %wok = and i1 %inb_w, %w_ok';
+		add: '  br i1 %wok, label %st_w32, label %slow, !prof !0';
+		add: 'st_w32:';
+		add: '  %wix4 = shl i64 %ix, 2';
+		add: '  %woff = add i64 %wix4, 8';
+		add: '  %wp = getelementptr inbounds i8, ptr %rp, i64 %woff';
+		add: '  %w32 = trunc i64 %iv to i32';
+		add: '  store i32 %w32, ptr %wp, align 4';
+		add: '  br label %ret_int';
+		add: 'chk_w16:';
+		add: '  %f16_hi = and i32 %fmt, -4';
+		add: '  %is_w16 = icmp eq i32 %f16_hi, 12';
+		add: '  br i1 %is_w16, label %do_w16, label %chk_w64';
+		add: 'do_w16:';
+		add: '  %ns4x = shl i64 %ns, 2';
+		add: '  %hodd = and i32 %fmt, 3';
+		add: '  %hodd64 = zext i32 %hodd to i64';
+		add: '  %hlen = sub i64 %ns4x, %hodd64';
+		add: '  %inb_h = icmp ult i64 %ix, %hlen';
+		add: '  %h_ok = icmp ult i64 %iv, 65536';
+		add: '  %hok = and i1 %inb_h, %h_ok';
+		add: '  br i1 %hok, label %st_w16, label %slow, !prof !0';
+		add: 'st_w16:';
+		add: '  %hix2 = shl i64 %ix, 1';
+		add: '  %hoff = add i64 %hix2, 8';
+		add: '  %hp = getelementptr inbounds i8, ptr %rp, i64 %hoff';
+		add: '  %h16 = trunc i64 %iv to i16';
+		add: '  store i16 %h16, ptr %hp, align 2';
+		add: '  br label %ret_int';
+		add: 'chk_w64:';
+		add: '  %is_w64 = icmp eq i32 %fmt, 9';
+		add: '  %inb_q = icmp ult i64 %ix, %ns';
+		add: '  %q_ok = icmp sge i64 %val, 0';
+		add: '  %qok1 = and i1 %is_w64, %inb_q';
+		add: '  %qok = and i1 %qok1, %q_ok';
+		add: '  br i1 %qok, label %st_w64, label %slow, !prof !0';
+		add: 'st_w64:';
+		add: '  %qix8 = shl i64 %ix, 3';
+		add: '  %qoff = add i64 %qix8, 8';
+		add: '  %qp = getelementptr inbounds i8, ptr %rp, i64 %qoff';
+		add: '  store i64 %iv, ptr %qp, align 8';
+		add: '  br label %ret_int';
+		add: 'ret_int:';
+		add: '  %nsp_i = getelementptr inbounds i64, ptr %sp, i64 3'.
+	LLVMPass1JitRsbStubsEmitter
+		appendRsbRetSp: '%nsp_i'
+		res: '%val'
+		tag: '_i'
 		retAsm: retAsm
 		to: lines.
 	lines add: 'slow:'.
@@ -683,7 +798,7 @@ LLVMPass1JitRsbCollectionClosureStubs class >> emitPrimAtCallingConvention: cc r
 		retAsm: retAsm
 		to: lines.
 	self
-		appendPrimAtFixVarAndWord32CallingConvention: cc
+		appendPrimAtFixVarAndBitsCallingConvention: cc
 		retAsm: retAsm
 		to: lines
 ]
@@ -778,7 +893,7 @@ LLVMPass1JitRsbCollectionClosureStubs class >> emitPrimAtPutCallingConvention: c
 		retAsm: retAsm
 		to: lines.
 	self
-		appendPrimAtPutFixVarAndByteCallingConvention: cc
+		appendPrimAtPutFixVarAndBitsCallingConvention: cc
 		retAsm: retAsm
 		to: lines
 ]

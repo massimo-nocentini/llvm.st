@@ -2,7 +2,8 @@
 Pure-Smalltalk targeted Spur64 SistaV1 cross-tier differential fuzzing corpus,
 porting the 74 high-bug-yield edge-case tests and the Smalltalk batch setup
 prelude from `src/llvmir/tools/diff_fuzz.py`, plus mixed SmallInteger / Float
-comparisons and sends with 7 to 15 arguments.
+comparisons, sends with 7 to 15 arguments and the 16/32/64-bit indexable formats
+(`bits_formats`).
 
 Covers read-only/immutability/OOB fast paths, subclasses overriding AOT-compiled
 hooks, GC and `becomeForward:` inside AOT/JIT loops, 61-bit `SmallInteger`
@@ -369,6 +370,88 @@ LLVMDiffFuzzTargetedCorpus >> addAotSubclassCasesTo: cases [
         sum := 0.
         d keysAndValuesDo: [ :k :v | sum := sum + v ].
         ^ { sum. d size }'
+		to: cases
+]
+
+{ #category : 'cases - categories' }
+LLVMDiffFuzzTargetedCorpus >> addBitsFormatsCasesTo: cases [
+	"at:, at:put:, basicAt: and basicAt:put: on the 64-, 32- and 16-bit indexable formats
+	 (9, 10-11, 12-15), which the prim 60/61 stubs handle inline."
+
+	self
+		addCaseId: 't74_bits_formats_at_atput'
+		category: 'bits_formats'
+		body: '
+        | out try put bput get bget values large |
+        out := OrderedCollection new.
+        put := [ :r :i :v | r at: i put: v ].
+        bput := [ :r :i :v | r basicAt: i put: v ].
+        get := [ :r :i | r at: i ].
+        bget := [ :r :i | r basicAt: i ].
+        try := [ :blk | [ blk value ] on: Error do: [ :e | e class name ] ].
+        large := LargePositiveInteger new: 8.
+        large basicAt: 1 put: 77.
+        values := OrderedCollection new.
+        values add: 0; add: 1; add: 255; add: 256; add: 65535; add: 65536.
+        values add: 16r7FFFFFFF; add: 16r80000000; add: 16rFFFFFFFF; add: 16r100000000.
+        values add: SmallInteger maxVal; add: SmallInteger maxVal + 1; add: 16rFFFFFFFFFFFFFFFF; add: 16r10000000000000000.
+        values add: -1; add: SmallInteger minVal; add: SmallInteger minVal - 1; add: large.
+        values add: 1.0; add: $a; add: (Character value: 16r1F600); add: nil.
+        { WordArray. Bitmap. DoubleByteArray. DoubleWordArray } do: [ :c |
+            1 to: 5 do: [ :n |
+                | r |
+                r := c new: n.
+                out add: r basicSize.
+                values do: [ :v |
+                    out add: (try value: [ put value: r value: n value: v ]); add: (try value: [ get value: r value: n ]).
+                    out add: (try value: [ bput value: r value: 1 value: v ]); add: (try value: [ bget value: r value: 1 ]) ].
+                { 0. -1. n + 1. n + 2. n + 4. 1.0. nil. SmallInteger maxVal. SmallInteger minVal. SmallInteger maxVal + 1 } do: [ :i |
+                    out add: (try value: [ put value: r value: i value: 9 ]); add: (try value: [ bput value: r value: i value: 9 ]).
+                    out add: (try value: [ get value: r value: i ]); add: (try value: [ bget value: r value: i ]) ].
+                1 to: n do: [ :i | out add: (bget value: r value: i) ] ] ].
+        ^ out asArray'
+		iters: 12
+		to: cases.
+	self
+		addCaseId: 't75_bits_formats_wide_readonly_forwarded'
+		category: 'bits_formats'
+		body: '
+        | out try bput bget ws ia sum |
+        out := OrderedCollection new.
+        bput := [ :r :i :v | r basicAt: i put: v ].
+        bget := [ :r :i | r basicAt: i ].
+        try := [ :blk | [ blk value ] on: Error do: [ :e | e class name ] ].
+        ws := WideString new: 3.
+        #(1 2 3 4) do: [ :i |
+            out add: (try value: [ bput value: ws value: i value: 16r1F600 + i ]).
+            out add: (try value: [ ws at: i put: (Character value: 16r1F680 + i) ]).
+            out add: (try value: [ ws at: i put: 65 ]).
+            out add: (try value: [ bput value: ws value: i value: $a ]).
+            out add: (try value: [ (ws at: i) codePoint ]) ].
+        ia := IntegerArray new: 3.
+        #(0 1 -1 16r7FFFFFFF -16r80000000) do: [ :v |
+            out add: (ia at: 3 put: v); add: (ia at: 3); add: (bget value: ia value: 3).
+            out add: (try value: [ bput value: ia value: 2 value: v ]); add: (ia at: 2) ].
+        { WordArray. DoubleByteArray. DoubleWordArray. IntegerArray } do: [ :c |
+            | r s holder |
+            r := c new: 5.
+            r beReadOnlyObject.
+            out add: (try value: [ bput value: r value: 2 value: 7 ]); add: (bget value: r value: 2).
+            r beWritableObject.
+            out add: (bput value: r value: 2 value: 7); add: (bget value: r value: 2).
+            s := c new: 2.
+            holder := Array with: r with: r.
+            r becomeForward: s.
+            out add: (bput value: (holder at: 1) value: 2 value: 8).
+            out add: (try value: [ bput value: (holder at: 2) value: 5 value: 9 ]).
+            out add: (bget value: s value: 2).
+            r := c new: 700.
+            1 to: 700 do: [ :i | bput value: r value: i value: i * 31 ].
+            sum := 0.
+            1 to: 700 do: [ :i | sum := sum + (bget value: r value: i) ].
+            out add: sum; add: (try value: [ bput value: r value: 701 value: 1 ]) ].
+        ^ out asArray'
+		iters: 20
 		to: cases
 ]
 
@@ -1841,7 +1924,7 @@ LLVMDiffFuzzTargetedCorpus >> bodyForT35LongForwardBackwardJumps [
 LLVMDiffFuzzTargetedCorpus >> buildTargetedCases [
 
 	| cases |
-	cases := OrderedCollection new: 78.
+	cases := OrderedCollection new: 80.
 	self
 		addReadonlyFastpathCasesTo: cases;
 		addAotSubclassCasesTo: cases;
@@ -1859,7 +1942,8 @@ LLVMDiffFuzzTargetedCorpus >> buildTargetedCases [
 		addStage3SimdCasesATo: cases;
 		addStage3SimdCasesBTo: cases;
 		addMilestone1CasesTo: cases;
-		addItem4CasesTo: cases.
+		addItem4CasesTo: cases;
+		addBitsFormatsCasesTo: cases.
 	^ cases asArray
 ]
 

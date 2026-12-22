@@ -2,7 +2,7 @@
 Pure-Smalltalk cross-tier Pharo SistaV1 differential fuzzing harness, porting
 `src/llvmir/tools/diff_fuzz.py` into `llvm.st` with zero Python dependency.
 
-Combines the 78 targeted edge cases from `LLVMDiffFuzzTargetedCorpus` with
+Combines the 80 targeted edge cases from `LLVMDiffFuzzTargetedCorpus` with
 deterministic seeded SistaV1 cases from `LLVMDiffFuzzRandomASTGenerator`,
 emits self-contained batch `.st` scripts verifying OpalCompiler bytecode/literal
 digests, exact canonical value representations, and intra-VM tier consistency
