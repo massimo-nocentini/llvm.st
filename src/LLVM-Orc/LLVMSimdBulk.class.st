@@ -300,10 +300,16 @@ LLVMSimdBulk class >> u32BitXorDst: dstU32 src: srcU32 [
 LLVMSimdBulk class >> u32Ctpop: aU32 [
 
 	<primitive: 'primitiveU32Ctpop' module: 'SimdBulkVM' error: ec>
-	| total |
+	| total word |
 	self validateU32: aU32 writable: false.
 	total := 0.
-	1 to: aU32 size do: [ :i | total := total + (aU32 at: i) bitCount ].
+	"Add up the bits in parallel within each 32-bit word: Pharo has no Integer>>#bitCount."
+	1 to: aU32 size do: [ :i |
+		word := aU32 at: i.
+		word := word - ((word bitShift: -1) bitAnd: 16r55555555).
+		word := (word bitAnd: 16r33333333) + ((word bitShift: -2) bitAnd: 16r33333333).
+		word := word + (word bitShift: -4) bitAnd: 16r0F0F0F0F.
+		total := total + ((word * 16r01010101 bitShift: -24) bitAnd: 16rFF) ].
 	^ total
 ]
 
