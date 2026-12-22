@@ -452,6 +452,51 @@ LLVMDiffFuzzTargetedCorpus >> addBitsFormatsCasesTo: cases [
             out add: sum; add: (try value: [ bput value: r value: 701 value: 1 ]) ].
         ^ out asArray'
 		iters: 20
+		to: cases.
+	self
+		addCaseId: 't76_int32_class_learned_and_redefined'
+		category: 'bits_formats'
+		body: '
+        | out try put get ia oldAt oldPut sub run |
+        out := OrderedCollection new.
+        put := [ :r :i :v | r at: i put: v ].
+        get := [ :r :i | r at: i ].
+        try := [ :blk | [ blk value ] on: Error do: [ :e | e class name ] ].
+        ia := IntegerArray new: 5.
+        run := [ :r |
+            | sum |
+            sum := 0.
+            1 to: 200 do: [ :k | put value: r value: k \\ 5 + 1 value: k * -10000000. sum := sum + (get value: r value: k \\ 5 + 1) ].
+            #(0 -1 6 7) do: [ :i | out add: (try value: [ put value: r value: i value: 3 ]); add: (try value: [ get value: r value: i ]) ].
+            #(1.5 nil $a) do: [ :v | out add: (try value: [ put value: r value: 5 value: v ]); add: (try value: [ get value: r value: v ]) ].
+            out add: (put value: r value: 5 value: 16r7FFFFFFF); add: (get value: r value: 5).
+            out add: (put value: r value: 5 value: -16r80000000); add: (get value: r value: 5).
+            r beReadOnlyObject.
+            out add: (try value: [ put value: r value: 1 value: 3 ]); add: (get value: r value: 1).
+            r beWritableObject.
+            out add: sum ].
+        run value: ia.
+        "another class with the same primitives, then the first one again"
+        sub := IntegerArray newAnonymousSubclass.
+        run value: (sub new: 5).
+        run value: ia.
+        Smalltalk garbageCollect.
+        run value: ia.
+        "redefining the methods must be seen at once, and so must restoring them"
+        oldAt := IntegerArray >> #at:.
+        oldPut := IntegerArray >> #at:put:.
+        [
+            IntegerArray addSelector: #at: withMethod: (IntegerArray compiler compile: ''at: i ^ #redefined -> i'').
+            out add: (get value: ia value: 2) value.
+            IntegerArray addSelector: #at:put: withMethod: (IntegerArray compiler compile: ''at: i put: v ^ #put -> v'').
+            out add: (put value: ia value: 2 value: 5) value ]
+                ensure: [
+                    IntegerArray addSelector: #at: withMethod: oldAt.
+                    IntegerArray addSelector: #at:put: withMethod: oldPut ].
+        out add: (put value: ia value: 2 value: 5); add: (get value: ia value: 2).
+        run value: ia.
+        ^ out asArray'
+		iters: 6
 		to: cases
 ]
 
@@ -1924,7 +1969,7 @@ LLVMDiffFuzzTargetedCorpus >> bodyForT35LongForwardBackwardJumps [
 LLVMDiffFuzzTargetedCorpus >> buildTargetedCases [
 
 	| cases |
-	cases := OrderedCollection new: 80.
+	cases := OrderedCollection new: 81.
 	self
 		addReadonlyFastpathCasesTo: cases;
 		addAotSubclassCasesTo: cases;

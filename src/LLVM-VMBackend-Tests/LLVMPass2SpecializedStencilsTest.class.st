@@ -89,6 +89,17 @@ LLVMPass2SpecializedStencilsTest >> testArithmeticAndCollectionSplitStencils [
 		atCold := self extractFunctionNamed: 'stencil_send_at_cold_s1' from: ir.
 		self assert: (atCold includesSubstring: 'i64 ' , LLVMHotStateOffsets offBstrAtCi printString).
 		self assert: (atCold includesSubstring: 'i64 ' , LLVMHotStateOffsets offBarrAtCi printString).
+		self assert: (atCold includesSubstring: 'i64 ' , LLVMHotStateOffsets offInt32AtMatch printString).
+		self assert: (atCold includesSubstring: 'and i32 %hdr, ' , 16r1E3FFFFF printString).
+		self assert: (atCold includesSubstring: 'sext i32 %w32 to i64').
+
+		"The immutable bit is part of the header match of at:put:"
+		#( 'stencil_send_at_put_cold_s1' 'stencil_send_at_put_pop_cold_s1' ) do: [ :name |
+			| atPutCold |
+			atPutCold := self extractFunctionNamed: name from: ir.
+			self assert: (atPutCold includesSubstring: 'i64 ' , LLVMHotStateOffsets offInt32ApMatch printString).
+			self assert: (atPutCold includesSubstring: 'and i32 %hdr, ' , 16r1EBFFFFF printString).
+			self assert: (atPutCold includesSubstring: 'store i32 %w32, ptr %wep, align 4') ].
 
 		atPutFast := self extractFunctionNamed: 'stencil_send_at_put_fast_s1' from: ir.
 		self assert: (atPutFast includesSubstring: 'i64 %tos, i64 %method)').
@@ -376,8 +387,11 @@ LLVMPass2SpecializedStencilsTest >> testWxRelocationAndZeroRawHeapOopsDiscipline
 		4194303             "0x3FFFFF Spur64 classIndex mask"
 		12582911            "0xBFFFFF Spur64 mutable + classIndex mask"
 		16777216            "0x01000000 Spur64 block frame flag threshold"
+		507510783           "0x1E3FFFFF Spur64 format (odd bit dropped) + classIndex mask"
+		515899391           "0x1EBFFFFF the same with the immutable bit"
 		536870912           "0x20000000 Spur64 remembered bit"
-		2147483648          "0x80000000 SUPER_MISS_TAG"
+		2147483648          "0x80000000 SUPER_MISS_TAG, int32 range bias"
+		4294967296          "1 << 32 int32 range size"
 		72057594037927935   "0x00FFFFFFFFFFFFFF Spur64 overflow slot-count mask"
 		9007199254740992    "2^53, lower end (negated) of the SmallIntegers compared as doubles"
 		18014398509481984   "2^54, how many SmallIntegers are compared as doubles"

@@ -68,6 +68,12 @@ LLVMHotStateOffsets class >> offFreeStartP [ ^ 64 ]
 LLVMHotStateOffsets class >> offHiddenRoots [ ^ 48 ]
 
 { #category : 'offsets' }
+LLVMHotStateOffsets class >> offInt32ApMatch [ ^ 404 ]
+
+{ #category : 'offsets' }
+LLVMHotStateOffsets class >> offInt32AtMatch [ ^ 292 ]
+
+{ #category : 'offsets' }
 LLVMHotStateOffsets class >> offJitBaselr [ ^ 352 ]
 
 { #category : 'offsets' }

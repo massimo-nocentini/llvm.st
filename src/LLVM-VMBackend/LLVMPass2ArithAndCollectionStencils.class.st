@@ -175,8 +175,10 @@ LLVMPass2ArithAndCollectionStencils class >> emitArithColdS1StencilNamed: stenci
 LLVMPass2ArithAndCollectionStencils class >> emitAtColdS1StencilCallingConvention: ccStr target: target [
 	"Cold companion for send_at_fast_s1:
 	 1. ByteString & ByteArray inline (Reflectivity-safe ClassIndex, zero atCache misses).
-	 2. All other non-forwarded classes: direct RSB call to @llvmir_jit_mega_send_1.
-	 3. Array/ByteString/ByteArray misses: generic fallback."
+	 2. The class whose #at: is primitiveIntegerAt on 32-bit elements (IntegerArray) inline:
+	    one compare of format, classIndex and the learned hot state value.
+	 3. All other non-forwarded classes: direct RSB call to @llvmir_jit_mega_send_1.
+	 4. Array/ByteString/ByteArray misses: generic fallback."
 
 	| tg bLines cip rsb cipFb |
 	tg := LLVMTempNameGenerator prefix: 'atc_'.
@@ -204,7 +206,7 @@ LLVMPass2ArithAndCollectionStencils class >> emitAtColdS1StencilCallingConventio
 		add: '  %is_ba = icmp eq i32 %ci, %bci';
 		add: '  %is_any_b = or i1 %is_str, %is_ba';
 		add: '  %do_b = and i1 %is_any_b, %ix_smi';
-		add: '  br i1 %do_b, label %b_ns, label %chk_mega, !prof !0';
+		add: '  br i1 %do_b, label %b_ns, label %chk_i32';
 		add: 'b_ns:';
 		add: '  %p_bns = getelementptr inbounds i8, ptr %rp, i64 7';
 		add: '  %bns8 = load i8, ptr %p_bns, align 1';
@@ -241,6 +243,50 @@ LLVMPass2ArithAndCollectionStencils class >> emitAtColdS1StencilCallingConventio
 		add: '  %rf_b = musttail call ' , ccStr
 			, 'i64 @__vm_hole_fallthrough(ptr %vm, ptr %ip, ptr %nsp_b, ptr %fp, i64 %bval, i64 %method)';
 		add: '  ret i64 %rf_b';
+		add: 'chk_i32:';
+		add: '  %hm = and i32 %hdr, 507510783';
+		add: '  %p_i32 = getelementptr inbounds i8, ptr %vm, i64 '
+			, LLVMHotStateOffsets offInt32AtMatch printString;
+		add: '  %i32m = load i32, ptr %p_i32, align 4';
+		add: '  %is_i32 = icmp eq i32 %hm, %i32m';
+		add: '  %do_w = and i1 %is_i32, %ix_smi';
+		add: '  br i1 %do_w, label %w_ns, label %chk_mega';
+		add: 'w_ns:';
+		add: '  %p_wns = getelementptr inbounds i8, ptr %rp, i64 7';
+		add: '  %wns8 = load i8, ptr %p_wns, align 1';
+		add: '  %w_ovf = icmp eq i8 %wns8, -1';
+		add: '  br i1 %w_ovf, label %w_ovfb, label %w_smb, !prof !1';
+		add: 'w_ovfb:';
+		add: '  %p_wovf = getelementptr inbounds i8, ptr %rp, i64 -8';
+		add: '  %raw_wovf = load i64, ptr %p_wovf, align 8';
+		add: '  %wns_big = and i64 %raw_wovf, 72057594037927935';
+		add: '  br label %w_chk';
+		add: 'w_smb:';
+		add: '  %wns_sm = zext i8 %wns8 to i64';
+		add: '  br label %w_chk';
+		add: 'w_chk:';
+		add: '  %wns = phi i64 [ %wns_big, %w_ovfb ], [ %wns_sm, %w_smb ]';
+		add: '  %wns2x = shl i64 %wns, 1';
+		add: '  %wfmt0 = lshr i32 %hdr, 24';
+		add: '  %wrem = and i32 %wfmt0, 1';
+		add: '  %wrem64 = zext i32 %wrem to i64';
+		add: '  %wlen = sub i64 %wns2x, %wrem64';
+		add: '  %wi_raw = ashr i64 %tos, 3';
+		add: '  %wi = add i64 %wi_raw, -1';
+		add: '  %w_inb = icmp ult i64 %wi, %wlen';
+		add: '  br i1 %w_inb, label %w_ld, label %chk_mega, !prof !0';
+		add: 'w_ld:';
+		add: '  %wi4 = shl i64 %wi, 2';
+		add: '  %woff = add i64 %wi4, 8';
+		add: '  %wep = getelementptr inbounds i8, ptr %rp, i64 %woff';
+		add: '  %w32 = load i32, ptr %wep, align 4';
+		add: '  %w64 = sext i32 %w32 to i64';
+		add: '  %wsh = shl i64 %w64, 3';
+		add: '  %wval = or i64 %wsh, 1';
+		add: '  %nsp_w = getelementptr inbounds i64, ptr %sp, i64 1';
+		add: '  %rf_w = musttail call ' , ccStr
+			, 'i64 @__vm_hole_fallthrough(ptr %vm, ptr %ip, ptr %nsp_w, ptr %fp, i64 %wval, i64 %method)';
+		add: '  ret i64 %rf_w';
 		add: 'chk_mega:';
 		add: '  %nf0 = icmp ne i32 %ci, 0';
 		add: '  %nf8 = icmp ne i32 %ci, 8';
@@ -305,8 +351,10 @@ LLVMPass2ArithAndCollectionStencils class >> emitAtColdS1StencilCallingConventio
 LLVMPass2ArithAndCollectionStencils class >> emitAtPutColdS1StencilNamed: stencilName callingConvention: ccStr target: target popResult: popResultBoolean [
 	"Cold companion for send_at_put[_pop]_fast_s1:
 	 1. ByteString & ByteArray inline (Reflectivity-safe ClassIndex + mutable bit).
-	 2. All other non-forwarded classes: direct hardware-RSB call to @llvmir_jit_mega_send_2.
-	 3. Array/ByteString/ByteArray misses: generic fallback."
+	 2. The class whose #at:put: is primitiveIntegerAtPut on 32-bit elements (IntegerArray)
+	    inline: one compare of format, immutable bit, classIndex and the learned hot state value.
+	 3. All other non-forwarded classes: direct hardware-RSB call to @llvmir_jit_mega_send_2.
+	 4. Array/ByteString/ByteArray misses: generic fallback."
 
 	| tg retTos bLines cip rsb ftTos cipFb |
 	tg := LLVMTempNameGenerator prefix: 'apc_' , stencilName , '_'.
@@ -340,7 +388,7 @@ LLVMPass2ArithAndCollectionStencils class >> emitAtPutColdS1StencilNamed: stenci
 		add: '  %is_ba = icmp eq i32 %mci, %bci';
 		add: '  %is_any_b = or i1 %is_str, %is_ba';
 		add: '  %do_b = and i1 %is_any_b, %ix_smi';
-		add: '  br i1 %do_b, label %b_chk_val, label %chk_mega, !prof !0';
+		add: '  br i1 %do_b, label %b_chk_val, label %chk_i32';
 		add: 'b_chk_val:';
 		add: '  %want_t = select i1 %is_str, i64 2, i64 1';
 		add: '  %vt_b = and i64 %tos, 7';
@@ -383,6 +431,57 @@ LLVMPass2ArithAndCollectionStencils class >> emitAtPutColdS1StencilNamed: stenci
 			, 'i64 @__vm_hole_fallthrough(ptr %vm, ptr %ip, ptr %nsp_b, ptr %fp, i64 '
 			, retTos , ', i64 %method)';
 		add: '  ret i64 %rf_b';
+		add: 'chk_i32:';
+		add: '  %hm = and i32 %hdr, 515899391';
+		add: '  %p_i32 = getelementptr inbounds i8, ptr %vm, i64 '
+			, LLVMHotStateOffsets offInt32ApMatch printString;
+		add: '  %i32m = load i32, ptr %p_i32, align 4';
+		add: '  %is_i32 = icmp eq i32 %hm, %i32m';
+		add: '  %do_w = and i1 %is_i32, %ix_smi';
+		add: '  br i1 %do_w, label %w_chk_val, label %chk_mega';
+		add: 'w_chk_val:';
+		add: '  %wvt = and i64 %tos, 7';
+		add: '  %wvt_ok = icmp eq i64 %wvt, 1';
+		add: '  %wval = ashr i64 %tos, 3';
+		add: '  %wval_b = add i64 %wval, 2147483648';
+		add: '  %wv_rng = icmp ult i64 %wval_b, 4294967296';
+		add: '  %wv_ok = and i1 %wvt_ok, %wv_rng';
+		add: '  br i1 %wv_ok, label %w_ns, label %chk_mega, !prof !0';
+		add: 'w_ns:';
+		add: '  %p_wns = getelementptr inbounds i8, ptr %rp, i64 7';
+		add: '  %wns8 = load i8, ptr %p_wns, align 1';
+		add: '  %w_ovf = icmp eq i8 %wns8, -1';
+		add: '  br i1 %w_ovf, label %w_ovfb, label %w_smb, !prof !1';
+		add: 'w_ovfb:';
+		add: '  %p_wovf = getelementptr inbounds i8, ptr %rp, i64 -8';
+		add: '  %raw_wovf = load i64, ptr %p_wovf, align 8';
+		add: '  %wns_big = and i64 %raw_wovf, 72057594037927935';
+		add: '  br label %w_chk';
+		add: 'w_smb:';
+		add: '  %wns_sm = zext i8 %wns8 to i64';
+		add: '  br label %w_chk';
+		add: 'w_chk:';
+		add: '  %wns = phi i64 [ %wns_big, %w_ovfb ], [ %wns_sm, %w_smb ]';
+		add: '  %wns2x = shl i64 %wns, 1';
+		add: '  %wfmt0 = lshr i32 %hdr, 24';
+		add: '  %wrem = and i32 %wfmt0, 1';
+		add: '  %wrem64 = zext i32 %wrem to i64';
+		add: '  %wlen = sub i64 %wns2x, %wrem64';
+		add: '  %wi_raw = ashr i64 %ix, 3';
+		add: '  %wi = add i64 %wi_raw, -1';
+		add: '  %w_inb = icmp ult i64 %wi, %wlen';
+		add: '  br i1 %w_inb, label %w_st, label %chk_mega, !prof !0';
+		add: 'w_st:';
+		add: '  %wi4 = shl i64 %wi, 2';
+		add: '  %woff = add i64 %wi4, 8';
+		add: '  %wep = getelementptr inbounds i8, ptr %rp, i64 %woff';
+		add: '  %w32 = trunc i64 %wval to i32';
+		add: '  store i32 %w32, ptr %wep, align 4';
+		add: '  %nsp_w = getelementptr inbounds i64, ptr %sp, i64 2';
+		add: '  %rf_w = musttail call ' , ccStr
+			, 'i64 @__vm_hole_fallthrough(ptr %vm, ptr %ip, ptr %nsp_w, ptr %fp, i64 '
+			, retTos , ', i64 %method)';
+		add: '  ret i64 %rf_w';
 		add: 'chk_mega:';
 		add: '  %nf0 = icmp ne i32 %ci, 0';
 		add: '  %nf8 = icmp ne i32 %ci, 8';
