@@ -1,5 +1,5 @@
 "
-SUnit verification suite for `LLVMRuntimeStressSuite` (all 9 adversarial
+SUnit verification suite for `LLVMRuntimeStressSuite` (all 12 adversarial
 runtime hardening stress cases, filtering, env & sentinel validation, run
 directory verification) and `LLVMM6BenchmarkSuite` (all 25 M6 app/kernel/edge
 specs, SHA-256 parity enforcement & mismatch rejection, telemetry parsing, and
@@ -375,7 +375,7 @@ LLVMRuntimeStressAndM6SuiteTest >> testStressSuiteEmitAndVerifyRunDirectory [
 	tmpDir := FileLocator temp / ('llvm-stress-test-' , UUID new asString).
 	[
 		emitted := suite
-			           emitCasesMatching: #( 's1' 's5' 's9' )
+			           emitCasesMatching: #( 's1_' 's5' 's9' )
 			           intoDirectory: tmpDir pathString.
 		self assert: emitted size equals: 3.
 		self assert: (tmpDir / 'manifest.tsv') exists.
@@ -421,7 +421,7 @@ LLVMRuntimeStressAndM6SuiteTest >> testStressSuiteFilteringAndSentinelValidation
 
 	| suite filtered rOk rBadRc rWrongSentinel rBare rS5Ok rS5Low rS5Alpha badEnv |
 	suite := LLVMRuntimeStressSuite new.
-	self assert: (suite selectCasesMatching: #()) size equals: 9.
+	self assert: (suite selectCasesMatching: #()) size equals: 12.
 	filtered := suite selectCasesMatching: #( 'fork' 's7' ).
 	self
 		assert: (filtered collect: [ :s | s at: 'name' ])
@@ -486,12 +486,12 @@ LLVMRuntimeStressAndM6SuiteTest >> testStressSuiteFilteringAndSentinelValidation
 ]
 
 { #category : 'tests' }
-LLVMRuntimeStressAndM6SuiteTest >> testStressSuiteNineCaseSpecsAndSyntax [
+LLVMRuntimeStressAndM6SuiteTest >> testStressSuiteCaseSpecsAndSyntax [
 
 	| suite specs expectedNames |
 	suite := LLVMRuntimeStressSuite new.
 	specs := suite caseSpecs.
-	self assert: specs size equals: 9.
+	self assert: specs size equals: 12.
 	expectedNames := #(
 		's1_fork_memfd_atfork_isolation'
 		's2_mega_pic_super_invalidation'
@@ -502,9 +502,12 @@ LLVMRuntimeStressAndM6SuiteTest >> testStressSuiteNineCaseSpecsAndSyntax [
 		's7_rsb_self_mutating_method_inval'
 		's8_bytesymbol_pin_and_mega_cache'
 		's9_bulk_become_method_and_class'
+		's10_arena_flush_with_aot_entries'
+		's11_object_as_method'
+		's12_aot_recursion_limit_jit_resume'
 	).
 	self assert: (specs collect: [ :s | s at: 'name' ]) equals: expectedNames.
-	self assert: suite caseNames asSet size equals: 9.
+	self assert: suite caseNames asSet size equals: 12.
 	specs do: [ :spec |
 		| code env ast |
 		code := spec at: 'code'.

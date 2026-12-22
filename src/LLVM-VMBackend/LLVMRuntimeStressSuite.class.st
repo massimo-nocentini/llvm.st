@@ -4,7 +4,7 @@ Adversarial runtime hardening stress suite for Pharo's Unified LLVM-IR VM
 Stage 3 SIMD primitives), replacing `src/llvmir/tools/stress_runtime.py`
 with zero Python dependency.
 
-Covers all 9 release-VM adversarial stress cases (`s1`..`s9`):
+Covers all 12 release-VM adversarial stress cases (`s1`..`s12`):
   1. `s1_fork_memfd_atfork_isolation`: real OS `fork()` from inside a hot
      JIT-compiled method + grandchild fork-of-fork + concurrent parent/child
      arena flush and dynamic recompilation.
@@ -29,6 +29,15 @@ Covers all 9 release-VM adversarial stress cases (`s1`..`s9`):
      (`postBecomeAction(0)`) + megamorphic cache invalidation without arena flush.
   9. `s9_bulk_become_method_and_class`: bulk `elementsForwardIdentityTo:copyHash:`
      on live class and `CompiledMethod` verified immediately before and after GC.
+ 10. `s10_arena_flush_with_aot_entries`: fills and flushes the Pass 2 code arena while
+     `methodCache` entries of Pass 3 methods hold code compiled by Pass 2.
+ 11. `s11_object_as_method`: an object that is not a `CompiledMethod` in a method
+     dictionary (`run:with:in:`), sent from JIT code.
+ 12. `s12_aot_recursion_limit_jit_resume`: Pass 3 code at its recursion limit ends in a
+     runtime operation that resumes in Pass 2 code.
+
+`LLVMIR_JIT_ARENA_KB` (see docs/LLVMIRInstructionRepresentation.md) makes the arena smaller,
+so that every case flushes it many times.
 "
 Class {
 	#name : 'LLVMRuntimeStressSuite',
@@ -561,6 +570,129 @@ r3 := inst tag.
 r3 = 205 ifFalse: [ self error: ''post-GC bulk become r3='' , r3 printString ].'
 ]
 
+{ #category : 'specs - cases' }
+LLVMRuntimeStressSuite >> caseS10ArenaFlushWithAotEntriesSpec [
+	"The method cache entries of Pass 3 methods are compiled by Pass 2, then the code arena is
+	 filled until it is flushed: no entry may keep the address of its code, which is overwritten."
+
+	^ self
+		  buildExactSpecNamed: 's10_arena_flush_with_aot_entries'
+		  passToken: 'PASS_S10_ARENA_FLUSH_AOT'
+		  body: '| cls object expected body answer |
+cls := (Object << #LLVMIRFlushProbe slots: #(); package: ''Unclassified'') install.
+cls compile: ''probe: i with: ordered with: dict with: set with: string
+	<llvmJit: #never>
+	| p r sum stream |
+	p := Point x: i y: i + 1.
+	r := Rectangle origin: p extent: 10 @ 20.
+	sum := 0.
+	ordered do: [ :e | sum := sum + e ].
+	stream := WriteStream on: (String new: 4).
+	stream nextPutAll: string; nextPut: $x.
+	^ { (p + p) x. (p - 1) y. (p * 2) x. p negated y. p abs x. (p max: 7 @ 7) x. (p = p). p hash = p hash.
+		r width. r height. r extent x. (r containsPoint: p). (r translateBy: 3) left. (r insetBy: 1) top.
+		(r intersects: r). (r merge: r) right. (i max: 9). (i min: 9). (i between: 3 and: 90). (i gcd: 12).
+		(dict at: 3). (dict at: i ifAbsent: [ #none ]). (dict includesKey: 5). (set includes: 4).
+		ordered first. ordered last. (ordered at: 2). ordered size. sum. (ordered inject: 1 into: [ :a :b | a + b ]).
+		(ordered collect: [ :e | e + i ]) last. (string beginsWith: ''''ab''''). (string endsWith: ''''yz''''). (string = ''''abxyz'''').
+		(string indexOf: $x). stream contents. (1 to: i) size. (3 -> i) value }''.
+cls compile: ''foo ^ self''.
+"Each filler is one long method, so that few of them fill the code arena (16 MB)"
+body := String streamContents: [ :s | 200 timesRepeat: [ s nextPutAll: '' foo'' ] ].
+1 to: 500 do: [ :n |
+	cls compile: ''fill'' , n printString , '' ^ self'' , body.
+	cls compile: ''run'' , n printString , '' 1 to: 40 do: [ :i | self fill'' , n printString , '' ]'' ].
+object := cls new.
+answer := [ :i |
+	(object
+		 probe: i
+		 with: (OrderedCollection with: 1 with: 2 with: 3)
+		 with: (Dictionary newFrom: { (3 -> #three). (5 -> #five) })
+		 with: (Set with: 4)
+		 with: ''abxyz'') printString ].
+expected := (1 to: 100) collect: answer.
+1 to: 6 do: [ :round |
+	1 to: 500 do: [ :n |
+		| selector |
+		selector := (''run'' , n printString) asSymbol.
+		object perform: selector ].
+	1 to: 100 do: [ :i |
+		| found |
+		found := answer value: i.
+		found = (expected at: i) ifFalse: [
+			self error: ''round '' , round printString , '' probe '' , i printString , '': '' , found ] ] ].'
+]
+
+{ #category : 'specs - cases' }
+LLVMRuntimeStressSuite >> caseS11ObjectAsMethodSpec [
+	"An object that is not a CompiledMethod in a method dictionary gets #run:with:in:. This one
+	 looks like a method with a primitive to code that does not check the format of the object."
+
+	^ self
+		  buildExactSpecNamed: 's11_object_as_method'
+		  passToken: 'PASS_S11_OBJECT_AS_METHOD'
+		  body: '| proxyClass target driver proxy r |
+proxyClass := (Object << #RvByteProxy layout: ByteLayout; package: ''Rv'') install.
+proxyClass compile: ''run: aSelector with: args in: aReceiver ^ { #proxied. aSelector. args size }''.
+target := (Object << #RvProxyTarget slots: {}; package: ''Rv'') install.
+driver := (Object << #RvProxyDriver slots: {}; package: ''Rv'') install.
+driver compile: ''drive: o | r | 1 to: 100 do: [ :i | r := o rvProxied ]. ^ r''.
+proxy := proxyClass new: 32.
+proxy at: 1 put: 1; at: 3 put: 8.
+proxy at: 9 put: 248; at: 10 put: 111; at: 11 put: 0.
+target addSelectorSilently: #rvProxied withMethod: proxy.
+1 to: 60 do: [ :i | r := driver new drive: target new. r = #(proxied rvProxied 0) ifFalse: [ Stdio stdout << i printString << '' WRONG '' << r printString; lf; flush. Smalltalk exitFailure ] ].'
+]
+
+{ #category : 'specs - cases' }
+LLVMRuntimeStressSuite >> caseS12AotRecursionLimitWithJitResumeSpec [
+	"At the recursion limit of the AOT code an operation ends in the runtime, which leaves its result
+	 in a register and an address in the JIT code of the method: the callers must continue there."
+
+	^ self
+		  buildExactSpecNamed: 's12_aot_recursion_limit_jit_resume'
+		  passToken: 'PASS_S12_AOT_LIMIT_RESUME'
+		  body: '| operators subs top driver nest big answer |
+operators := #( #< #> #<= #>= ).
+subs := (1 to: 4) collect: [ :i |
+	(Point << (''LLVMIRSubPoint'' , i printString) asSymbol slots: #(); package: ''Unclassified'') install ].
+top := (Point << #LLVMIRSuperPoint slots: #(); package: ''Unclassified'') install.
+driver := (Object << #LLVMIRSubPointProbe slots: #(); package: ''Unclassified'') install.
+operators doWithIndex: [ :op :i |
+	top compile: ''super'' , i printString , '': p ^ super '' , op , '' p''.
+	driver compile: ''do'' , i printString , '': a with: b ^ { 7. a '' , op , '' b. 9 }'' ].
+driver := driver new.
+top := top basicNew setX: 8 setY: 16; yourself.
+"Points in Points: the AOT code calls itself for each level, down to a limit of 64. The classes
+ alternate, so that no method cache entry reaches its tier-up count of 32 on the way."
+nest := [ :depth :leaf :y |
+	| p |
+	p := leaf.
+	1 to: depth do: [ :i | p := (subs at: i \\ 4 + 1) basicNew setX: p setY: y; yourself ].
+	p ].
+"A LargeInteger that the primitives of the VM accept"
+big := 2 raisedTo: 62.
+1 to: 3 do: [ :round |
+	60 to: 72 do: [ :depth |
+		operators doWithIndex: [ :op :i |
+			| do a b |
+			Object flushCache.
+			do := (''do'' , i printString , '':with:'') asSymbol.
+			a := nest value: depth value: big value: 1.
+			b := nest value: depth value: big + 1 value: 2.
+			"The method cache entries of the subclasses come first, with the AOT code of the method ..."
+			60 timesRepeat: [ driver perform: do with: 8 with: 2 ].
+			subs do: [ :each |
+				| p |
+				p := each basicNew setX: 8 setY: 16; yourself.
+				driver perform: do with: p with: p ].
+			"... then the method is compiled through the entry of its own class"
+			60 timesRepeat: [ top perform: (''super'' , i printString , '':'') asSymbol with: top ].
+			answer := driver perform: do with: a with: b.
+			answer = { 7. i odd. 9 } ifFalse: [
+				self error: ''depth '' , depth printString , '' '' , op , '' '' , answer printString ] ] ] ].'
+]
+
 { #category : 'accessing' }
 LLVMRuntimeStressSuite >> caseSpecNamed: aString [
 
@@ -582,7 +714,10 @@ LLVMRuntimeStressSuite >> caseSpecs [
 			  nextPut: self caseS6SimdImmutabilityAndTailsSpec;
 			  nextPut: self caseS7RsbSelfMutatingMethodInvalSpec;
 			  nextPut: self caseS8BytesymbolPinAndMegaCacheSpec;
-			  nextPut: self caseS9BulkBecomeMethodAndClassSpec ]
+			  nextPut: self caseS9BulkBecomeMethodAndClassSpec;
+			  nextPut: self caseS10ArenaFlushWithAotEntriesSpec;
+			  nextPut: self caseS11ObjectAsMethodSpec;
+			  nextPut: self caseS12AotRecursionLimitWithJitResumeSpec ]
 ]
 
 { #category : 'private - specs' }

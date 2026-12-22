@@ -698,6 +698,48 @@ LLVMOrcAdaptiveTierUpTest >> testLiveHotUnannotatedMethodAppearsInTelemetryAndSu
 ]
 
 { #category : 'tests - live' }
+LLVMOrcAdaptiveTierUpTest >> testLiveManyArgumentSendsAreCompiled [
+	"Only a method that Pass 2 has compiled has PIC sites. A send or a super send with 8 to 15
+	 arguments must not make it decline the method, and it takes a PIC like the shorter ones:
+	 from 3 arguments on the stencils are send_pic_n and send_super_pic_n."
+
+	| base sub object |
+	self skipUnlessLiveTelemetry.
+	engine disable.
+	base := self newTempClassNamed: #LLVMOrcLiveManyArgsBase.
+	sub := (base << #LLVMOrcLiveManyArgsSub package: 'LLVM-Orc-Tests-Temp') install.
+	temporaryClasses add: sub.
+	3 to: 15 do: [ :n |
+		| pattern send names |
+		names := (1 to: n) collect: [ :i | 'a' , i printString ].
+		pattern := ' ' join: (names collect: [ :a | a , ': ' , a ]).
+		send := ' ' join: ((1 to: n) collect: [ :i | 'a' , i printString , ': k' ]).
+		base compile: pattern , ' ^ a1 + a' , n printString.
+		sub compile: pattern , ' ^ 1 + (super ' , pattern , ')'.
+		sub compile: 'send' , n printString , ': k ^ self ' , send.
+		"Activations by #perform: are not counted for the tier-up: call from a loop"
+		sub compile: 'loop' , n printString , ': count | sum | sum := 0.
+	1 to: count do: [ :i | sum := sum + (self send' , n printString , ': i) ].
+	^ sum' ].
+	object := sub new.
+	engine resetTelemetry.
+	3 to: 15 do: [ :n |
+		| selector |
+		selector := ('send' , n printString , ':') asSymbol.
+		5 timesRepeat: [
+			self assert: (object perform: ('loop' , n printString , ':') asSymbol with: 100) equals: 100 * 101 + 100 ].
+		{
+			(sub >> selector) -> false.
+			(sub >> (String streamContents: [ :s |
+					  1 to: n do: [ :i | s << 'a' << i printString << ':' ] ]) asSymbol) -> true } do: [ :each |
+			| sites |
+			sites := (engine picProfileFor: each key) at: #sites.
+			self
+				assert: (sites anySatisfy: [ :site | site nargs = n and: [ site isSuperSend = each value ] ])
+				description: [ each key printString , ' is not compiled with a PIC for its send' ] ] ]
+]
+
+{ #category : 'tests - live' }
 LLVMOrcAdaptiveTierUpTest >> testLivePicProfileInvalidatedOnMethodRecompile [
 
 	| cls obj callerCm profileBefore epochBefore profileAfter epochAfter |
