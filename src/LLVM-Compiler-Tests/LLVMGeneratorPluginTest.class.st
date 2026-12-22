@@ -33,6 +33,38 @@ LLVMGeneratorPluginTest >> setUp [
 ]
 
 { #category : 'tests' }
+LLVMGeneratorPluginTest >> testBuiltInConstructorsDoNotNeedThePlugin [
+	"The image compiles LLVMGenerator before anyone can install LLVMCompiler: a <llvmGenerator> method there would send yield: to the class"
+
+	| calls gen |
+	LLVMGenerator class localMethods , LLVMGenerator localMethods do: [ :method |
+		self deny: (LLVMGeneratorPlugin isGeneratorMethod: method).
+		self deny: (method sendsSelector: #yield:) ].
+
+	self assert: (LLVMGenerator rangeFrom: 3 to: 2) atEnd.
+	self assert: (LLVMGenerator rangeFrom: 1 to: 2 by: 1 / 2) asArray equals: { 1. (3 / 2). 2 }.
+	gen := LLVMGenerator rangeFrom: 5 to: 1 by: -2.
+	self assert: gen next equals: 5.
+	gen reset.
+	self assert: gen asArray equals: #( 5 3 1 ).
+	self assert: gen atEnd.
+
+	"iterate:from: evaluates its block only for the elements asked for, and a nil element does not end it"
+	calls := 0.
+	gen := LLVMGenerator
+		       iterate: [ :x |
+			       calls := calls + 1.
+			       x ifNil: [ 1 ] ifNotNil: [ nil ] ]
+		       from: 1.
+	self assert: gen next equals: 1.
+	self assert: calls equals: 0.
+	self assert: (gen take: 3) equals: #( nil 1 nil ).
+	self assert: calls equals: 3.
+	gen reset.
+	self assert: (gen take: 2) equals: #( 1 nil )
+]
+
+{ #category : 'tests' }
 LLVMGeneratorPluginTest >> testCloseAndLazySequenceIntegration [
 
 	| gen seq partialGen partialSeq |
@@ -133,6 +165,29 @@ LLVMGeneratorPluginTest >> testGCSurvivalAcrossSuspendedGenerator [
 	self assert: second equals: #( 2 20 ).
 	self assert: third equals: #( 3 30 ).
 	self assert: gen atEnd
+]
+
+{ #category : 'tests' }
+LLVMGeneratorPluginTest >> testNextBatchKeepsNilElements [
+	"The batch source protocol through which LLVMGenerator>>lazy reads me when lazy.st has no fromGenerator:"
+
+	| gen seq |
+	self compileGenerator: 'oneNilThree
+	<llvmGenerator>
+	self yield: 1.
+	self yield: nil.
+	self yield: 3'.
+	gen := testClass new oneNilThree.
+	self assert: gen nextBatch equals: #( 1 ).
+	self assert: gen nextBatch equals: #( nil ).
+	self assert: gen nextBatch equals: #( 3 ).
+	self assert: gen nextBatch isNil.
+	self assert: gen nextBatch isNil.
+
+	Smalltalk globals at: #LazySequence ifPresent: [ :lazySequence |
+		seq := lazySequence opening: [ testClass new oneNilThree ].
+		2 timesRepeat: [ self assert: seq asArray equals: #( 1 nil 3 ) ].
+		self assert: (seq first: 2) equals: #( 1 nil ) ]
 ]
 
 { #category : 'tests' }

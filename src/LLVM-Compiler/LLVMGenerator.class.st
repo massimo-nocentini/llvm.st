@@ -42,30 +42,42 @@ LLVMGenerator class >> factoryBlock: aZeroArgBlock [
 
 { #category : 'generators' }
 LLVMGenerator class >> iterate: aOneArgBlock from: seedObject [
-	"Answer an infinite resettable state-machine generator yielding seedObject, aOneArgBlock value: seedObject, ..."
+	"Answer an infinite resettable state-machine generator yielding seedObject, aOneArgBlock value: seedObject, ... (each value computed only when it is asked for). Written as a stepBlock, not with <llvmGenerator>: my own methods are compiled when I load, usually before LLVMCompiler is installed."
 
-	<llvmGenerator>
-	| current |
-	current := seedObject.
-	[ true ] whileTrue: [
-		self yield: current.
-		current := aOneArgBlock value: current ]
+	^ self factoryBlock: [
+		  | current started |
+		  started := false.
+		  [ :gen |
+		  started
+			  ifTrue: [ current := aOneArgBlock value: current ]
+			  ifFalse: [
+				  current := seedObject.
+				  started := true ].
+		  gen yieldValue: current ] ]
 ]
 
 { #category : 'generators' }
 LLVMGenerator class >> rangeFrom: startNumber to: stopNumber [
 	"Answer a resettable state-machine generator yielding startNumber .. stopNumber by 1 without allocating an Interval or Context."
 
-	<llvmGenerator>
-	startNumber to: stopNumber do: [ :i | self yield: i ]
+	^ self rangeFrom: startNumber to: stopNumber by: 1
 ]
 
 { #category : 'generators' }
 LLVMGenerator class >> rangeFrom: startNumber to: stopNumber by: stepNumber [
-	"Answer a resettable state-machine generator yielding startNumber .. stopNumber by stepNumber without allocating an Interval or Context."
+	"Answer a resettable state-machine generator yielding startNumber .. stopNumber by stepNumber without allocating an Interval or Context. Written as a stepBlock, not with <llvmGenerator>: my own methods are compiled when I load, usually before LLVMCompiler is installed."
 
-	<llvmGenerator>
-	startNumber to: stopNumber by: stepNumber do: [ :i | self yield: i ]
+	^ self factoryBlock: [
+		  | current |
+		  current := startNumber.
+		  [ :gen |
+		  (stepNumber >= 0
+			   ifTrue: [ current <= stopNumber ]
+			   ifFalse: [ current >= stopNumber ])
+			  ifTrue: [
+				  gen yieldValue: current.
+				  current := current + stepNumber ]
+			  ifFalse: [ gen markExhausted ] ] ]
 ]
 
 { #category : 'instance creation' }
@@ -149,7 +161,7 @@ LLVMGenerator >> isExhausted [
 
 { #category : 'converting' }
 LLVMGenerator >> lazy [
-	"Answer a LazySequence over my elements. When I am an unstepped resettable <llvmGenerator>, the returned LazySequence is re-iterable and opens a fresh generator state machine on each terminal; otherwise it reads me once from my current position."
+	"Answer a LazySequence over my elements. When I am an unstepped resettable <llvmGenerator>, the returned LazySequence is re-iterable and opens a fresh generator state machine on each terminal; otherwise it reads me once from my current position. A lazy.st without fromGenerator: reads me as a batch source (nextBatch), never through openingCursor:, for which a yielded nil is the end."
 
 	| lazySeqClass |
 	lazySeqClass := Smalltalk globals
@@ -159,7 +171,7 @@ LLVMGenerator >> lazy [
 		ifTrue: [
 			^ (lazySeqClass respondsTo: #fromGenerator:)
 				  ifTrue: [ lazySeqClass fromGenerator: [ self class factoryBlock: factoryBlock ] ]
-				  ifFalse: [ lazySeqClass openingCursor: [ self class factoryBlock: factoryBlock ] ] ].
+				  ifFalse: [ lazySeqClass opening: [ self class factoryBlock: factoryBlock ] ] ].
 	^ lazySeqClass fromStream: self
 ]
 
@@ -167,6 +179,13 @@ LLVMGenerator >> lazy [
 LLVMGenerator >> next [
 
 	^ self nextOr: [ nil ]
+]
+
+{ #category : 'accessing' }
+LLVMGenerator >> nextBatch [
+	"Answer an Array with my next element, or nil when I am exhausted: the batch source protocol of `LazySequence opening:`, where nil can be an element. One element a batch, so I step strictly on demand."
+
+	^ self atEnd ifFalse: [ { self next } ]
 ]
 
 { #category : 'accessing' }
