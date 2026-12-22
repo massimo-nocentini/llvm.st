@@ -33,6 +33,50 @@ LLVMGeneratorPluginTest >> setUp [
 ]
 
 { #category : 'tests' }
+LLVMGeneratorPluginTest >> testCloseAndLazySequenceIntegration [
+
+	| gen seq partialGen partialSeq |
+	self compileGenerator: 'naturalsWithNilAtTwo
+	<llvmGenerator>
+	| n |
+	n := 1.
+	[ true ] whileTrue: [
+		n = 2
+			ifTrue: [ self yield: nil ]
+			ifFalse: [ self yield: n ].
+		n := n + 1 ]'.
+	gen := testClass new naturalsWithNilAtTwo.
+	self assert: gen next equals: 1.
+	gen close.
+	self assert: gen atEnd.
+	self assert: gen next isNil.
+	"close is idempotent and reset revives factoryBlock generators"
+	gen close.
+	gen reset.
+	self assert: (gen take: 4) equals: #( 1 nil 3 4 ).
+
+	(Smalltalk globals includesKey: #LazySequence) ifTrue: [
+		"Pristine <llvmGenerator> -> re-iterable LazySequence supporting nil elements"
+		seq := (testClass new naturalsWithNilAtTwo) lazy.
+		self assert: (seq first: 5) equals: #( 1 nil 3 4 5 ).
+		self
+			assert: (((seq reject: #isNil) collect: [ :x | x * x ]) first: 4)
+			equals: #( 1 9 16 25 ).
+
+		"Partially stepped generator -> once-only LazySequence from current position"
+		partialGen := testClass new naturalsWithNilAtTwo.
+		self assert: partialGen next equals: 1.
+		partialSeq := partialGen lazy.
+		self assert: (partialSeq first: 3) equals: #( nil 3 4 ).
+		self should: [ partialSeq first ] raise: Error ].
+
+	"Built-in class-side <llvmGenerator> constructors"
+	self assert: (LLVMGenerator rangeFrom: 3 to: 7) asArray equals: #( 3 4 5 6 7 ).
+	self assert: (LLVMGenerator rangeFrom: 10 to: 2 by: -3) asArray equals: #( 10 7 4 ).
+	self assert: ((LLVMGenerator iterate: [ :x | x * 2 ] from: 1) take: 6) equals: #( 1 2 4 8 16 32 )
+]
+
+{ #category : 'tests' }
 LLVMGeneratorPluginTest >> testConditionalsAndEarlyReturn [
 
 	| gen |

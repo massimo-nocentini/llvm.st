@@ -8,6 +8,7 @@ Class {
 		'engine',
 		'unit',
 		'slotHandle',
+		'rawSlotIndex',
 		'method',
 		'methodClass',
 		'selector',
@@ -59,6 +60,12 @@ LLVMOrcInstalledMethod >> flags [
 	^ flags
 ]
 
+{ #category : 'accessing' }
+LLVMOrcInstalledMethod >> flags: anInteger [
+
+	flags := anInteger
+]
+
 { #category : 'stats' }
 LLVMOrcInstalledMethod >> hits [
 
@@ -77,8 +84,16 @@ LLVMOrcInstalledMethod >> initializeEngine: anEngine unit: aCodeUnit slotHandle:
 	entryIndex := zeroBasedIdx.
 	flags := flagsInt.
 	artifact := anArtifactOrNil.
+	rawSlotIndex := nil.
 	session := Smalltalk session.
 	isRetired := false
+]
+
+{ #category : 'testing' }
+LLVMOrcInstalledMethod >> isEpochBound [
+	"Answer true when my VM slot carries LLVMIR_AOT_FLAG_SPECULATIVE (16) or LLVMIR_AOT_FLAG_LIT_KEYED (32) and can therefore expire on g_aot_epoch or g_become_epoch advances."
+
+	^ ((flags ifNil: [ 0 ]) bitAnd: 48) ~= 0
 ]
 
 { #category : 'testing' }
@@ -135,6 +150,18 @@ LLVMOrcInstalledMethod >> printOn: aStream [
 		print: slotHandle;
 		nextPutAll: (self isValid ifTrue: [ ' live' ] ifFalse: [ ' retired' ]);
 		nextPut: $)
+]
+
+{ #category : 'accessing' }
+LLVMOrcInstalledMethod >> rawSlotIndex [
+
+	^ rawSlotIndex
+]
+
+{ #category : 'accessing' }
+LLVMOrcInstalledMethod >> rawSlotIndex: anIntegerOrNil [
+
+	rawSlotIndex := anIntegerOrNil
 ]
 
 { #category : 'lifecycle' }

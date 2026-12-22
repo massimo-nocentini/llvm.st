@@ -22,6 +22,7 @@ Class {
 		'specializationsOverride',
 		'unrollOverride',
 		'vectorizeOverride',
+		'branchlessOverride',
 		'knownSendMapOverride',
 		'picFeedback',
 		'speculativeEpoch',
@@ -341,6 +342,18 @@ LLVMAOTSliceLowering >> markUsedSpeculation [
 LLVMAOTSliceLowering >> usedSpeculation [
 
 	^ usedSpeculation == true
+]
+
+{ #category : 'accessing - options' }
+LLVMAOTSliceLowering >> branchlessOverride [
+
+	^ branchlessOverride
+]
+
+{ #category : 'accessing - options' }
+LLVMAOTSliceLowering >> branchlessOverride: aBooleanOrNil [
+
+	branchlessOverride := aBooleanOrNil
 ]
 
 { #category : 'accessing - options' }

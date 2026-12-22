@@ -40,6 +40,34 @@ LLVMGenerator class >> factoryBlock: aZeroArgBlock [
 		  yourself
 ]
 
+{ #category : 'generators' }
+LLVMGenerator class >> iterate: aOneArgBlock from: seedObject [
+	"Answer an infinite resettable state-machine generator yielding seedObject, aOneArgBlock value: seedObject, ..."
+
+	<llvmGenerator>
+	| current |
+	current := seedObject.
+	[ true ] whileTrue: [
+		self yield: current.
+		current := aOneArgBlock value: current ]
+]
+
+{ #category : 'generators' }
+LLVMGenerator class >> rangeFrom: startNumber to: stopNumber [
+	"Answer a resettable state-machine generator yielding startNumber .. stopNumber by 1 without allocating an Interval or Context."
+
+	<llvmGenerator>
+	startNumber to: stopNumber do: [ :i | self yield: i ]
+]
+
+{ #category : 'generators' }
+LLVMGenerator class >> rangeFrom: startNumber to: stopNumber by: stepNumber [
+	"Answer a resettable state-machine generator yielding startNumber .. stopNumber by stepNumber without allocating an Interval or Context."
+
+	<llvmGenerator>
+	startNumber to: stopNumber by: stepNumber do: [ :i | self yield: i ]
+]
+
 { #category : 'instance creation' }
 LLVMGenerator class >> stepBlock: aOneArgBlock [
 	"Create a single-use generator backed directly by a 1-arg stepBlock `[ :gen | ... ]`."
@@ -60,6 +88,16 @@ LLVMGenerator >> atEnd [
 
 	self ensurePeeked.
 	^ exhausted
+]
+
+{ #category : 'controlling' }
+LLVMGenerator >> close [
+	"Mark me exhausted and release my active stepBlock (idempotent)."
+
+	exhausted := true.
+	hasPeeked := false.
+	peeked := nil.
+	stepBlock := nil
 ]
 
 { #category : 'enumerating' }
@@ -87,7 +125,7 @@ LLVMGenerator >> do: aBlock [
 LLVMGenerator >> initializeFactoryBlock: aZeroArgBlock [
 
 	factoryBlock := aZeroArgBlock.
-	stepBlock := factoryBlock value.
+	stepBlock := nil.
 	peeked := nil.
 	hasPeeked := false.
 	exhausted := false
@@ -107,6 +145,22 @@ LLVMGenerator >> initializeStepBlock: aOneArgBlock [
 LLVMGenerator >> isExhausted [
 
 	^ self atEnd
+]
+
+{ #category : 'converting' }
+LLVMGenerator >> lazy [
+	"Answer a LazySequence over my elements. When I am an unstepped resettable <llvmGenerator>, the returned LazySequence is re-iterable and opens a fresh generator state machine on each terminal; otherwise it reads me once from my current position."
+
+	| lazySeqClass |
+	lazySeqClass := Smalltalk globals
+		                at: #LazySequence
+		                ifAbsent: [ self error: 'LazySequence is not loaded' ].
+	(factoryBlock notNil and: [ stepBlock isNil and: [ hasPeeked not and: [ exhausted not ] ] ])
+		ifTrue: [
+			^ (lazySeqClass respondsTo: #fromGenerator:)
+				  ifTrue: [ lazySeqClass fromGenerator: [ self class factoryBlock: factoryBlock ] ]
+				  ifFalse: [ lazySeqClass openingCursor: [ self class factoryBlock: factoryBlock ] ] ].
+	^ lazySeqClass fromStream: self
 ]
 
 { #category : 'accessing' }
@@ -140,7 +194,7 @@ LLVMGenerator >> reset [
 
 	factoryBlock ifNil: [
 		self error: 'This LLVMGenerator was not created with a factoryBlock and cannot be reset' ].
-	stepBlock := factoryBlock value.
+	stepBlock := nil.
 	peeked := nil.
 	hasPeeked := false.
 	exhausted := false
@@ -180,6 +234,11 @@ LLVMGenerator >> upToEnd [
 LLVMGenerator >> ensurePeeked [
 
 	(exhausted or: [ hasPeeked ]) ifTrue: [ ^ self ].
+	stepBlock ifNil: [
+		factoryBlock ifNil: [
+			self markExhausted.
+			^ self ].
+		stepBlock := factoryBlock value ].
 	stepBlock value: self
 ]
 

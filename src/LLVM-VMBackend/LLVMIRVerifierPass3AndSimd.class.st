@@ -1038,6 +1038,37 @@ LLVMIRVerifierPass3AndSimd class >> simdExpectedExports [
 		  'llvmir_simd_mat_transpose_f64'
 		  'llvmir_simd_gemm_f32'
 		  'llvmir_simd_gemm_f64'
+		  'llvmir_simd_bitblt_fill_u32'
+		  'llvmir_simd_bitblt_copy_u32'
+		  'llvmir_simd_bitblt_blend34_u32'
+		  'llvmir_simd_m23_transform_point'
+		  'llvmir_simd_m23_transform_rect'
+		  'llvmir_simd_m23_compose'
+		  'llvmir_simd_li_cmp_u32'
+		  'llvmir_simd_li_add_u32'
+		  'llvmir_simd_li_sub_u32'
+		  'llvmir_simd_li_mul_u32'
+		  'llvmir_simd_li_bitand_u32'
+		  'llvmir_simd_li_bitor_u32'
+		  'llvmir_simd_li_bitxor_u32'
+		  'llvmir_simd_u32_sum'
+		  'llvmir_simd_u32_min'
+		  'llvmir_simd_u32_max'
+		  'llvmir_simd_u32_axpy'
+		  'llvmir_simd_u32_bitand'
+		  'llvmir_simd_u32_bitor'
+		  'llvmir_simd_u32_bitxor'
+		  'llvmir_simd_u32_ctpop'
+		  'llvmir_simd_u32_hash'
+		  'llvmir_simd_i32_sum'
+		  'llvmir_simd_i32_min'
+		  'llvmir_simd_i32_max'
+		  'llvmir_simd_i32_axpy'
+		  'llvmir_simd_f64_sum'
+		  'llvmir_simd_f64_min'
+		  'llvmir_simd_f64_max'
+		  'llvmir_simd_f64_axpy'
+		  'llvmir_simd_f64_hash'
 	  )
 ]
 
@@ -1080,7 +1111,35 @@ LLVMIRVerifierPass3AndSimd class >> simdPerFnVecReq [
 		at: 'llvmir_simd_mat_transpose_f32' put: 'f32';
 		at: 'llvmir_simd_mat_transpose_f64' put: 'f64';
 		at: 'llvmir_simd_gemm_f32' put: 'f32';
-		at: 'llvmir_simd_gemm_f64' put: 'f64'.
+		at: 'llvmir_simd_gemm_f64' put: 'f64';
+		at: 'llvmir_simd_bitblt_fill_u32' put: 'i32';
+		at: 'llvmir_simd_bitblt_copy_u32' put: 'i32';
+		at: 'llvmir_simd_bitblt_blend34_u32' put: 'i32';
+		at: 'llvmir_simd_m23_transform_point' put: 'f64';
+		at: 'llvmir_simd_m23_transform_rect' put: 'f64';
+		at: 'llvmir_simd_m23_compose' put: 'f64';
+		at: 'llvmir_simd_li_cmp_u32' put: 'i32';
+		at: 'llvmir_simd_li_bitand_u32' put: 'i32';
+		at: 'llvmir_simd_li_bitor_u32' put: 'i32';
+		at: 'llvmir_simd_li_bitxor_u32' put: 'i32';
+		at: 'llvmir_simd_u32_sum' put: 'i32';
+		at: 'llvmir_simd_u32_min' put: 'i32';
+		at: 'llvmir_simd_u32_max' put: 'i32';
+		at: 'llvmir_simd_u32_axpy' put: 'i32';
+		at: 'llvmir_simd_u32_bitand' put: 'i32';
+		at: 'llvmir_simd_u32_bitor' put: 'i32';
+		at: 'llvmir_simd_u32_bitxor' put: 'i32';
+		at: 'llvmir_simd_u32_ctpop' put: 'i32';
+		at: 'llvmir_simd_u32_hash' put: 'i32';
+		at: 'llvmir_simd_i32_sum' put: 'i32';
+		at: 'llvmir_simd_i32_min' put: 'i32';
+		at: 'llvmir_simd_i32_max' put: 'i32';
+		at: 'llvmir_simd_i32_axpy' put: 'i32';
+		at: 'llvmir_simd_f64_sum' put: 'f64';
+		at: 'llvmir_simd_f64_min' put: 'f64';
+		at: 'llvmir_simd_f64_max' put: 'f64';
+		at: 'llvmir_simd_f64_axpy' put: 'f64';
+		at: 'llvmir_simd_f64_hash' put: 'i32'.
 	^ d
 ]
 

@@ -22,6 +22,20 @@ Class {
 	#package : 'LLVM-AOT'
 }
 
+{ #category : 'eligibility' }
+LLVMAOTSpeculativeInliner class >> behaviorForClassIndex: rcvrCi [
+
+	(Smalltalk globals includesKey: #LLVMGenericDispatch) ifTrue: [
+		([ (Smalltalk globals at: #LLVMGenericDispatch) behaviorForClassIndex: rcvrCi ]
+			 on: Error
+			 do: [ nil ]) ifNotNil: [ :b | ^ b ] ].
+	ProtoObject withAllSubclassesDo: [ :cls |
+		([ cls basicIdentityHash ] on: Error do: [ 0 ]) = rcvrCi ifTrue: [ ^ cls ].
+		([ cls classSide basicIdentityHash ] on: Error do: [ 0 ]) = rcvrCi ifTrue: [
+			^ cls classSide ] ].
+	^ nil
+]
+
 { #category : 'standalone leaf lowering' }
 LLVMAOTSpeculativeInliner class >> emitStandaloneLeafBodyFor: calleeMethod onBuilder: aBuilder function: aFunction module: aModule rcvr: rcvrVal args: argValuesArray vmNil: nilVal vmTrue: trueVal vmFalse: falseVal prefix: prefixString doneBlock: doneBlk fallbackBlock: fallbackBlk [
 	"Emit the pure SistaV1 leaf body of calleeMethod directly into aFunction (used by LLVMGenericDecisionTreeCompiler for zero-frame ORC return=1 direct execution) and return the entryAlloca return-value slot."
@@ -246,6 +260,115 @@ LLVMAOTSpeculativeInliner class >> isCanonicalMagnitudeMin: aCompiledMethod [
 			  ( #op 76 )
 			  ( #jump 8 )
 			  ( #pushTemp 0 )
+			  ( #op 92 ) )
+]
+
+{ #category : 'eligibility' }
+LLVMAOTSpeculativeInliner class >> isCanonicalProtoObjectIdentityHash: aCompiledMethod [
+	"Verify stock Pharo ProtoObject>>#identityHash (`^ self basicIdentityHash bitShift: 8`) AND canonical primitive 75 on ProtoObject>>#basicIdentityHash."
+
+	| basicMethod |
+	basicMethod := ProtoObject lookupSelector: #basicIdentityHash.
+	(basicMethod notNil and: [ basicMethod primitive = 75 ]) ifFalse: [ ^ false ].
+	^ self
+		  method: aCompiledMethod
+		  matchesCanonicalNumArgs: 0
+		  numTemps: 0
+		  instructions: #(
+			  ( #op 76 )
+			  ( #send 0 #basicIdentityHash )
+			  ( #pushLit 8 )
+			  ( #op 108 )
+			  ( #op 92 ) )
+]
+
+{ #category : 'eligibility' }
+LLVMAOTSpeculativeInliner class >> isCanonicalSmallIntegerHash: aCompiledMethod [
+	"Verify stock Pharo SmallInteger>>#hash / #identityHash (`^ self hashMultiply`) AND canonical primitive 159 on SmallInteger>>#hashMultiply."
+
+	| hmMethod |
+	hmMethod := SmallInteger lookupSelector: #hashMultiply.
+	(hmMethod notNil and: [ hmMethod primitive = 159 ]) ifFalse: [ ^ false ].
+	^ self
+		  method: aCompiledMethod
+		  matchesCanonicalNumArgs: 0
+		  numTemps: 0
+		  instructions: #(
+			  ( #op 76 )
+			  ( #send 0 #hashMultiply )
+			  ( #op 92 ) )
+]
+
+{ #category : 'eligibility' }
+LLVMAOTSpeculativeInliner class >> isCanonicalStringEquals: aCompiledMethod [
+	"Verify stock Pharo String>>#=, stock String>>#compare:with:, AND primitive 158 on ByteString>>#compareWith:."
+
+	| cmpMethod cmp2Method strCmp2 bstrCls |
+	bstrCls := Smalltalk globals at: #ByteString ifAbsent: [ ^ false ].
+	cmpMethod := bstrCls lookupSelector: #compareWith:.
+	(cmpMethod notNil and: [ cmpMethod primitive = 158 ]) ifFalse: [ ^ false ].
+	strCmp2 := String compiledMethodAt: #compare:with: ifAbsent: [ nil ].
+	cmp2Method := bstrCls lookupSelector: #compare:with:.
+	(strCmp2 notNil and: [
+		 cmp2Method == strCmp2 and: [ strCmp2 hasLiteral: #compareWith: ] ])
+		ifFalse: [ ^ false ].
+	^ self
+		  method: aCompiledMethod
+		  matchesCanonicalNumArgs: 1
+		  numTemps: 1
+		  instructions: #(
+			  ( #pushTemp 0 )
+			  ( #send 0 #isString )
+			  ( #jumpFalse 10 )
+			  ( #op 76 )
+			  ( #op 114 )
+			  ( #pushTemp 0 )
+			  ( #op 114 )
+			  ( #op 102 )
+			  ( #jump 11 )
+			  ( #op 78 )
+			  ( #jumpFalse 14 )
+			  ( #op 79 )
+			  ( #jump 15 )
+			  ( #op 90 )
+			  ( #op 216 )
+			  ( #op 76 )
+			  ( #op 76 )
+			  ( #pushTemp 0 )
+			  ( #send 2 #compare:with: )
+			  ( #op 80 )
+			  ( #op 102 )
+			  ( #op 92 ) )
+]
+
+{ #category : 'eligibility' }
+LLVMAOTSpeculativeInliner class >> isCanonicalSymbolEquals: aCompiledMethod [
+	"Verify stock Pharo Symbol>>#= (`self == aSymbol ifTrue: [^ true]. self class == aSymbol class ifTrue: [^ false]. ^ super = aSymbol`)."
+
+	^ self
+		  method: aCompiledMethod
+		  matchesCanonicalNumArgs: 1
+		  numTemps: 1
+		  instructions: #(
+			  ( #op 76 )
+			  ( #pushTemp 0 )
+			  ( #op 118 )
+			  ( #jumpFalse 6 )
+			  ( #op 89 )
+			  ( #op 79 )
+			  ( #op 216 )
+			  ( #op 76 )
+			  ( #send 0 #class )
+			  ( #pushTemp 0 )
+			  ( #send 0 #class )
+			  ( #op 118 )
+			  ( #jumpFalse 15 )
+			  ( #op 90 )
+			  ( #op 79 )
+			  ( #op 216 )
+			  ( #op 76 )
+			  ( #pushTemp 0 )
+			  ( #op 235 )
 			  ( #op 92 ) )
 ]
 
@@ -524,8 +647,30 @@ LLVMAOTSpeculativeInliner class >> intrinsicKindForSite: picSite nargs: nargs [
 	 Non-stock SmallInteger>>#bitCount requires explicit `<llvmIntrinsic: #ctpop>` opt-in."
 
 	| callee rcvrCi sel cls sfCls |
-	(picSite notNil and: [ picSite isMonomorphicPure ]) ifFalse: [ ^ nil ].
+	picSite ifNil: [ ^ nil ].
 	picSite nargs = nargs ifFalse: [ ^ nil ].
+	rcvrCi := picSite rcvrClassIdx.
+
+	"Monomorphic C-primitive intrinsics (prim 75 basicIdentityHash, prim 159 hashMultiply)"
+	picSite isMonomorphicPrimitive ifTrue: [
+		nargs = 0 ifFalse: [ ^ nil ].
+		(rcvrCi = LLVMAOTFrameModel spurSmiTag and: [
+			 picSite calleePrimIdx = 159 and: [
+				 | hm |
+				 hm := SmallInteger lookupSelector: #hashMultiply.
+				 hm notNil and: [ hm primitive = 159 ] ] ])
+			ifTrue: [ ^ #smiHashMultiply ].
+		(rcvrCi isInteger and: [
+			 rcvrCi > 8 and: [
+				 rcvrCi ~= LLVMAOTFrameModel spurClassContextIndex and: [
+					 picSite calleePrimIdx = 75 and: [
+						 | bih |
+						 bih := ProtoObject lookupSelector: #basicIdentityHash.
+						 bih notNil and: [ bih primitive = 75 ] ] ] ] ])
+			ifTrue: [ ^ #heapBasicIdentityHash ].
+		^ nil ].
+
+	picSite isMonomorphicPure ifFalse: [ ^ nil ].
 	callee := picSite resolvedCalleeMethod.
 	(callee notNil and: [ callee isCompiledMethod ]) ifFalse: [ ^ nil ].
 	((callee respondsTo: #isCompiledBlock) and: [ callee isCompiledBlock ]) ifTrue: [ ^ nil ].
@@ -534,13 +679,17 @@ LLVMAOTSpeculativeInliner class >> intrinsicKindForSite: picSite nargs: nargs [
 	(picSite calleeLitHash isInteger and: [ picSite calleeLitHash ~= 0 ]) ifFalse: [ ^ nil ].
 	(LLVMAOTRuntimeABI literalHashForMethod: callee) = picSite calleeLitHash ifFalse: [ ^ nil ].
 
-	rcvrCi := picSite rcvrClassIdx.
 	sel := callee selector.
 	cls := callee methodClass.
 	cls ifNil: [ ^ nil ].
 
 	rcvrCi = LLVMAOTFrameModel spurSmiTag ifTrue: [
 		nargs = 0 ifTrue: [
+			((sel == #hash or: [ sel == #identityHash ]) and: [
+				 cls == SmallInteger and: [
+					 (SmallInteger lookupSelector: sel) == callee and: [
+						 self isCanonicalSmallIntegerHash: callee ] ] ])
+				ifTrue: [ ^ #smiHashMultiply ].
 			(sel == #abs and: [
 				 cls == Number and: [
 					 (SmallInteger lookupSelector: #abs) == callee and: [
@@ -588,6 +737,42 @@ LLVMAOTSpeculativeInliner class >> intrinsicKindForSite: picSite nargs: nargs [
 						 self isCanonicalFloatAbs: callee ] ] ] ])
 			ifTrue: [ ^ #sfAbs ].
 		^ nil ].
+
+	"Heap receiver intrinsics (rcvrCi > 8)"
+	(rcvrCi isInteger and: [
+		 rcvrCi > 8 and: [
+			 rcvrCi ~= LLVMAOTFrameModel spurClassContextIndex ] ]) ifFalse: [ ^ nil ].
+
+	(nargs = 0 and: [
+		 sel == #identityHash and: [
+			 cls == ProtoObject and: [ self isCanonicalProtoObjectIdentityHash: callee ] ] ])
+		ifTrue: [
+			| beh |
+			beh := self behaviorForClassIndex: rcvrCi.
+			(beh notNil and: [
+				 (beh lookupSelector: #identityHash) == callee and: [
+					 (beh lookupSelector: #basicIdentityHash) == (ProtoObject lookupSelector: #basicIdentityHash) ] ])
+				ifTrue: [ ^ #heapIdentityHash ] ].
+
+	(nargs = 1 and: [
+		 sel == #= and: [
+			 picSite isArg0Monomorphic and: [ picSite arg0ClassIdx = rcvrCi ] ] ])
+		ifTrue: [
+			| bsymCls bstrCls |
+			bsymCls := Smalltalk globals at: #ByteSymbol ifAbsent: [ nil ].
+			(bsymCls notNil and: [
+				 cls == Symbol and: [
+					 rcvrCi = bsymCls basicIdentityHash and: [
+						 (bsymCls lookupSelector: #=) == callee and: [
+							 self isCanonicalSymbolEquals: callee ] ] ] ])
+				ifTrue: [ ^ #byteSymbolEquals ].
+			bstrCls := Smalltalk globals at: #ByteString ifAbsent: [ nil ].
+			(bstrCls notNil and: [
+				 cls == String and: [
+					 rcvrCi = bstrCls basicIdentityHash and: [
+						 (bstrCls lookupSelector: #=) == callee and: [
+							 self isCanonicalStringEquals: callee ] ] ] ])
+				ifTrue: [ ^ #byteStringEquals ] ].
 
 	^ nil
 ]
@@ -1069,7 +1254,177 @@ LLVMAOTSpeculativeInliner >> emitSpeculativeIntrinsic: intrinsicKind site: picSi
 			  surviving: surviving
 			  fastNextBlock: fastNextBlk
 			  fallbackBlock: fallbackBlk ].
+	intrinsicKind == #smiHashMultiply ifTrue: [
+		^ self
+			  emitIntrinsicSmiHashMultiply: rcvr
+			  surviving: surviving
+			  fastNextBlock: fastNextBlk ].
+	(intrinsicKind == #heapIdentityHash or: [ intrinsicKind == #heapBasicIdentityHash ])
+		ifTrue: [
+			^ self
+				  emitIntrinsicHeapIdentityHash: rcvr
+				  scaledBy256: intrinsicKind == #heapIdentityHash
+				  surviving: surviving
+				  fastNextBlock: fastNextBlk
+				  fallbackBlock: fallbackBlk ].
+	intrinsicKind == #byteSymbolEquals ifTrue: [
+		^ self
+			  emitIntrinsicByteSymbolEquals: rcvr
+			  site: picSite
+			  surviving: surviving
+			  fastNextBlock: fastNextBlk
+			  fallbackBlock: fallbackBlk ].
+	intrinsicKind == #byteStringEquals ifTrue: [
+		^ self
+			  emitIntrinsicByteStringEquals: rcvr
+			  site: picSite
+			  surviving: surviving
+			  fastNextBlock: fastNextBlk
+			  fallbackBlock: fallbackBlk ].
 	self error: 'Unsupported speculative intrinsic kind: ' , intrinsicKind printString
+]
+
+{ #category : 'private - intrinsics' }
+LLVMAOTSpeculativeInliner >> emitIntrinsicByteStringEquals: rcvr site: picSite surviving: surviving fastNextBlock: fastNextBlk fallbackBlock: fallbackBlk [
+	"Emit V4 multi-arg guarded ByteString>>#= via pointer identity shortcut + Spur64 byte-length precheck + Stage 3 @llvmir_simd_bytes_equal."
+
+	| b arg0 bodyBlk samePtr idBlk cmpLenBlk rPtr aPtr rHdr aHdr rLen aLen lenEq mismatchBlk simdBlk cmp eq res |
+	b := self builder.
+	arg0 := self loadStackAt: surviving + 2.
+	bodyBlk := self function appendBlock: 'intr_bseq_ok'.
+	self
+		emitArgClassGuardForOop: arg0
+		expectedClassIdx: picSite arg0ClassIdx
+		labelPrefix: 'intr_bseq_a0'
+		fastBlock: bodyBlk
+		fallbackBlock: fallbackBlk.
+
+	b positionAtEnd: bodyBlk.
+	samePtr := b icmp: #eq lhs: rcvr rhs: arg0.
+	idBlk := self function appendBlock: 'intr_bseq_id'.
+	cmpLenBlk := self function appendBlock: 'intr_bseq_len'.
+	b condBr: samePtr then: idBlk else: cmpLenBlk.
+
+	b positionAtEnd: idBlk.
+	self store: self vmTrue toStackAt: surviving + 1.
+	b br: fastNextBlk.
+
+	b positionAtEnd: cmpLenBlk.
+	rPtr := b intToPtr: rcvr type: LLVMType ptr.
+	aPtr := b intToPtr: arg0 type: LLVMType ptr.
+	rHdr := b load: LLVMType i64 from: rPtr align: 8 tbaa: self module tbaaSpurHeaderId.
+	aHdr := b load: LLVMType i64 from: aPtr align: 8 tbaa: self module tbaaSpurHeaderId.
+	rLen := self emitSpurByteLengthForPtr: rPtr header64: rHdr prefix: 'bs_r'.
+	aLen := self emitSpurByteLengthForPtr: aPtr header64: aHdr prefix: 'bs_a'.
+	lenEq := b icmp: #eq lhs: rLen rhs: aLen.
+	simdBlk := self function appendBlock: 'intr_bseq_simd'.
+	mismatchBlk := self function appendBlock: 'intr_bseq_ne'.
+	b condBr: lenEq then: simdBlk else: mismatchBlk.
+
+	b positionAtEnd: mismatchBlk.
+	self store: self vmFalse toStackAt: surviving + 1.
+	b br: fastNextBlk.
+
+	b positionAtEnd: simdBlk.
+	self module
+		declareFunction: 'llvmir_simd_bytes_equal'
+		returnType: LLVMType i32
+		paramTypes: { LLVMType ptr. LLVMType ptr. LLVMType i64 }.
+	cmp := b
+		       call: 'llvmir_simd_bytes_equal'
+		       returnType: LLVMType i32
+		       args: {
+				       (b gepI8: rPtr offset: 8).
+				       (b gepI8: aPtr offset: 8).
+				       rLen }
+		       name: 'bseq'.
+	eq := b icmp: #ne lhs: cmp rhs: (LLVMValue i32: 0).
+	res := b select: eq then: self vmTrue else: self vmFalse.
+	self store: res toStackAt: surviving + 1.
+	b br: fastNextBlk
+]
+
+{ #category : 'private - intrinsics' }
+LLVMAOTSpeculativeInliner >> emitIntrinsicByteSymbolEquals: rcvr site: picSite surviving: surviving fastNextBlock: fastNextBlk fallbackBlock: fallbackBlk [
+	"Emit V4 multi-arg guarded ByteSymbol>>#= as O(1) pointer identity (`self == aSymbol`)."
+
+	| b arg0 bodyBlk eq res |
+	b := self builder.
+	arg0 := self loadStackAt: surviving + 2.
+	bodyBlk := self function appendBlock: 'intr_bsym_ok'.
+	self
+		emitArgClassGuardForOop: arg0
+		expectedClassIdx: picSite arg0ClassIdx
+		labelPrefix: 'intr_bsym_a0'
+		fastBlock: bodyBlk
+		fallbackBlock: fallbackBlk.
+
+	b positionAtEnd: bodyBlk.
+	eq := b icmp: #eq lhs: rcvr rhs: arg0.
+	res := b select: eq then: self vmTrue else: self vmFalse.
+	self store: res toStackAt: surviving + 1.
+	b br: fastNextBlk
+]
+
+{ #category : 'private - intrinsics' }
+LLVMAOTSpeculativeInliner >> emitIntrinsicHeapIdentityHash: rcvr scaledBy256: scaledBool surviving: surviving fastNextBlock: fastNextBlk fallbackBlock: fallbackBlk [
+	"Emit Spur64 22-bit object header identityHash (falling back only on first-time unhashed objects where h22 == 0)."
+
+	| b rPtr hiPtr hdr32Hi h22 hasHash okBlk h64 shift res |
+	b := self builder.
+	rPtr := b intToPtr: rcvr type: LLVMType ptr.
+	hiPtr := b gepI8: rPtr offset: 4.
+	hdr32Hi := b load: LLVMType i32 from: hiPtr align: 4 tbaa: self module tbaaSpurHeaderId.
+	h22 := b and: hdr32Hi and: (LLVMValue i32: LLVMAOTFrameModel spurClassIndexMask).
+	hasHash := b icmp: #ne lhs: h22 rhs: (LLVMValue i32: 0).
+	okBlk := self function appendBlock: 'intr_idh_ok'.
+	b condBrLikely: hasHash trueBlock: okBlk falseBlock: fallbackBlk.
+
+	b positionAtEnd: okBlk.
+	h64 := b zext: h22 to: LLVMType i64.
+	shift := scaledBool ifTrue: [ 11 ] ifFalse: [ 3 ].
+	res := b or: (b shl: h64 by: (LLVMValue i64: shift)) and: (LLVMValue i64: LLVMAOTFrameModel spurSmiTag).
+	self store: res toStackAt: surviving + 1.
+	b br: fastNextBlk
+]
+
+{ #category : 'private - intrinsics' }
+LLVMAOTSpeculativeInliner >> emitIntrinsicSmiHashMultiply: rcvr surviving: surviving fastNextBlock: fastNextBlk [
+	"Emit SmallInteger>>#hash / #identityHash / #hashMultiply (prim 159: `(v * 1664525) & 16r0FFFFFFF`)."
+
+	| b v prod masked res |
+	b := self builder.
+	v := b ashr: rcvr by: (LLVMValue i64: 3).
+	prod := b mul: v and: (LLVMValue i64: 1664525).
+	masked := b and: prod and: (LLVMValue i64: 16r0FFFFFFF).
+	res := b or: (b shl: masked by: (LLVMValue i64: 3)) and: (LLVMValue i64: LLVMAOTFrameModel spurSmiTag).
+	self store: res toStackAt: surviving + 1.
+	b br: fastNextBlk
+]
+
+{ #category : 'private - intrinsics' }
+LLVMAOTSpeculativeInliner >> emitSpurByteLengthForPtr: objPtr header64: hdr64 prefix: pfx [
+
+	| b entryBlk ovBlk mergeBlk ns0 is255 ovWord nsOv ns odd raw zeroNs |
+	b := self builder.
+	entryBlk := b currentBlock.
+	ns0 := b lshr: hdr64 by: (LLVMValue i64: 56).
+	is255 := b icmp: #eq lhs: ns0 rhs: (LLVMValue i64: 255).
+	ovBlk := self function appendBlock: pfx , '_ov'.
+	mergeBlk := self function appendBlock: pfx , '_mg'.
+	b condBrUnlikely: is255 trueBlock: ovBlk falseBlock: mergeBlk.
+
+	b positionAtEnd: ovBlk.
+	ovWord := b load: LLVMType i64 from: (b gepI8: objPtr offset: -8) align: 8 tbaa: self module tbaaSpurHeaderId.
+	nsOv := b and: ovWord and: (LLVMValue i64: 16r00FFFFFFFFFFFFFF).
+	b br: mergeBlk.
+
+	b positionAtEnd: mergeBlk.
+	ns := b phi: LLVMType i64 incoming: { (ns0 -> entryBlk). (nsOv -> ovBlk) }.
+	odd := b and: (b lshr: hdr64 by: (LLVMValue i64: 24)) and: (LLVMValue i64: 7).
+	raw := b sub: (b shl: ns by: (LLVMValue i64: 3)) and: odd.
+	zeroNs := b icmp: #eq lhs: ns rhs: (LLVMValue i64: 0).
+	^ b select: zeroNs then: (LLVMValue i64: 0) else: raw
 ]
 
 { #category : 'private - intrinsics' }

@@ -459,9 +459,12 @@ LLVMAOTSpecializationAndVectorPass >> extractHintsAndOverrides [
 		                   ifTrue: [ m fastMath == true ]
 		                   ifFalse: [ (LLVMAOTPragmaPlugin isFastMathMethod: m) == true ].
 
-	branchlessEnabled := isSpec
-		                     ifTrue: [ m branchless == true ]
-		                     ifFalse: [ (LLVMAOTPragmaPlugin isBranchlessMethod: m) == true ].
+	branchlessEnabled := self lowering branchlessOverride
+		                     ifNotNil: [ :v | v == true ]
+		                     ifNil: [
+			                     isSpec
+				                     ifTrue: [ m branchless == true ]
+				                     ifFalse: [ (LLVMAOTPragmaPlugin isBranchlessMethod: m) == true ] ].
 
 	activeFastMathEnabled := fastMathEnabled.
 	activeBranchlessEnabled := branchlessEnabled.

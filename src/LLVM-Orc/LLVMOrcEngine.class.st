@@ -17,6 +17,8 @@ Class {
 		'cachedTelemetrySession',
 		'cachedGenericDispatcherSupported',
 		'cachedGenericDispatcherSession',
+		'cachedUffiSupported',
+		'cachedUffiSession',
 		'activeUnits',
 		'installedBySlot',
 		'primitiveOverrides',
@@ -664,6 +666,64 @@ LLVMOrcEngine >> compileAndInstallAsync: aCompiledMethod optLevel: optLevel forc
 ]
 
 { #category : 'compiling' }
+LLVMOrcEngine >> compileAndInstallAllFFIMethods [
+	"Discover all active eligible UnifiedFFI same-thread callout methods registered in FFIMethodRegistry and compile/install direct C-ABI ORC trampolines at default optLevel 2."
+
+	^ self compileAndInstallAllFFIMethodsOptLevel: 2
+]
+
+{ #category : 'compiling' }
+LLVMOrcEngine >> compileAndInstallAllFFIMethodsOptLevel: optLevel [
+	"Discover all active eligible UnifiedFFI same-thread callout methods registered in FFIMethodRegistry and compile/install direct C-ABI ORC trampolines at optLevel."
+
+	self isUffiCalloutSupported ifFalse: [
+		^ Dictionary new
+			  at: #installed put: OrderedCollection new;
+			  at: #skipped put: OrderedCollection new;
+			  yourself ].
+	^ self compileAndInstallMethods: self discoveredFFIMethods optLevel: optLevel
+]
+
+{ #category : 'compiling' }
+LLVMOrcEngine >> compileAndInstallCoreHotspots [
+	"Compile and install core Pharo hashed-collection probe & lookup hotspots (Set/Dictionary/IdentitySet/IdentityDictionary>>#scanFor:, HashedCollection>>#findElementOrNil:, Dictionary>>#at:ifAbsent:/#at:put:/#includesKey:, Set>>#includes:/#add:) with branchless probe hints and live Pass 2 PIC specialization without modifying any core Pharo package."
+
+	^ self compileAndInstallCoreHotspotsOptLevel: 2
+]
+
+{ #category : 'compiling' }
+LLVMOrcEngine >> compileAndInstallCoreHotspotsOptLevel: optLevel [
+
+	^ self compileAndInstallMethods: self discoveredCoreHotspotMethods optLevel: optLevel
+]
+
+{ #category : 'compiling' }
+LLVMOrcEngine >> compileAndInstallFFIMethod: aCompiledMethod [
+
+	^ self compileAndInstallFFIMethod: aCompiledMethod optLevel: 2
+]
+
+{ #category : 'compiling' }
+LLVMOrcEngine >> compileAndInstallFFIMethod: aCompiledMethod optLevel: optLevel [
+	"Compile and install a direct C-ABI ORC callout trampoline for an eligible UnifiedFFI callout CompiledMethod."
+
+	self isAvailable ifFalse: [
+		LLVMOrcError
+			signalPrimitive: 'primitiveCompile'
+			errorCode: nil
+			pluginMessage: 'LLVMOrcPlugin is not available in this VM' ].
+	self isUffiCalloutSupported ifFalse: [
+		LLVMOrcUnsupportedMethod
+			signalFor: aCompiledMethod
+			reason: 'Loaded LLVMOrcPlugin / VM does not advertise uffiCalloutSupported' ].
+	(LLVMUFFIStubCompiler canCompileMethod: aCompiledMethod) ifFalse: [
+		LLVMOrcUnsupportedMethod
+			signalFor: aCompiledMethod
+			reason: 'Method is not an eligible same-thread UnifiedFFI callout' ].
+	^ self compileAndInstall: aCompiledMethod optLevel: optLevel
+]
+
+{ #category : 'compiling' }
 LLVMOrcEngine >> compileAndInstallAllPragmaMethods [
 	"Discover all <llvmAot> and <llvmAot: #all|#native> methods in the image and compile/install them at default optLevel 2."
 
@@ -1198,6 +1258,8 @@ LLVMOrcEngine >> handleSessionStartUp [
 		cachedTelemetrySession := nil.
 		cachedGenericDispatcherSupported := nil.
 		cachedGenericDispatcherSession := nil.
+		cachedUffiSupported := nil.
+		cachedUffiSession := nil.
 		lastAdaptivePollMs := nil.
 		adaptiveFailedKeys := Set new.
 		adaptivePromotedCount := 0.
@@ -1233,6 +1295,8 @@ LLVMOrcEngine >> info [
 		dict at: #preserveMostColdHelpers put: (arr at: 9) == true ].
 	arr size >= 10 ifTrue: [
 		dict at: #matrixIntrinsicsSupported put: (arr at: 10) == true ].
+	arr size >= 11 ifTrue: [
+		dict at: #uffiCalloutSupported put: (arr at: 11) == true ].
 	^ dict
 ]
 
@@ -1555,6 +1619,28 @@ LLVMOrcEngine >> isMethodInstalled: aCompiledMethod [
 ]
 
 { #category : 'testing' }
+LLVMOrcEngine >> isFFIMethodEligible: aCompiledMethod [
+	"Answer whether aCompiledMethod is an already-generated same-thread UnifiedFFI callout method eligible for direct ORC C-ABI trampoline compilation."
+
+	^ LLVMUFFIStubCompiler canCompileMethod: aCompiledMethod
+]
+
+{ #category : 'testing' }
+LLVMOrcEngine >> isUffiCalloutSupported [
+	"Answer whether the loaded LLVMOrcPlugin and running VM support !llvmir.orc.uffi UnifiedFFI direct C-ABI callout stubs (cached per VM session)."
+
+	| currentSession info |
+	self isAvailable ifFalse: [ ^ false ].
+	currentSession := Smalltalk session.
+	(cachedUffiSupported notNil and: [ cachedUffiSession == currentSession ]) ifTrue: [
+		^ cachedUffiSupported ].
+	info := [ self info ] on: Error do: [ :ignore | ^ false ].
+	cachedUffiSupported := (info at: #uffiCalloutSupported ifAbsent: [ false ]) == true.
+	cachedUffiSession := currentSession.
+	^ cachedUffiSupported
+]
+
+{ #category : 'testing' }
 LLVMOrcEngine >> isTelemetrySupported [
 	"Answer whether the loaded LLVMOrcPlugin and running VM support Pass 2 hot-method and PIC telemetry primitives (cached per VM session)."
 
@@ -1647,9 +1733,47 @@ LLVMOrcEngine >> lowerMethod: aCompiledMethod withPicFeedback: aPicProfileOrMapO
 ]
 
 { #category : 'private' }
+LLVMOrcEngine >> hostTripleForLayout: aLayout [
+
+	(aLayout notNil and: [
+		 (aLayout respondsTo: #targetTriple) and: [
+			 aLayout targetTriple notNil and: [ aLayout targetTriple isNotEmpty ] ] ])
+		ifTrue: [ ^ aLayout targetTriple ].
+	self isAvailable ifTrue: [
+		([ self info at: #hostTriple ifAbsent: [ nil ] ]
+			 on: Error
+			 do: [ :ignore | nil ]) ifNotNil: [ :tr |
+			tr isNotEmpty ifTrue: [ ^ tr ] ] ].
+	^ 'x86_64-unknown-linux-gnu'
+]
+
+{ #category : 'private' }
+LLVMOrcEngine >> shouldForceBranchlessForCoreMethod: aCompiledMethod [
+	"Answer true when aCompiledMethod is a core Pharo open-addressing hash-table probe loop (Set/Dictionary/IdentitySet/IdentityDictionary>>#scanFor:) without an explicit <llvmBranchless> pragma, enabling branchless !unpredictable lowering without dirtying core packages."
+
+	| cls |
+	(aCompiledMethod isCompiledMethod and: [ aCompiledMethod selector == #scanFor: ])
+		ifFalse: [ ^ false ].
+	cls := aCompiledMethod methodClass.
+	cls ifNil: [ ^ false ].
+	^ #( #Set #Dictionary #IdentitySet #IdentityDictionary #HashedCollection )
+		  includes: cls name
+]
+
+{ #category : 'private' }
 LLVMOrcEngine >> lowerMethod: aCompiledMethod withPicFeedback: picFeedbackDictOrNil speculativeEpoch: epochOrNil layout: aLayout forceBailSupport: aBoolean forceBailAtPC: aPcOrNil [
 
 	| lowering |
+	(aPcOrNil isNil and: [
+		 aCompiledMethod isCompiledMethod and: [
+			 (self isAvailable not or: [ self isUffiCalloutSupported ]) and: [
+				 LLVMUFFIStubCompiler canCompileMethod: aCompiledMethod ] ] ]) ifTrue: [
+		^ LLVMUFFIStubCompiler
+			  compileMethod: aCompiledMethod
+			  layout: aLayout
+			  triple: (self hostTripleForLayout: aLayout)
+			  speculativeEpoch: epochOrNil
+			  forceBailSupport: aBoolean ].
 	lowering := LLVMAOTSliceLowering new
 		            targetLayout: aLayout;
 		            forceBailSupport: aBoolean;
@@ -1657,6 +1781,8 @@ LLVMOrcEngine >> lowerMethod: aCompiledMethod withPicFeedback: picFeedbackDictOr
 		            picFeedback: picFeedbackDictOrNil;
 		            speculativeEpoch: epochOrNil;
 		            yourself.
+	(self shouldForceBranchlessForCoreMethod: aCompiledMethod) ifTrue: [
+		lowering branchlessOverride: true ].
 	^ lowering lowerMethod: aCompiledMethod
 ]
 
@@ -1691,11 +1817,14 @@ LLVMOrcEngine >> speculativePicInputsFor: aCompiledMethod [
 			picMap at: site bcOff put: site.
 			(site isMonomorphicQuick
 				 or: [ (site isMonomorphicPure and: [ site resolvedCalleeMethod notNil ])
+				 or: [ (LLVMAOTSpeculativeInliner
+					        isEligibleForSpeculativeIntrinsicSite: site
+					        nargs: site nargs)
 				 or: [ site rcvrClassIdx = 1 or: [
 					 site rcvrClassIdx = 4 or: [
 						 site isGenericDispatch and: [
 							 (site isArg0Monomorphic and: [ site arg0ClassIdx = 1 or: [ site arg0ClassIdx = 4 ] ])
-								 or: [ site isArg1Monomorphic and: [ site arg1ClassIdx = 1 or: [ site arg1ClassIdx = 4 ] ] ] ] ] ] ] ]) ifTrue: [
+								 or: [ site isArg1Monomorphic and: [ site arg1ClassIdx = 1 or: [ site arg1ClassIdx = 4 ] ] ] ] ] ] ] ] ]) ifTrue: [
 				hasUsable := true ] ] ].
 	hasUsable ifFalse: [ ^ nil ].
 	^ { picMap. epoch }
@@ -1873,6 +2002,10 @@ LLVMOrcEngine >> onMethodChanged: anAnnouncement [
 		newMethod ifNotNil: [
 			self indexCompiledMethodIntoHeaderBcIndex: newMethod.
 			self forgetAdaptiveFailedKeyForMethod: newMethod ].
+		(installedBySlot isEmpty not and: [
+			 (self isUffiMarshallingSupportMethod: oldMethod) or: [
+				 self isUffiMarshallingSupportMethod: newMethod ] ]) ifTrue: [
+			self retireInstalledUffiMethods ].
 		autoCompilePragmas == true
 			ifTrue: [
 				autoCompileOnIdle == true
@@ -2117,6 +2250,7 @@ LLVMOrcEngine >> promoteAdaptiveHotMethodsTop: maxCount minScore: minScore [
 			  at: #failed put: 0;
 			  yourself ].
 
+	self reapStaleEpochInstalledMethods.
 	entries := self hotMethodsTop: maxCount minScore: minScore.
 	considered := entries size.
 	candidates := OrderedCollection new.
@@ -2270,6 +2404,18 @@ LLVMOrcEngine >> indexCompiledMethodIntoHeaderBcIndex: aCompiledMethod [
 ]
 
 { #category : 'private - adaptive' }
+LLVMOrcEngine >> isAdaptiveFailedMethod: aCompiledMethod [
+
+	| key litKey |
+	key := self methodRegistryKeyFor: aCompiledMethod.
+	key ifNil: [ ^ false ].
+	litKey := { (key at: 1). (key at: 2). (key at: 3). (self literalHashFor: aCompiledMethod) }.
+	^ self lock critical: [
+		  (self adaptiveFailedKeys includes: key) or: [
+			  self adaptiveFailedKeys includes: litKey ] ]
+]
+
+{ #category : 'private - adaptive' }
 LLVMOrcEngine >> isAdaptiveKeyFailed: aKeyArray [
 
 	^ self lock critical: [ self adaptiveFailedKeys includes: aKeyArray ]
@@ -2400,6 +2546,16 @@ LLVMOrcEngine >> recordAdaptiveFailedKey: aKeyArray [
 		set := self adaptiveFailedKeys.
 		set size >= self maxAdaptiveFailedKeys ifTrue: [ set removeAll ].
 		set add: aKeyArray ]
+]
+
+{ #category : 'private - adaptive' }
+LLVMOrcEngine >> recordAdaptiveFailedMethod: aCompiledMethod [
+
+	| key litKey |
+	key := self methodRegistryKeyFor: aCompiledMethod.
+	key ifNil: [ ^ self ].
+	litKey := { (key at: 1). (key at: 2). (key at: 3). (self literalHashFor: aCompiledMethod) }.
+	self recordAdaptiveFailedKey: litKey
 ]
 
 { #category : 'tier-up' }
@@ -2555,6 +2711,127 @@ LLVMOrcEngine >> promotePragmaMethodsOptLevel: optLevel [
 	^ self promoteMethods: self discoveredNativePragmaMethods optLevel: optLevel
 ]
 
+{ #category : 'private' }
+LLVMOrcEngine >> isUffiMarshallingSupportMethod: aCompiledMethod [
+
+	| sel pkg pkgName |
+	(aCompiledMethod notNil and: [ aCompiledMethod isCompiledMethod ]) ifFalse: [ ^ false ].
+	sel := aCompiledMethod selector.
+	(#( #tfPointerAddress #getHandle #pinInMemory #oopForObject: #oopForObjectForcePinInMemory: #invokeFunction:withArguments: #thunk #backendCallback #asInteger #asFloat )
+		 includes: sel) ifTrue: [ ^ true ].
+	pkg := [ aCompiledMethod package ] on: Error do: [ :ignore | nil ].
+	pkg ifNil: [ ^ false ].
+	pkgName := ([ pkg name ] on: Error do: [ :ignore | '' ]) asString.
+	^ (pkgName beginsWith: 'ThreadedFFI')
+		  or: [ (pkgName beginsWith: 'UnifiedFFI')
+		  or: [ pkgName beginsWith: 'FFI-Kernel' ] ]
+]
+
+{ #category : 'private' }
+LLVMOrcEngine >> retireInstalledUffiMethods [
+	"Retire any installed uFFI C-ABI trampoline slots (flagged with LLVMIR_AOT_FLAG_LIT_KEYED = 32) when #tfPointerAddress or a UnifiedFFI marshalling hook is added, modified, or removed anywhere in the hierarchy."
+
+	| uffiSlots |
+	self isAvailable ifFalse: [ ^ self ].
+	uffiSlots := (installedBySlot values select: [ :im |
+		              | effFlags |
+		              effFlags := (im flags ifNil: [ 0 ]) bitOr:
+			                          (im artifact
+				                           ifNil: [ 0 ]
+				                           ifNotNil: [ :a | a flags ifNil: [ 0 ] ]).
+		              im isValid and: [ (effFlags bitAnd: 32) ~= 0 ] ]) asArray.
+	uffiSlots do: [ :im |
+		im isValid ifTrue: [
+			[ self retireInstalledMethod: im ]
+				on: LLVMOrcError
+				do: [ :ignore | ] ] ]
+]
+
+{ #category : 'private - tier-up' }
+LLVMOrcEngine >> discoveredCoreHotspotMethods [
+	"Core Pharo hashed-collection probe & lookup hotspots eligible for non-invasive ORC compilation with branchless probe hints and Pass 2 PIC specialization."
+
+	| specs seen out |
+	specs := #(
+		         #( #IdentityDictionary #scanFor: )
+		         #( #IdentitySet #scanFor: )
+		         #( #Dictionary #scanFor: )
+		         #( #Set #scanFor: )
+		         #( #HashedCollection #findElementOrNil: )
+		         #( #Dictionary #at:ifAbsent: )
+		         #( #Dictionary #at:put: )
+		         #( #Dictionary #includesKey: )
+		         #( #Set #includes: )
+		         #( #Set #add: ) ).
+	seen := IdentitySet new.
+	out := OrderedCollection new.
+	specs do: [ :pair |
+		(Smalltalk globals at: pair first ifAbsent: [ nil ]) ifNotNil: [ :cls |
+			(cls compiledMethodAt: pair second ifAbsent: [ nil ]) ifNotNil: [ :m |
+				((seen includes: m) not and: [ self isMethodValidForTierUp: m ]) ifTrue: [
+					seen add: m.
+					out add: m ] ] ] ].
+	^ out asArray
+]
+
+{ #category : 'private - tier-up' }
+LLVMOrcEngine >> discoveredFFIMethods [
+	"Discover all active, already-expanded UnifiedFFI same-thread callout methods registered in FFIMethodRegistry that are eligible for direct C-ABI ORC trampolines."
+
+	| regCls rawSet methods |
+	regCls := Smalltalk globals at: #FFIMethodRegistry ifAbsent: [ ^ #(  ) ].
+	rawSet := [ regCls uniqueInstance compiledMethods copy ]
+		          on: Error
+		          do: [ :ignore | ^ #(  ) ].
+	methods := OrderedCollection new.
+	rawSet do: [ :m |
+		((self isMethodValidForTierUp: m)
+			 and: [ (self hasAdaptiveExclusionPragma: m) not
+			 and: [ LLVMUFFIStubCompiler canCompileMethod: m ] ]) ifTrue: [
+			methods add: m ] ].
+	^ methods sorted: [ :a :b |
+		  (self methodSortKeyFor: a) <= (self methodSortKeyFor: b) ]
+]
+
+{ #category : 'tier-up' }
+LLVMOrcEngine >> promotePendingFFIMethodsBudget: maxCountInteger [
+	"Promote up to maxCountInteger active, not-yet-installed eligible UnifiedFFI callout methods from FFIMethodRegistry."
+
+	| limit batch |
+	limit := (maxCountInteger ifNil: [ 0 ]) max: 0.
+	(limit > 0 and: [
+		 self isAvailable and: [ self isEnabled and: [ self isUffiCalloutSupported ] ] ])
+		ifFalse: [
+			^ Dictionary new
+				  at: #compiled put: 0;
+				  at: #skipped put: 0;
+				  at: #failed put: 0;
+				  yourself ].
+	self reapStaleEpochInstalledMethods.
+	batch := OrderedCollection new.
+	self discoveredFFIMethods do: [ :m |
+		(batch size < limit and: [
+			 (self isMethodInstalled: m) not and: [
+				 (self isAdaptiveFailedMethod: m) not ] ]) ifTrue: [
+			batch add: m ] ].
+	batch isEmpty ifTrue: [
+		^ Dictionary new
+			  at: #compiled put: 0;
+			  at: #skipped put: 0;
+			  at: #failed put: 0;
+			  yourself ].
+	^ [
+	  | res |
+	  res := self promoteMethods: batch optLevel: self adaptiveOptLevel.
+	  (res at: #failedDetails ifAbsent: [ #(  ) ]) do: [ :assoc |
+		  self recordAdaptiveFailedMethod: assoc key ].
+	  (res at: #skippedDetails ifAbsent: [ #(  ) ]) do: [ :assoc |
+		  (#( 'already installed' 'modified or removed during async compilation' )
+			   includes: assoc value) ifFalse: [
+			  self recordAdaptiveFailedMethod: assoc key ] ].
+	  res ] value
+]
+
 { #category : 'private - tier-up' }
 LLVMOrcEngine >> discoveredHotMethodsLimit: limitInteger [
 
@@ -2564,6 +2841,11 @@ LLVMOrcEngine >> discoveredHotMethodsLimit: limitInteger [
 	seen := IdentitySet new.
 	out := OrderedCollection new.
 	fastRoots := {
+		             (IdentityDictionary -> #scanFor:).
+		             (IdentitySet -> #scanFor:).
+		             (Dictionary -> #scanFor:).
+		             (Set -> #scanFor:).
+		             (HashedCollection -> #findElementOrNil:).
 		             (Collection -> #inject:into:).
 		             (SequenceableCollection -> #do:).
 		             (Number -> #to:do:).
@@ -2621,11 +2903,63 @@ LLVMOrcEngine >> hasJitEagerPragma: aCompiledMethod [
 ]
 
 { #category : 'private - tier-up' }
+LLVMOrcEngine >> isInstalledMethodLiveInVM: anInstalledMethod [
+	"Answer whether anInstalledMethod is still valid and active in the VM AOT hash table (detecting SPECULATIVE slots expired by g_aot_epoch and LIT_KEYED uFFI slots expired by g_become_epoch)."
+
+	| currentRaw |
+	anInstalledMethod isValid ifFalse: [ ^ false ].
+	(anInstalledMethod isEpochBound and: [ self isAvailable ]) ifFalse: [ ^ true ].
+	currentRaw := [ self primitiveSlotFor: anInstalledMethod method ]
+		              on: LLVMOrcError
+		              do: [ nil ].
+	^ anInstalledMethod rawSlotIndex
+		  ifNotNil: [ :expectedRaw | currentRaw == expectedRaw ]
+		  ifNil: [ currentRaw notNil ]
+]
+
+{ #category : 'private - tier-up' }
 LLVMOrcEngine >> isMethodAlreadyInstalled: aCompiledMethod [
 
 	^ self lock critical: [
-		  installedBySlot values anySatisfy: [ :im |
-			  im isValid and: [ im method == aCompiledMethod ] ] ]
+		  | foundLive stale |
+		  foundLive := false.
+		  stale := nil.
+		  installedBySlot values do: [ :im |
+			  (im isValid and: [ im method == aCompiledMethod ]) ifTrue: [
+				  (self isInstalledMethodLiveInVM: im)
+					  ifTrue: [ foundLive := true ]
+					  ifFalse: [
+						  stale ifNil: [ stale := OrderedCollection new ].
+						  stale add: im ] ] ].
+		  stale ifNotNil: [
+			  stale do: [ :im |
+				  im isValid ifTrue: [
+					  [ self retireInstalledMethod: im ]
+						  on: LLVMOrcError
+						  do: [ :ignore | ] ] ] ].
+		  foundLive ]
+]
+
+{ #category : 'private - tier-up' }
+LLVMOrcEngine >> reapStaleEpochInstalledMethods [
+	"Retire any tracked SPECULATIVE or LIT_KEYED slots whose epoch has expired in the VM so their code units are reclaimed and adaptive / uFFI promotion can re-install them cleanly."
+
+	self isAvailable ifFalse: [ ^ 0 ].
+	^ self lock critical: [
+		  | stale reaped |
+		  reaped := 0.
+		  stale := (installedBySlot values select: [ :im |
+			            im isValid and: [
+				            im isEpochBound and: [ (self isInstalledMethodLiveInVM: im) not ] ] ])
+			           asArray.
+		  stale do: [ :im |
+			  im isValid ifTrue: [
+				  [
+					  self retireInstalledMethod: im.
+					  reaped := reaped + 1 ]
+					  on: LLVMOrcError
+					  do: [ :ignore | ] ] ].
+		  reaped ]
 ]
 
 { #category : 'private - tier-up' }
@@ -2741,9 +3075,15 @@ LLVMOrcEngine >> maybeRunAdaptiveIdlePoll [
 		^ nil ].
 	lastAdaptivePollMs := now.
 	^ [
-		  self
-			  promoteAdaptiveHotMethodsTop: self adaptiveBatchSize
-			  minScore: self adaptiveMinScore ]
+		  | summary |
+		  summary := self
+			             promoteAdaptiveHotMethodsTop: self adaptiveBatchSize
+			             minScore: self adaptiveMinScore.
+		  self isUffiCalloutSupported ifTrue: [
+			  [ self promotePendingFFIMethodsBudget: (self adaptiveBatchSize min: 4) ]
+				  on: Error
+				  do: [ :ignore | ] ].
+		  summary ]
 		  on: Error
 		  do: [ :ignore | nil ]
 ]
@@ -3424,6 +3764,12 @@ LLVMOrcEngine >> registerUnit: aCodeUnit entry: zeroBasedIdx method: aCompiledMe
 				               entryIndex: zeroBasedIdx
 				               flags: flagsInt
 				               artifact: anArtifactOrNil.
+			  ([ (self slotStats: slotHandle) at: #flags ]
+				   on: Error
+				   do: [ nil ]) ifNotNil: [ :effFlags | installed flags: effFlags ].
+			  installed rawSlotIndex: ([ self primitiveSlotFor: aCompiledMethod ]
+					   on: Error
+					   do: [ nil ]).
 			  aCodeUnit addInstalledMethod: installed.
 			  installedBySlot at: slotHandle put: installed.
 			  installed ]
