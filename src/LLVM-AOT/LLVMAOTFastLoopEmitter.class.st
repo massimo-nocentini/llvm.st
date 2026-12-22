@@ -444,22 +444,7 @@ LLVMAOTFastLoopEmitter >> declareFastLoopAotEvents [
 { #category : 'private - helpers' }
 LLVMAOTFastLoopEmitter >> declareFastLoopReturn [
 
-	| attrs |
-	attrs := (self targetLayout isWasm or: [ LLVMAOTRuntimeABI isWasmModule: self module ])
-		         ifTrue: [ 'cold noinline' ]
-		         ifFalse: [ 'cold noinline nounwind' ].
-	self module
-		declareFunction: 'llvmir_rt_return'
-		returnType: LLVMType void
-		paramTypes: {
-				LLVMType ptr.
-				LLVMType ptr.
-				LLVMType ptr.
-				LLVMType ptr.
-				LLVMType i64.
-				LLVMType i64.
-				LLVMType i32 }
-		attributes: attrs
+	^ LLVMAOTRuntimeABI declareReturnOn: self module
 ]
 
 { #category : 'private - helpers' }
@@ -755,7 +740,8 @@ LLVMAOTFastLoopEmitter >> emitReloadRemoteTempAndAccFromClosure: blkOop tvByteOf
 	b condBr: clOk then: tvBlk else: failBlk branchWeights: self emitBranchWeightsLikely.
 
 	b positionAtEnd: tvBlk.
-	tvRl := b load: LLVMType i64 from: (b gepI8: ba offset: tvOffVal) align: 8 tbaa: tbaaPay.
+	tvRl := b launderInvariantGroupOop:
+		        (b load: LLVMType i64 from: (b gepI8: ba offset: tvOffVal) align: 8 tbaa: tbaaPay).
 	accBlk := fn appendBlock: pfx , '_acc'.
 	self
 		emitVerifyMutableRemoteTempVector: tvRl
@@ -802,7 +788,8 @@ LLVMAOTFastLoopEmitter >> emitReverifyDictionaryAfterHeartbeat: dictOop expected
 	dhRl := b load: LLVMType i32 from: daRl align: 4 tbaa: tbaaHdr.
 	dnsRl := b load: LLVMType i8 from: (b gepI8: daRl offset: 7) align: 1 tbaa: tbaaHdr.
 	dtallyRl := b load: LLVMType i64 from: (b gepI8: daRl offset: 8) align: 8 tbaa: tbaaPay.
-	darrRl := b load: LLVMType i64 from: (b gepI8: daRl offset: 16) align: 8 tbaa: tbaaPay.
+	darrRl := b launderInvariantGroupOop:
+		          (b load: LLVMType i64 from: (b gepI8: daRl offset: 16) align: 8 tbaa: tbaaPay).
 	dfRl := b
 		        and: (b lshr: dhRl by: (LLVMValue i32: LLVMAOTFrameModel spurFormatShift))
 		        and: (LLVMValue i32: LLVMAOTFrameModel spurFormatMask).
@@ -895,22 +882,25 @@ LLVMAOTFastLoopEmitter >> emitPureArrayCheckOn: arrOop maxSlots: maxSlotsInt pre
 
 { #category : 'private - helpers' }
 LLVMAOTFastLoopEmitter >> emitReloadFrameMethodAndRcvrAndArgsCount: nArgs [
-	"Reload current method, receiver, and the first `nArgs` frame arguments into local allocas after `@llvmir_rt_aot_events`."
+	"Reload current method, receiver, and the first `nArgs` frame arguments into local allocas after `@llvmir_rt_aot_events`, laundering Spur64 header invariant groups on native targets."
 
 	| b tbaaSf mRl rRl |
 	b := self builder.
 	tbaaSf := self module tbaaStackFrameId.
-	mRl := b load: LLVMType i64 from: (b gepI8: self fpArg offset: LLVMAOTFrameModel foxMethod) align: 8 tbaa: tbaaSf.
+	mRl := b launderInvariantGroupOop:
+		       (b load: LLVMType i64 from: (b gepI8: self fpArg offset: LLVMAOTFrameModel foxMethod) align: 8 tbaa: tbaaSf).
 	b store: mRl to: self methodSlot align: 8.
-	rRl := b load: LLVMType i64 from: (b gepI8: self fpArg offset: LLVMAOTFrameModel foxIFReceiver) align: 8 tbaa: tbaaSf.
+	rRl := b launderInvariantGroupOop:
+		       (b load: LLVMType i64 from: (b gepI8: self fpArg offset: LLVMAOTFrameModel foxIFReceiver) align: 8 tbaa: tbaaSf).
 	b store: rRl to: self rcvrSlot align: 8.
 	0 to: nArgs - 1 do: [ :i |
 		| tRl |
-		tRl := b
-			       load: LLVMType i64
-			       from: (b gepI8: self fpArg offset: (LLVMAOTFrameModel tempFpOffset: i numArgs: nArgs))
-			       align: 8
-			       tbaa: tbaaSf.
+		tRl := b launderInvariantGroupOop:
+			       (b
+				        load: LLVMType i64
+				        from: (b gepI8: self fpArg offset: (LLVMAOTFrameModel tempFpOffset: i numArgs: nArgs))
+				        align: 8
+				        tbaa: tbaaSf).
 		self store: tRl toTempAt: i ].
 	^ { mRl. rRl }
 ]

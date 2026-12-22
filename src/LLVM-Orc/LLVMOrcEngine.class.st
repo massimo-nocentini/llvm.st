@@ -55,7 +55,16 @@ Class {
 		'resolvedKeyCache',
 		'methodKeyIndexSession',
 		'lastMethodIndexRebuildMs',
-		'useSpeculativePicFeedback'
+		'useSpeculativePicFeedback',
+		'twoTierPromotion',
+		'adaptiveWarmOptLevel',
+		'adaptiveHotOptLevel',
+		'adaptiveHotHitsThreshold',
+		'adaptiveUpgradedCount',
+		'upgradingMethods',
+		'reprofilingHotMethods',
+		'reprofiledOnceMethods',
+		'upgradeFailedMethods'
 	],
 	#classVars : [
 		'Default'
@@ -201,13 +210,77 @@ LLVMOrcEngine >> adaptiveMinScore: anInteger [
 { #category : 'accessing' }
 LLVMOrcEngine >> adaptiveOptLevel [
 
-	^ adaptiveOptLevel ifNil: [ adaptiveOptLevel := 2 ]
+	^ adaptiveOptLevel ifNil: [ 2 ]
 ]
 
 { #category : 'accessing' }
 LLVMOrcEngine >> adaptiveOptLevel: anInteger [
 
 	adaptiveOptLevel := ((anInteger ifNil: [ 2 ]) max: 0) min: 3
+]
+
+{ #category : 'accessing' }
+LLVMOrcEngine >> adaptiveHotHitsThreshold [
+
+	^ adaptiveHotHitsThreshold ifNil: [ 64 ]
+]
+
+{ #category : 'accessing' }
+LLVMOrcEngine >> adaptiveHotHitsThreshold: anInteger [
+
+	adaptiveHotHitsThreshold := (anInteger ifNil: [ 64 ]) max: 1
+]
+
+{ #category : 'accessing' }
+LLVMOrcEngine >> adaptiveHotOptLevel [
+
+	^ adaptiveHotOptLevel ifNil: [ 3 ]
+]
+
+{ #category : 'accessing' }
+LLVMOrcEngine >> adaptiveHotOptLevel: anInteger [
+
+	adaptiveHotOptLevel := ((anInteger ifNil: [ 3 ]) max: 1) min: 3
+]
+
+{ #category : 'querying' }
+LLVMOrcEngine >> adaptiveUpgradedCount [
+
+	^ adaptiveUpgradedCount ifNil: [ 0 ]
+]
+
+{ #category : 'accessing' }
+LLVMOrcEngine >> adaptiveWarmOptLevel [
+
+	^ adaptiveWarmOptLevel ifNil: [ 1 ]
+]
+
+{ #category : 'accessing' }
+LLVMOrcEngine >> adaptiveWarmOptLevel: anInteger [
+
+	adaptiveWarmOptLevel := ((anInteger ifNil: [ 1 ]) max: 0) min: 3
+]
+
+{ #category : 'accessing' }
+LLVMOrcEngine >> effectiveAdaptiveInitialOptLevel [
+
+	^ self twoTierPromotion
+		  ifTrue: [ self adaptiveWarmOptLevel ]
+		  ifFalse: [ self adaptiveOptLevel ]
+]
+
+{ #category : 'accessing' }
+LLVMOrcEngine >> twoTierPromotion [
+	"Answer whether adaptive Tier-3 promotion uses two-tier fast -O1 warm compilation followed by automatic -O3 + cluster-inlining upgrade once slot hits cross adaptiveHotHitsThreshold (default true; opt-out via #twoTierPromotion: false or PHARO_LLVM_ORC_TWOTIER=0)."
+
+	self isTwoTierDisabledByEnvironment ifTrue: [ ^ false ].
+	^ twoTierPromotion ifNil: [ true ]
+]
+
+{ #category : 'accessing' }
+LLVMOrcEngine >> twoTierPromotion: aBoolean [
+
+	twoTierPromotion := aBoolean == true
 ]
 
 { #category : 'accessing' }
@@ -515,13 +588,13 @@ LLVMOrcEngine >> compileAndInstall: aCompiledMethod optLevel: optLevel forceBail
 				              speculativeEpoch: (picInputs ifNotNil: [ picInputs second ])
 				              layout: layout
 				              forceBailSupport: aBoolean
-				              forceBailAtPC: aPcOrNil.
+				              forceBailAtPC: aPcOrNil
+				              optLevel: optLevel.
 			  unit := self
 				          compileIR: artifact irString
 				          name: artifact functionName
 				          optLevel: optLevel.
 			  [
-				  self retireMethod: aCompiledMethod.
 				  installed := self
 					               registerUnit: unit
 					               entry: 0
@@ -541,13 +614,13 @@ LLVMOrcEngine >> compileAndInstall: aCompiledMethod optLevel: optLevel forceBail
 					              speculativeEpoch: nil
 					              layout: layout
 					              forceBailSupport: aBoolean
-					              forceBailAtPC: aPcOrNil.
+					              forceBailAtPC: aPcOrNil
+					              optLevel: optLevel.
 				  unit := self
 					          compileIR: artifact irString
 					          name: artifact functionName
 					          optLevel: optLevel.
 				  [
-					  self retireMethod: aCompiledMethod.
 					  installed := self
 						               registerUnit: unit
 						               entry: 0
@@ -595,7 +668,38 @@ LLVMOrcEngine >> compileAndInstallAsync: aCompiledMethod optLevel: optLevel forc
 ]
 
 { #category : 'private' }
+LLVMOrcEngine >> compileAndInstallUpgradeAsync: aCompiledMethod optLevel: optLevel [
+	"Asynchronously compile and install a hot-tier upgrade for an already-installed warm method, aborting cleanly without resurrecting the method if its warm slot was retired while compiling off-thread."
+
+	| picInputs |
+	picInputs := self speculativePicInputsFor: aCompiledMethod.
+	^ self
+		  compileAndInstallAsync: aCompiledMethod
+		  optLevel: optLevel
+		  forceBailSupport: false
+		  forceBailAtPC: nil
+		  picFeedback: (picInputs ifNotNil: [ picInputs first ])
+		  speculativeEpoch: (picInputs ifNotNil: [ picInputs second ])
+		  allowSpeculativeFallback: picInputs notNil
+		  requireInstalled: true
+]
+
+{ #category : 'private' }
 LLVMOrcEngine >> compileAndInstallAsync: aCompiledMethod optLevel: optLevel forceBailSupport: aBoolean forceBailAtPC: aPcOrNil picFeedback: picFeedbackDictOrNil speculativeEpoch: epochOrNil allowSpeculativeFallback: allowFallbackBoolean [
+
+	^ self
+		  compileAndInstallAsync: aCompiledMethod
+		  optLevel: optLevel
+		  forceBailSupport: aBoolean
+		  forceBailAtPC: aPcOrNil
+		  picFeedback: picFeedbackDictOrNil
+		  speculativeEpoch: epochOrNil
+		  allowSpeculativeFallback: allowFallbackBoolean
+		  requireInstalled: false
+]
+
+{ #category : 'private' }
+LLVMOrcEngine >> compileAndInstallAsync: aCompiledMethod optLevel: optLevel forceBailSupport: aBoolean forceBailAtPC: aPcOrNil picFeedback: picFeedbackDictOrNil speculativeEpoch: epochOrNil allowSpeculativeFallback: allowFallbackBoolean requireInstalled: requireInstalledBoolean [
 
 	| origClass origSelector layout artifact unit committed staleRetry |
 	origClass := aCompiledMethod methodClass.
@@ -607,7 +711,8 @@ LLVMOrcEngine >> compileAndInstallAsync: aCompiledMethod optLevel: optLevel forc
 		            speculativeEpoch: epochOrNil
 		            layout: layout
 		            forceBailSupport: aBoolean
-		            forceBailAtPC: aPcOrNil.
+		            forceBailAtPC: aPcOrNil
+		            optLevel: optLevel.
 	unit := self
 		        compileIRAsync: artifact irString
 		        name: artifact functionName
@@ -620,17 +725,19 @@ LLVMOrcEngine >> compileAndInstallAsync: aCompiledMethod optLevel: optLevel forc
 			          | installed |
 			          installsInFlight := (installsInFlight ifNil: [ 0 ]) + 1.
 			          [
-				          (self
-					           isMethodStillCurrent: aCompiledMethod
-					           class: origClass
-					           selector: origSelector)
+				          ((self
+					            isMethodStillCurrent: aCompiledMethod
+					            class: origClass
+					            selector: origSelector)
+					           and: [
+						           requireInstalledBoolean ~= true or: [
+							           self hasTrackedValidSlotForMethod: aCompiledMethod ] ])
 					          ifFalse: [
 						          [ self retireCodeUnit: unit ] on: Error do: [ :ignore | ].
 						          committed := true.
 						          installed := nil ]
 					          ifTrue: [
 						          [
-							          self retireMethod: aCompiledMethod.
 							          installed := self
 								                       registerUnit: unit
 								                       entry: 0
@@ -663,6 +770,7 @@ LLVMOrcEngine >> compileAndInstallAsync: aCompiledMethod optLevel: optLevel forc
 		  picFeedback: nil
 		  speculativeEpoch: nil
 		  allowSpeculativeFallback: false
+		  requireInstalled: requireInstalledBoolean
 ]
 
 { #category : 'compiling' }
@@ -1248,6 +1356,10 @@ LLVMOrcEngine >> handleSessionStartUp [
 		idleInFlightAsyncJobs := Dictionary new.
 		self pendingTierUpQueue removeAll.
 		self pendingTierUpSet removeAll.
+		self upgradingMethods removeAll.
+		self reprofilingHotMethods removeAll.
+		self reprofiledOnceMethods removeAll.
+		self upgradeFailedMethods removeAll.
 		cachedLayout := nil.
 		cachedLayoutSession := nil.
 		cachedAvailable := nil.
@@ -1551,6 +1663,13 @@ LLVMOrcEngine >> isAdaptiveDisabledByEnvironment [
 ]
 
 { #category : 'private' }
+LLVMOrcEngine >> isTwoTierDisabledByEnvironment [
+
+	^ #( '0' 'false' 'off' 'no' ) includes:
+		  (self environmentVariableNamed: 'PHARO_LLVM_ORC_TWOTIER') asLowercase
+]
+
+{ #category : 'private' }
 LLVMOrcEngine >> isOrcDisabledByEnvironment [
 
 	^ #( '0' 'false' 'off' 'no' ) includes:
@@ -1715,9 +1834,12 @@ LLVMOrcEngine >> lowerMethod: aCompiledMethod withPicFeedback: aPicProfileOrMapO
 					epoch := fb at: #aotEpoch ifAbsent: [ nil ].
 					picMap := Dictionary new.
 					(fb at: #sites ifAbsent: [ #(  ) ]) do: [ :site |
-						site isMonomorphic ifTrue: [
-							site isMonomorphicPure ifTrue: [ site resolveCalleeUsing: self ].
-							picMap at: site bcOff put: site ] ] ]
+						(site isMonomorphic or: [ site isPolymorphic or: [ site isEntrySignatureSite ] ])
+							ifTrue: [
+								site isMonomorphicPure ifTrue: [ site resolveCalleeUsing: self ].
+								picMap at: site bcOff put: site ] ].
+					(fb at: #entrySite ifAbsent: [ nil ]) ifNotNil: [ :es |
+						picMap at: es bcOff put: es ] ]
 				ifFalse: [
 					picMap := fb.
 					epoch := 1 ] ] ].
@@ -1730,6 +1852,7 @@ LLVMOrcEngine >> lowerMethod: aCompiledMethod withPicFeedback: aPicProfileOrMapO
 				   ifFalse: [ LLVMTargetLayout defaultOffline ])
 		  forceBailSupport: false
 		  forceBailAtPC: nil
+		  optLevel: 3
 ]
 
 { #category : 'private' }
@@ -1763,7 +1886,20 @@ LLVMOrcEngine >> shouldForceBranchlessForCoreMethod: aCompiledMethod [
 { #category : 'private' }
 LLVMOrcEngine >> lowerMethod: aCompiledMethod withPicFeedback: picFeedbackDictOrNil speculativeEpoch: epochOrNil layout: aLayout forceBailSupport: aBoolean forceBailAtPC: aPcOrNil [
 
-	| lowering |
+	^ self
+		  lowerMethod: aCompiledMethod
+		  withPicFeedback: picFeedbackDictOrNil
+		  speculativeEpoch: epochOrNil
+		  layout: aLayout
+		  forceBailSupport: aBoolean
+		  forceBailAtPC: aPcOrNil
+		  optLevel: 3
+]
+
+{ #category : 'private' }
+LLVMOrcEngine >> lowerMethod: aCompiledMethod withPicFeedback: picFeedbackDictOrNil speculativeEpoch: epochOrNil layout: aLayout forceBailSupport: aBoolean forceBailAtPC: aPcOrNil optLevel: optLevelInt [
+
+	| lowering effOpt |
 	(aPcOrNil isNil and: [
 		 aCompiledMethod isCompiledMethod and: [
 			 (self isAvailable not or: [ self isUffiCalloutSupported ]) and: [
@@ -1774,16 +1910,41 @@ LLVMOrcEngine >> lowerMethod: aCompiledMethod withPicFeedback: picFeedbackDictOr
 			  triple: (self hostTripleForLayout: aLayout)
 			  speculativeEpoch: epochOrNil
 			  forceBailSupport: aBoolean ].
+	effOpt := optLevelInt ifNil: [ 2 ].
 	lowering := LLVMAOTSliceLowering new
 		            targetLayout: aLayout;
 		            forceBailSupport: aBoolean;
 		            forceBailAtPC: aPcOrNil;
 		            picFeedback: picFeedbackDictOrNil;
 		            speculativeEpoch: epochOrNil;
+		            enableClusterInlining: effOpt >= 2;
+		            picResolverBlock: [ :cm | self picMapAtEpoch: epochOrNil forMethod: cm ];
 		            yourself.
 	(self shouldForceBranchlessForCoreMethod: aCompiledMethod) ifTrue: [
 		lowering branchlessOverride: true ].
 	^ lowering lowerMethod: aCompiledMethod
+]
+
+{ #category : 'private - adaptive' }
+LLVMOrcEngine >> picMapAtEpoch: expectedEpoch forMethod: aCompiledMethod [
+	"Query Pass 2 PIC profile for a callee CompiledMethod during multi-method cluster compilation, returning a bcOff->LLVMOrcPicSite Dictionary iff the live epoch matches expectedEpoch."
+
+	| profile sites entrySite map |
+	(expectedEpoch isInteger and: [ expectedEpoch > 0 ]) ifFalse: [ ^ nil ].
+	(self useSpeculativePicFeedback and: [ self isTelemetrySupported ]) ifFalse: [ ^ nil ].
+	profile := [ self picProfileFor: aCompiledMethod ]
+		           on: Error
+		           do: [ :ignore | ^ nil ].
+	(profile at: #aotEpoch ifAbsent: [ 0 ]) = expectedEpoch ifFalse: [ ^ nil ].
+	sites := profile at: #sites ifAbsent: [ #(  ) ].
+	entrySite := profile at: #entrySite ifAbsent: [ nil ].
+	map := Dictionary new.
+	sites do: [ :site |
+		(site isMonomorphic or: [ site isPolymorphic ]) ifTrue: [
+			site isMonomorphicPure ifTrue: [ site resolveCalleeUsing: self ].
+			map at: site bcOff put: site ] ].
+	entrySite ifNotNil: [ map at: entrySite bcOff put: entrySite ].
+	^ map
 ]
 
 { #category : 'private - adaptive' }
@@ -1799,16 +1960,18 @@ LLVMOrcEngine >> isStaleSpeculativeEpochError: anError [
 
 { #category : 'private - adaptive' }
 LLVMOrcEngine >> speculativePicInputsFor: aCompiledMethod [
-	"Query Pass 2 PIC profile for aCompiledMethod and return { picMap. epoch } when usable monomorphic feedback is present, or nil."
+	"Query Pass 2 PIC profile for aCompiledMethod and return { picMap. epoch } when usable monomorphic, polymorphic (!prof), or entry-frame type feedback is present, or nil."
 
-	| profile epoch sites picMap hasUsable |
+	| profile epoch sites entrySite picMap hasUsable |
 	(self useSpeculativePicFeedback and: [ self isTelemetrySupported ]) ifFalse: [ ^ nil ].
 	profile := [ self picProfileFor: aCompiledMethod ]
 		           on: Error
 		           do: [ :ignore | ^ nil ].
 	epoch := profile at: #aotEpoch ifAbsent: [ 0 ].
 	sites := profile at: #sites ifAbsent: [ #(  ) ].
-	(epoch isInteger and: [ epoch > 0 and: [ sites isNotEmpty ] ]) ifFalse: [ ^ nil ].
+	entrySite := profile at: #entrySite ifAbsent: [ nil ].
+	(epoch isInteger and: [ epoch > 0 and: [ sites isNotEmpty or: [ entrySite notNil ] ] ])
+		ifFalse: [ ^ nil ].
 	picMap := Dictionary new.
 	hasUsable := false.
 	sites do: [ :site |
@@ -1820,12 +1983,29 @@ LLVMOrcEngine >> speculativePicInputsFor: aCompiledMethod [
 				 or: [ (LLVMAOTSpeculativeInliner
 					        isEligibleForSpeculativeIntrinsicSite: site
 					        nargs: site nargs)
-				 or: [ site rcvrClassIdx = 1 or: [
-					 site rcvrClassIdx = 4 or: [
-						 site isGenericDispatch and: [
-							 (site isArg0Monomorphic and: [ site arg0ClassIdx = 1 or: [ site arg0ClassIdx = 4 ] ])
-								 or: [ site isArg1Monomorphic and: [ site arg1ClassIdx = 1 or: [ site arg1ClassIdx = 4 ] ] ] ] ] ] ] ] ]) ifTrue: [
-				hasUsable := true ] ] ].
+				 or: [ (LLVMAOTSpecializationAndVectorPass
+					        typeNameForSpurClassIndex: site rcvrClassIdx) notNil
+				 or: [ (site isArg0Monomorphic and: [
+					        (LLVMAOTSpecializationAndVectorPass
+						         typeNameForSpurClassIndex: site arg0ClassIdx) notNil ])
+				 or: [ site isArg1Monomorphic and: [
+					       (LLVMAOTSpecializationAndVectorPass
+						        typeNameForSpurClassIndex: site arg1ClassIdx) notNil ] ] ] ] ] ])
+				ifTrue: [ hasUsable := true ] ].
+		site isPolymorphic ifTrue: [
+			picMap at: site bcOff put: site.
+			hasUsable := true ] ].
+	entrySite ifNotNil: [
+		picMap at: entrySite bcOff put: entrySite.
+		((entrySite isEntryRcvrMonomorphic and: [
+			  (LLVMAOTSpecializationAndVectorPass
+				   typeNameForSpurClassIndex: entrySite rcvrClassIdx) notNil ])
+			 or: [
+				 (0 to: 3) anySatisfy: [ :ai |
+					 (entrySite isEntryArgMonomorphicAt: ai) and: [
+						 (LLVMAOTSpecializationAndVectorPass
+							  typeNameForSpurClassIndex: (entrySite entryArgClassIdxAt: ai)) notNil ] ] ])
+			ifTrue: [ hasUsable := true ] ].
 	hasUsable ifFalse: [ ^ nil ].
 	^ { picMap. epoch }
 ]
@@ -1884,14 +2064,16 @@ LLVMOrcEngine >> onClassRemoved: anAnnouncement [
 
 	(self installsInFlight = 0 and: [
 		 installedBySlot isEmpty and: [
-			 (pendingTierUpQueue isNil or: [ pendingTierUpQueue isEmpty ]) and: [
-				 resolvedKeyCache isNil or: [ resolvedKeyCache isEmpty ] ] ] ]) ifTrue: [ ^ self ].
+			 self hasTrackedUpgradeState not and: [
+				 (pendingTierUpQueue isNil or: [ pendingTierUpQueue isEmpty ]) and: [
+					 resolvedKeyCache isNil or: [ resolvedKeyCache isEmpty ] ] ] ] ]) ifTrue: [ ^ self ].
 	self lock critical: [
 		| affectedBehaviors pkg matches hasLiveSlots |
 		hasLiveSlots := installedBySlot isEmpty not.
 		(hasLiveSlots not and: [
-			 self pendingTierUpQueue isEmpty and: [
-				 resolvedKeyCache isNil or: [ resolvedKeyCache isEmpty ] ] ]) ifTrue: [ ^ self ].
+			 self hasTrackedUpgradeState not and: [
+				 self pendingTierUpQueue isEmpty and: [
+					 resolvedKeyCache isNil or: [ resolvedKeyCache isEmpty ] ] ] ]) ifTrue: [ ^ self ].
 		anAnnouncement ifNil: [ ^ self ].
 		affectedBehaviors := IdentitySet new.
 		pkg := nil.
@@ -1941,28 +2123,31 @@ LLVMOrcEngine >> onMethodChanged: anAnnouncement [
 	| annClass methodRemovedClass |
 	(self installsInFlight = 0 and: [
 		 installedBySlot isEmpty and: [
-			 autoCompilePragmas ~= true and: [
-				 autoTierUp ~= true and: [
-					 (pendingTierUpQueue isNil or: [ pendingTierUpQueue isEmpty ]) and: [
-						 methodHeaderBcIndex isNil and: [
-							 resolvedKeyCache isNil or: [ resolvedKeyCache isEmpty ] ] ] ] ] ] ]) ifTrue: [ ^ self ].
+			 self hasTrackedUpgradeState not and: [
+				 autoCompilePragmas ~= true and: [
+					 autoTierUp ~= true and: [
+						 (pendingTierUpQueue isNil or: [ pendingTierUpQueue isEmpty ]) and: [
+							 methodHeaderBcIndex isNil and: [
+								 resolvedKeyCache isNil or: [ resolvedKeyCache isEmpty ] ] ] ] ] ] ] ]) ifTrue: [ ^ self ].
 	anAnnouncement ifNil: [ ^ self ].
 	annClass := anAnnouncement class.
 	methodRemovedClass := Smalltalk globals at: #MethodRemoved ifAbsent: [ nil ].
 	(annClass == methodRemovedClass and: [
 		 self installsInFlight = 0 and: [
 			 installedBySlot isEmpty and: [
-				 (pendingTierUpQueue isNil or: [ pendingTierUpQueue isEmpty ]) and: [
-					 methodHeaderBcIndex isNil and: [
-						 resolvedKeyCache isNil or: [ resolvedKeyCache isEmpty ] ] ] ] ] ]) ifTrue: [ ^ self ].
+				 self hasTrackedUpgradeState not and: [
+					 (pendingTierUpQueue isNil or: [ pendingTierUpQueue isEmpty ]) and: [
+						 methodHeaderBcIndex isNil and: [
+							 resolvedKeyCache isNil or: [ resolvedKeyCache isEmpty ] ] ] ] ] ] ]) ifTrue: [ ^ self ].
 	self lock critical: [
 		| oldMethod newMethod |
 		(installedBySlot isEmpty and: [
-			 autoCompilePragmas ~= true and: [
-				 autoTierUp ~= true and: [
-					 self pendingTierUpQueue isEmpty and: [
-						 methodHeaderBcIndex isNil and: [
-							 resolvedKeyCache isNil or: [ resolvedKeyCache isEmpty ] ] ] ] ] ]) ifTrue: [ ^ self ].
+			 self hasTrackedUpgradeState not and: [
+				 autoCompilePragmas ~= true and: [
+					 autoTierUp ~= true and: [
+						 self pendingTierUpQueue isEmpty and: [
+							 methodHeaderBcIndex isNil and: [
+								 resolvedKeyCache isNil or: [ resolvedKeyCache isEmpty ] ] ] ] ] ] ]) ifTrue: [ ^ self ].
 		oldMethod := nil.
 		newMethod := nil.
 		annClass == methodRemovedClass
@@ -2103,9 +2288,9 @@ LLVMOrcEngine >> hotMethodsTop: maxCount minScore: minScore [
 
 { #category : 'telemetry' }
 LLVMOrcEngine >> picProfileFor: aCompiledMethod [
-	"Query Pass 2 PIC site profile for aCompiledMethod, answering a Dictionary with #aotEpoch, #method, #sites (Array of LLVMOrcPicSite), #monoCount, #polyCount, and #emptyCount."
+	"Query Pass 2 PIC site profile for aCompiledMethod, answering a Dictionary with #aotEpoch, #method, #sites (Array of call-site LLVMOrcPicSite), #entrySite (entry-signature LLVMOrcPicSite or nil), #monoCount, #polyCount, and #emptyCount."
 
-	| raw epoch rawSites sites monoCount polyCount emptyCount |
+	| raw epoch rawSites allSites entrySite sites monoCount polyCount emptyCount |
 	(aCompiledMethod notNil and: [ aCompiledMethod isCompiledMethod ]) ifFalse: [
 		^ self emptyPicProfileFor: aCompiledMethod ].
 	self isTelemetrySupported ifFalse: [ ^ self emptyPicProfileFor: aCompiledMethod ].
@@ -2121,7 +2306,9 @@ LLVMOrcEngine >> picProfileFor: aCompiledMethod [
 		^ self emptyPicProfileFor: aCompiledMethod ].
 	epoch := raw at: 1.
 	rawSites := (raw at: 2) ifNil: [ #(  ) ].
-	sites := (rawSites collect: [ :tuple | LLVMOrcPicSite fromPrimitiveTuple: tuple ]) asArray.
+	allSites := (rawSites collect: [ :tuple | LLVMOrcPicSite fromPrimitiveTuple: tuple ]) asArray.
+	entrySite := allSites detect: [ :s | s isEntrySignatureSite ] ifNone: [ nil ].
+	sites := (allSites reject: [ :s | s isEntrySignatureSite ]) asArray.
 	monoCount := 0.
 	polyCount := 0.
 	emptyCount := 0.
@@ -2136,6 +2323,7 @@ LLVMOrcEngine >> picProfileFor: aCompiledMethod [
 		  at: #aotEpoch put: epoch;
 		  at: #method put: aCompiledMethod;
 		  at: #sites put: sites;
+		  at: #entrySite put: entrySite;
 		  at: #monoCount put: monoCount;
 		  at: #polyCount put: polyCount;
 		  at: #emptyCount put: emptyCount;
@@ -2148,7 +2336,9 @@ LLVMOrcEngine >> resetTelemetry [
 
 	self lock critical: [
 		self adaptiveFailedKeys removeAll.
+		self upgradeFailedMethods removeAll.
 		adaptivePromotedCount := 0.
+		adaptiveUpgradedCount := 0.
 		methodHeaderBcIndex := nil.
 		resolvedKeyCache := nil.
 		methodKeyIndexSession := nil.
@@ -2285,7 +2475,44 @@ LLVMOrcEngine >> promoteAdaptiveHotMethodsTop: maxCount minScore: minScore [
 								self recordAdaptiveFailedKey: key ] ] ] ] ].
 
 	candidates isNotEmpty ifTrue: [
-		promoSummary := self promoteMethods: candidates optLevel: self adaptiveOptLevel.
+		| directHot warmInitial |
+		directHot := OrderedCollection new.
+		warmInitial := OrderedCollection new.
+		self lock critical: [
+			candidates do: [ :m |
+				(self reprofilingHotMethods includes: m)
+					ifTrue: [
+						self reprofilingHotMethods remove: m ifAbsent: [ ].
+						directHot add: m ]
+					ifFalse: [ warmInitial add: m ] ] ].
+		promoSummary := Dictionary new
+			                at: #compiled put: 0;
+			                at: #failed put: 0;
+			                at: #failedDetails put: OrderedCollection new;
+			                at: #skippedDetails put: OrderedCollection new;
+			                yourself.
+		warmInitial isNotEmpty ifTrue: [
+			| ws |
+			ws := self
+				      promoteMethods: warmInitial
+				      optLevel: self effectiveAdaptiveInitialOptLevel.
+			promoSummary at: #compiled put: (promoSummary at: #compiled) + (ws at: #compiled ifAbsent: [ 0 ]).
+			promoSummary at: #failed put: (promoSummary at: #failed) + (ws at: #failed ifAbsent: [ 0 ]).
+			(promoSummary at: #failedDetails) addAll: (ws at: #failedDetails ifAbsent: [ #(  ) ]).
+			(promoSummary at: #skippedDetails) addAll: (ws at: #skippedDetails ifAbsent: [ #(  ) ]) ].
+		directHot isNotEmpty ifTrue: [
+			| hs hotCompiled |
+			hs := self
+				      promoteMethods: directHot
+				      optLevel: self adaptiveHotOptLevel.
+			hotCompiled := hs at: #compiled ifAbsent: [ 0 ].
+			hotCompiled > 0 ifTrue: [
+				self lock critical: [
+					adaptiveUpgradedCount := self adaptiveUpgradedCount + hotCompiled ] ].
+			promoSummary at: #compiled put: (promoSummary at: #compiled) + hotCompiled.
+			promoSummary at: #failed put: (promoSummary at: #failed) + (hs at: #failed ifAbsent: [ 0 ]).
+			(promoSummary at: #failedDetails) addAll: (hs at: #failedDetails ifAbsent: [ #(  ) ]).
+			(promoSummary at: #skippedDetails) addAll: (hs at: #skippedDetails ifAbsent: [ #(  ) ]) ].
 		promoted := promoSummary at: #compiled ifAbsent: [ 0 ].
 		failed := promoSummary at: #failed ifAbsent: [ 0 ].
 		promoted > 0 ifTrue: [
@@ -2329,9 +2556,229 @@ LLVMOrcEngine >> emptyPicProfileFor: aCompiledMethod [
 		  at: #aotEpoch put: 0;
 		  at: #method put: aCompiledMethod;
 		  at: #sites put: #(  );
+		  at: #entrySite put: nil;
 		  at: #monoCount put: 0;
 		  at: #polyCount put: 0;
 		  at: #emptyCount put: 0;
+		  yourself
+]
+
+{ #category : 'private - adaptive' }
+LLVMOrcEngine >> hasTrackedUpgradeState [
+
+	^ (reprofilingHotMethods notNil and: [ reprofilingHotMethods isNotEmpty ])
+		  or: [ (reprofiledOnceMethods notNil and: [ reprofiledOnceMethods isNotEmpty ])
+		  or: [ upgradeFailedMethods notNil and: [ upgradeFailedMethods isNotEmpty ] ] ]
+]
+
+{ #category : 'private - adaptive' }
+LLVMOrcEngine >> hasTrackedValidSlotForMethod: aCompiledMethod [
+
+	^ installedBySlot values anySatisfy: [ :im |
+		  im isValid and: [ im method == aCompiledMethod ] ]
+]
+
+{ #category : 'private - adaptive' }
+LLVMOrcEngine >> reprofiledOnceMethods [
+
+	^ reprofiledOnceMethods ifNil: [ reprofiledOnceMethods := IdentitySet new ]
+]
+
+{ #category : 'private - adaptive' }
+LLVMOrcEngine >> reprofilingHotMethods [
+
+	^ reprofilingHotMethods ifNil: [ reprofilingHotMethods := IdentitySet new ]
+]
+
+{ #category : 'private - adaptive' }
+LLVMOrcEngine >> upgradeFailedMethods [
+
+	^ upgradeFailedMethods ifNil: [ upgradeFailedMethods := IdentitySet new ]
+]
+
+{ #category : 'private - adaptive' }
+LLVMOrcEngine >> methodCanBenefitFromPicReprofile: aCompiledMethod [
+	"Answer true when `aCompiledMethod` has formal arguments (16rFFFF entry-signature specialization/vectorization) or any SistaV1 send/collection bytecode (`96..175`, `234`) that benefits from Pass 2 PIC telemetry."
+
+	| start end bytes dec |
+	(aCompiledMethod notNil and: [ aCompiledMethod isCompiledMethod ]) ifFalse: [ ^ false ].
+	aCompiledMethod numArgs > 0 ifTrue: [ ^ true ].
+	start := aCompiledMethod initialPC.
+	end := aCompiledMethod endPC.
+	end >= start ifFalse: [ ^ false ].
+	bytes := ByteArray new: end - start + 1.
+	start to: end do: [ :i | bytes at: i - start + 1 put: (aCompiledMethod at: i) ].
+	dec := [ LLVMSistaDecoder decodeBytecodes: bytes ] on: Error do: [ ^ false ].
+	^ dec reachableInstructions anySatisfy: [ :ins |
+		  (ins opcode between: 96 and: 175) or: [ ins opcode = 234 ] ]
+]
+
+{ #category : 'private - adaptive' }
+LLVMOrcEngine >> methodHasLiteralSendForPic: aCompiledMethod [
+
+	^ self methodCanBenefitFromPicReprofile: aCompiledMethod
+]
+
+{ #category : 'private - adaptive' }
+LLVMOrcEngine >> upgradingMethods [
+
+	^ upgradingMethods ifNil: [ upgradingMethods := IdentitySet new ]
+]
+
+{ #category : 'tier-up' }
+LLVMOrcEngine >> upgradeHotInstalledMethods [
+	"Upgrade live warm (-O1/-O2) installed methods whose execution hit count has reached adaptiveHotHitsThreshold to adaptiveHotOptLevel (-O3 + multi-method PIC cluster inlining), atomically swapping their LLVMIRAotSlot and retiring the displaced code unit."
+
+	^ self
+		  upgradeHotInstalledMethodsBudget: (self adaptiveBatchSize min: 4)
+		  minHits: self adaptiveHotHitsThreshold
+]
+
+{ #category : 'tier-up' }
+LLVMOrcEngine >> upgradeHotInstalledMethodsBudget: maxCountInteger minHits: minHitsInteger [
+	"Scan live installed methods with unit optLevel < adaptiveHotOptLevel and hits >= minHitsInteger, sort descending by hits, and upgrade up to maxCountInteger methods to adaptiveHotOptLevel."
+
+	| budget minHits hotOpt candidates upgraded failed upgradedMethods useAsync |
+	budget := (maxCountInteger ifNil: [ 0 ]) max: 0.
+	minHits := (minHitsInteger ifNil: [ 64 ]) max: 1.
+	hotOpt := self adaptiveHotOptLevel.
+	(budget > 0 and: [ self isAvailable and: [ self isEnabled ] ]) ifFalse: [
+		^ Dictionary new
+			  at: #considered put: 0;
+			  at: #upgraded put: 0;
+			  at: #failed put: 0;
+			  at: #upgradedMethods put: OrderedCollection new;
+			  yourself ].
+
+	candidates := self lock critical: [
+		              | pairs sorted |
+		              pairs := OrderedCollection new.
+		              installedBySlot values do: [ :im |
+			              | unitOpt effFlags hits m |
+			              m := im method.
+			              unitOpt := im unit
+				                         ifNil: [ hotOpt ]
+				                         ifNotNil: [ :u | u optLevel ifNil: [ hotOpt ] ].
+			              effFlags := (im flags ifNil: [ 0 ]) bitOr:
+				                          (im artifact
+					                           ifNil: [ 0 ]
+					                           ifNotNil: [ :a | a flags ifNil: [ 0 ] ]).
+			              (im isValid
+				               and: [ unitOpt < hotOpt
+				               and: [ (effFlags bitAnd: 32) = 0
+				               and: [ (self isMethodValidForTierUp: m)
+				               and: [ (self upgradingMethods includes: m) not
+				               and: [ (self upgradeFailedMethods includes: m) not
+				               and: [ self isInstalledMethodLiveInVM: im ] ] ] ] ] ]) ifTrue: [
+				              hits := [ im hits ] on: Error do: [ 0 ].
+				              hits >= minHits ifTrue: [ pairs add: m -> hits ] ] ].
+		              sorted := pairs asArray sorted: [ :a :b | a value > b value ].
+		              ((sorted copyFrom: 1 to: (budget min: sorted size)) collect: #key) asArray ].
+
+	upgraded := 0.
+	failed := 0.
+	upgradedMethods := OrderedCollection new.
+	useAsync := self shouldUseAsyncCompileForPromote.
+
+	candidates do: [ :method |
+		| claim |
+		claim := self lock critical: [
+			         (self upgradingMethods includes: method)
+				         ifTrue: [ false ]
+				         ifFalse: [
+					         self upgradingMethods add: method.
+					         true ] ].
+		claim ifTrue: [
+			[
+				[
+					| canReprofile picInputsBefore hadUsablePic epochBefore needsReprofile |
+					canReprofile := self useSpeculativePicFeedback == true and: [
+						                self isTelemetrySupported and: [
+							                (self lock critical: [
+								                 (self reprofiledOnceMethods includes: method) not ])
+								                and: [ self methodCanBenefitFromPicReprofile: method ] ] ].
+					picInputsBefore := canReprofile
+						                   ifTrue: [ self speculativePicInputsFor: method ]
+						                   ifFalse: [ nil ].
+					hadUsablePic := picInputsBefore notNil.
+					epochBefore := picInputsBefore ifNotNil: [ picInputsBefore second ].
+					needsReprofile := canReprofile and: [
+						                  hadUsablePic not and: [
+							                  | prevIm prevEpoch prof curEpoch prevHadNoPic neverRanInCurEpoch |
+							                  prevIm := self lock critical: [
+								                            installedBySlot values
+									                            detect: [ :im | im isValid and: [ im method == method ] ]
+									                            ifNone: [ nil ] ].
+							                  prevEpoch := (prevIm ifNotNil: [ prevIm installedAotEpoch ]) ifNil: [ 0 ].
+							                  prof := [ self picProfileFor: method ]
+								                          on: Error
+								                          do: [ nil ].
+							                  curEpoch := prof
+								                              ifNil: [ 0 ]
+								                              ifNotNil: [ prof at: #aotEpoch ifAbsent: [ 0 ] ].
+							                  prevHadNoPic := prevIm notNil and: [
+								                                  prevIm artifact isNil or: [
+									                                  prevIm artifact speculativeEpoch isNil ] ].
+							                  neverRanInCurEpoch := prof isNil or: [
+								                                        (prof at: #sites ifAbsent: [ #(  ) ]) isEmpty
+									                                        and: [
+									                                        (prof at: #entrySite ifAbsent: [ nil ]) isNil ] ].
+							                  prevIm notNil and: [
+								                  (prevHadNoPic and: [ neverRanInCurEpoch ]) or: [
+									                  prevEpoch > 0 and: [ curEpoch > prevEpoch ] ] ] ] ].
+					needsReprofile
+						ifTrue: [
+							"Warm -O1 slot was installed without PICs or an intervening epoch bump cleared Pass 2 telemetry while warm -O1 was pinned:
+							 retire once so Pass 2 refreshes current-epoch PICs + entry signatures and promotes straight to -O3."
+							self lock critical: [
+								self reprofiledOnceMethods add: method.
+								self reprofilingHotMethods add: method ].
+							[ self retireMethod: method ] on: Error do: [ :ignore | ] ]
+						ifFalse: [
+							| installed epochAfter racedStaleFallback |
+							installed := useAsync
+								             ifTrue: [ self compileAndInstallUpgradeAsync: method optLevel: hotOpt ]
+								             ifFalse: [ self compileAndInstall: method optLevel: hotOpt ].
+							epochAfter := [ self registryStats at: #aotEpoch ]
+								              on: Error
+								              do: [ epochBefore ifNil: [ 0 ] ].
+							racedStaleFallback := hadUsablePic and: [
+								                      epochBefore isInteger and: [
+									                      epochAfter > epochBefore and: [
+										                      installed notNil and: [
+											                      installed artifact notNil and: [
+												                      installed artifact speculativeEpoch isNil and: [
+													                      self lock critical: [
+														                      (self reprofiledOnceMethods includes: method) not ] ] ] ] ] ] ].
+							racedStaleFallback
+								ifTrue: [
+									self lock critical: [
+										self reprofiledOnceMethods add: method.
+										self reprofilingHotMethods add: method ].
+									[ self retireMethod: method ] on: Error do: [ :ignore | ] ]
+								ifFalse: [
+									installed ifNotNil: [
+										upgraded := upgraded + 1.
+										upgradedMethods add: installed.
+										self lock critical: [
+											self reprofilingHotMethods remove: method ifAbsent: [ ].
+											adaptiveUpgradedCount := self adaptiveUpgradedCount + 1 ] ] ] ] ]
+					on: Error
+					do: [ :ignore |
+						failed := failed + 1.
+						self lock critical: [
+							(self isMethodValidForTierUp: method) ifTrue: [
+								self upgradeFailedMethods add: method ] ] ] ]
+				ensure: [
+					self lock critical: [
+						self upgradingMethods remove: method ifAbsent: [ ] ] ] ].
+		Processor yield ].
+
+	^ Dictionary new
+		  at: #considered put: candidates size;
+		  at: #upgraded put: upgraded;
+		  at: #failed put: failed;
+		  at: #upgradedMethods put: upgradedMethods;
 		  yourself
 ]
 
@@ -2366,9 +2813,11 @@ LLVMOrcEngine >> evictCompiledMethodFromLookupCaches: aCompiledMethod [
 
 { #category : 'private - adaptive' }
 LLVMOrcEngine >> forgetAdaptiveFailedKeyForMethod: aCompiledMethod [
-	"Remove aCompiledMethod's key from adaptiveFailedKeys if present (must be called under self lock)."
+	"Remove aCompiledMethod's key from adaptiveFailedKeys and upgradeFailedMethods if present (must be called under self lock)."
 
 	| key litHash |
+	upgradeFailedMethods ifNotNil: [ :fset |
+		fset remove: aCompiledMethod ifAbsent: [ ] ].
 	(adaptiveFailedKeys isNil or: [ adaptiveFailedKeys isEmpty ]) ifTrue: [ ^ self ].
 	key := self methodRegistryKeyFor: aCompiledMethod.
 	key ifNil: [ ^ self ].
@@ -2993,16 +3442,25 @@ LLVMOrcEngine >> pendingTierUpSet [
 { #category : 'private - tier-up' }
 LLVMOrcEngine >> prunePendingQueueForBehaviors: affectedBehaviors package: pkgOrNil [
 
-	| queue set kept |
+	| shouldDrop queue set kept |
+	shouldDrop := [ :m |
+		              | cls |
+		              cls := m methodClass.
+		              (self isMethodValidForTierUp: m) not
+			              or: [ (affectedBehaviors includes: cls)
+			              or: [ pkgOrNil notNil and: [ (m respondsTo: #package) and: [ m package == pkgOrNil ] ] ] ] ].
+	reprofilingHotMethods ifNotNil: [ :rset |
+		(rset select: shouldDrop) do: [ :m | rset remove: m ifAbsent: [ ] ] ].
+	reprofiledOnceMethods ifNotNil: [ :oset |
+		(oset select: shouldDrop) do: [ :m | oset remove: m ifAbsent: [ ] ] ].
+	upgradeFailedMethods ifNotNil: [ :fset |
+		(fset select: shouldDrop) do: [ :m | fset remove: m ifAbsent: [ ] ] ].
 	queue := self pendingTierUpQueue.
 	queue isEmpty ifTrue: [ ^ self ].
 	set := self pendingTierUpSet.
 	kept := queue reject: [ :m |
-		        | cls drop |
-		        cls := m methodClass.
-		        drop := (self isMethodValidForTierUp: m) not
-			                or: [ (affectedBehaviors includes: cls)
-			                or: [ pkgOrNil notNil and: [ (m respondsTo: #package) and: [ m package == pkgOrNil ] ] ] ].
+		        | drop |
+		        drop := shouldDrop value: m.
 		        drop ifTrue: [ set remove: m ifAbsent: [ ] ].
 		        drop ].
 	pendingTierUpQueue := kept
@@ -3012,6 +3470,12 @@ LLVMOrcEngine >> prunePendingQueueForBehaviors: affectedBehaviors package: pkgOr
 LLVMOrcEngine >> removePendingMethod: aCompiledMethod [
 
 	| queue set |
+	reprofilingHotMethods ifNotNil: [ :rset |
+		rset remove: aCompiledMethod ifAbsent: [ ] ].
+	reprofiledOnceMethods ifNotNil: [ :oset |
+		oset remove: aCompiledMethod ifAbsent: [ ] ].
+	upgradeFailedMethods ifNotNil: [ :fset |
+		fset remove: aCompiledMethod ifAbsent: [ ] ].
 	queue := self pendingTierUpQueue.
 	queue isEmpty ifTrue: [ ^ self ].
 	set := self pendingTierUpSet.
@@ -3079,6 +3543,10 @@ LLVMOrcEngine >> maybeRunAdaptiveIdlePoll [
 		  summary := self
 			             promoteAdaptiveHotMethodsTop: self adaptiveBatchSize
 			             minScore: self adaptiveMinScore.
+		  self twoTierPromotion ifTrue: [
+			  [ self upgradeHotInstalledMethods ]
+				  on: Error
+				  do: [ :ignore | ] ].
 		  self isUffiCalloutSupported ifTrue: [
 			  [ self promotePendingFFIMethodsBudget: (self adaptiveBatchSize min: 4) ]
 				  on: Error
@@ -3747,31 +4215,41 @@ LLVMOrcEngine >> registerUnit: aCodeUnit entry: zeroBasedIdx method: aCompiledMe
 LLVMOrcEngine >> registerUnit: aCodeUnit entry: zeroBasedIdx method: aCompiledMethod flags: flagsInt artifact: anArtifactOrNil [
 
 	^ self lock critical: [
-		  | slotHandle installed |
+		  | slotHandle effFlags displaced installed |
 		  installsInFlight := (installsInFlight ifNil: [ 0 ]) + 1.
 		  [
-			  self retireDisplacedMethodsMatchingMethod: aCompiledMethod.
 			  slotHandle := self
 				                primitiveRegister: aCodeUnit handle
 				                entry: zeroBasedIdx
 				                method: aCompiledMethod
 				                flags: flagsInt.
+			  effFlags := ([ (self slotStats: slotHandle) at: #flags ]
+				               on: Error
+				               do: [ nil ]) ifNil: [ flagsInt ifNil: [ 0 ] ].
+			  displaced := self
+				               displacedMethodsMatchingMethod: aCompiledMethod
+				               effectiveFlags: effFlags.
 			  installed := LLVMOrcInstalledMethod
 				               engine: self
 				               unit: aCodeUnit
 				               slotHandle: slotHandle
 				               method: aCompiledMethod
 				               entryIndex: zeroBasedIdx
-				               flags: flagsInt
+				               flags: effFlags
 				               artifact: anArtifactOrNil.
-			  ([ (self slotStats: slotHandle) at: #flags ]
-				   on: Error
-				   do: [ nil ]) ifNotNil: [ :effFlags | installed flags: effFlags ].
+			  aCodeUnit addInstalledMethod: installed.
+			  installedBySlot at: slotHandle put: installed.
+			  displaced do: [ :oldIm |
+				  (oldIm ~~ installed and: [ oldIm isValid ]) ifTrue: [
+					  [ self retireInstalledMethod: oldIm ]
+						  on: LLVMOrcError
+						  do: [ :ignore | ] ] ].
 			  installed rawSlotIndex: ([ self primitiveSlotFor: aCompiledMethod ]
 					   on: Error
 					   do: [ nil ]).
-			  aCodeUnit addInstalledMethod: installed.
-			  installedBySlot at: slotHandle put: installed.
+			  installed installedAotEpoch: ([ (self registryStats at: #aotEpoch) ]
+					   on: Error
+					   do: [ 0 ]).
 			  installed ]
 			  ensure: [ installsInFlight := installsInFlight - 1 ] ]
 ]
@@ -3827,6 +4305,10 @@ LLVMOrcEngine >> retireAll [
 								  recordOrcError: ex
 								  defaultPrimitive: 'primitiveRetireSlot'
 								  into: firstErr ] ] ] ].
+		  self upgradingMethods removeAll.
+		  self reprofilingHotMethods removeAll.
+		  self reprofiledOnceMethods removeAll.
+		  self upgradeFailedMethods removeAll.
 		  self signalDeferredOrcError: firstErr.
 		  retiredCount ]
 ]
@@ -3854,19 +4336,38 @@ LLVMOrcEngine >> retireCodeUnit: aCodeUnit [
 ]
 
 { #category : 'private' }
+LLVMOrcEngine >> displacedMethodsMatchingMethod: aCompiledMethod [
+
+	^ self displacedMethodsMatchingMethod: aCompiledMethod effectiveFlags: 16
+]
+
+{ #category : 'private' }
+LLVMOrcEngine >> displacedMethodsMatchingMethod: aCompiledMethod effectiveFlags: effFlagsInt [
+	"Answer all tracked live slots displaced when registering `aCompiledMethod` with `effFlagsInt`:
+	 - always displaces any slot installed for the exact `aCompiledMethod` object or matching `(headerOop, fnv1a64, bcLen, litHash)`;
+	 - when the new slot is generic non-speculative/non-lit-keyed (`(effFlagsInt bitAnd: 48) = 0`), also matches any existing generic non-epoch-bound slot sharing `(headerOop, fnv1a64, bcLen)` (which C's `llvmir_aot_htab_find_pos` atomically displaces), while preserving distinct twin-bytecode speculative/lit-keyed slots."
+
+	| targetKey targetLitHash newIsGeneric |
+	targetKey := self methodRegistryKeyFor: aCompiledMethod.
+	targetLitHash := self literalHashFor: aCompiledMethod.
+	newIsGeneric := ((effFlagsInt ifNil: [ 0 ]) bitAnd: 48) = 0.
+	^ (installedBySlot values select: [ :im |
+		   im isValid and: [
+			   im method == aCompiledMethod or: [
+				   targetKey notNil
+					   and: [ (self installedMethodRegistryKeyFor: im) = targetKey
+					   and: [
+						   im method isNil
+							   or: [ (self literalHashFor: im method) = targetLitHash
+							   or: [ newIsGeneric and: [ im isEpochBound not ] ] ] ] ] ] ] ])
+		  asArray
+]
+
+{ #category : 'private' }
 LLVMOrcEngine >> retireDisplacedMethodsMatchingMethod: aCompiledMethod [
 	"Retire any tracked live slots whose (headerOop, fnv1a64, bcLen, litHash) key matches aCompiledMethod, preserving distinct twin-bytecode methods with different literal hashes."
 
-	| targetKey targetLitHash matches |
-	targetKey := self methodRegistryKeyFor: aCompiledMethod.
-	targetKey ifNil: [ ^ self ].
-	targetLitHash := self literalHashFor: aCompiledMethod.
-	matches := (installedBySlot values select: [ :im |
-		            im isValid
-			            and: [ (self installedMethodRegistryKeyFor: im) = targetKey
-			            and: [ im method isNil or: [ (self literalHashFor: im method) = targetLitHash ] ] ] ])
-		           asArray.
-	matches do: [ :im |
+	(self displacedMethodsMatchingMethod: aCompiledMethod) do: [ :im |
 		im isValid ifTrue: [
 			[ self retireInstalledMethod: im ]
 				on: LLVMOrcError
@@ -3903,6 +4404,8 @@ LLVMOrcEngine >> retireMethod: aCompiledMethod [
 		  | retiredAny matches firstErr |
 		  retiredAny := false.
 		  firstErr := { nil. nil. nil }.
+		  upgradeFailedMethods ifNotNil: [ :fset |
+			  fset remove: aCompiledMethod ifAbsent: [ ] ].
 		  matches := (installedBySlot values select: [ :im |
 			              im isValid and: [ im method == aCompiledMethod ] ]) asArray.
 		  matches do: [ :im |
@@ -4059,7 +4562,9 @@ LLVMOrcEngine >> statusReport [
 				  nextPutAll: '  telemetrySupported: false';
 				  nextPutAll: ', autoPromoteAdaptive: '; print: self autoPromoteAdaptive;
 				  nextPutAll: ', adaptivePromotedCount: '; print: self adaptivePromotedCount;
-				  nextPutAll: ', adaptiveFailedCount: '; print: self adaptiveFailedCount; lf;
+				  nextPutAll: ', adaptiveFailedCount: '; print: self adaptiveFailedCount;
+				  nextPutAll: ', twoTierPromotion: '; print: self twoTierPromotion;
+				  nextPutAll: ', adaptiveUpgradedCount: '; print: self adaptiveUpgradedCount; lf;
 				  nextPutAll: '  activeUnits: '; print: self activeUnits size;
 				  nextPutAll: ', trackedSlots: '; print: self installedMethods size ] ].
 	info := [ self info ] on: LLVMOrcError do: [ :ignore | nil ].
@@ -4081,7 +4586,12 @@ LLVMOrcEngine >> statusReport [
 			  nextPutAll: '  telemetrySupported: '; print: self isTelemetrySupported;
 			  nextPutAll: ', autoPromoteAdaptive: '; print: self autoPromoteAdaptive;
 			  nextPutAll: ', adaptivePromotedCount: '; print: self adaptivePromotedCount;
-			  nextPutAll: ', adaptiveFailedCount: '; print: self adaptiveFailedCount; lf.
+			  nextPutAll: ', adaptiveFailedCount: '; print: self adaptiveFailedCount;
+			  nextPutAll: ', twoTierPromotion: '; print: self twoTierPromotion;
+			  nextPutAll: ' (-O'; print: self adaptiveWarmOptLevel;
+			  nextPutAll: '->-O'; print: self adaptiveHotOptLevel;
+			  nextPutAll: '@'; print: self adaptiveHotHitsThreshold;
+			  nextPutAll: '), adaptiveUpgradedCount: '; print: self adaptiveUpgradedCount; lf.
 		  info ifNotNil: [
 			  s
 				  nextPutAll: '  host: ';

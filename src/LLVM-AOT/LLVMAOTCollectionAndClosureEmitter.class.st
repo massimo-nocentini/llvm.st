@@ -559,9 +559,9 @@ LLVMAOTCollectionAndClosureEmitter >> emitElementWriteWordArrayPtr: rPtr index0:
 
 { #category : 'private - collections' }
 LLVMAOTCollectionAndClosureEmitter >> emitGenericClassDispatchCi: ci header32: hdr32 prefix: prefixString failBlock: failBlk [
-	"Emit dynamic classIndex cascade against LLVMTargetLayout slots (skipping 0xFFFFFFFFU and lazily adopting WordArray on format 10..11). Return Dictionary { typeName -> block }."
+	"Emit dynamic classIndex cascade against LLVMTargetLayout slots (reordering & weighting the hot branch when Pass 2 PIC telemetry observed a monomorphic collection class, and lazily adopting WordArray on format 10..11). Return Dictionary { typeName -> block }."
 
-	| b fn layout blocks fixedSpecs wordCi isWord wordMissBlk |
+	| b fn layout blocks fixedSpecs site hotType polyWeights hotWeights wordCi isWord wordMissBlk |
 	b := self builder.
 	fn := self function.
 	layout := self targetLayout.
@@ -569,21 +569,46 @@ LLVMAOTCollectionAndClosureEmitter >> emitGenericClassDispatchCi: ci header32: h
 	self heapCollectionTypeNames do: [ :name |
 		blocks at: name put: (fn appendBlock: prefixString , '_' , name) ].
 
-	fixedSpecs := {
-		              ('Array' -> layout offAotArrayClassIdx).
-		              ('ByteArray' -> layout offAotByteArrayClassIdx).
-		              ('ByteString' -> layout offAotByteStringClassIdx).
-		              ('Float32Array' -> layout offAotFloat32ArrayClassIdx).
-		              ('Float64Array' -> layout offAotFloat64ArrayClassIdx) }.
+	fixedSpecs := OrderedCollection
+		              with: 'Array' -> layout offAotArrayClassIdx
+		              with: 'ByteArray' -> layout offAotByteArrayClassIdx
+		              with: 'ByteString' -> layout offAotByteStringClassIdx
+		              with: 'Float32Array' -> layout offAotFloat32ArrayClassIdx
+		              with: 'Float64Array' -> layout offAotFloat64ArrayClassIdx.
+
+	site := self lowering ifNotNil: [ :l | l currentPicSite ].
+	hotType := nil.
+	polyWeights := nil.
+	hotWeights := nil.
+	site ifNotNil: [
+		site isPolymorphic
+			ifTrue: [ polyWeights := self module addBranchWeightsLikely: 64 unlikely: 64 ]
+			ifFalse: [
+				site isMonomorphic ifTrue: [
+					hotType := LLVMAOTSpecializationAndVectorPass
+						           typeNameForSpurClassIndex: site rcvrClassIdx.
+					hotType ifNotNil: [
+						hotWeights := self module addBranchWeightsLikely: 4096 unlikely: 1 ] ] ] ].
+	hotType ifNotNil: [
+		(fixedSpecs detect: [ :p | p key = hotType ] ifNone: [ nil ]) ifNotNil: [ :hitPair |
+			fixedSpecs remove: hitPair.
+			fixedSpecs addFirst: hitPair ] ].
+
 	fixedSpecs do: [ :pair |
-		| clsName expCi notUnset eqCi isMatch nextBlk |
+		| clsName expCi notUnset eqCi isMatch nextBlk wid |
 		clsName := pair key.
 		expCi := self loadHotStateI32At: pair value.
 		notUnset := b icmp: #ne lhs: expCi rhs: (LLVMValue i32: -1).
 		eqCi := b icmp: #eq lhs: ci rhs: expCi.
 		isMatch := b and: notUnset and: eqCi.
 		nextBlk := fn appendBlock: prefixString , '_chk_' , clsName.
-		b condBr: isMatch then: (blocks at: clsName) else: nextBlk.
+		wid := polyWeights ifNil: [
+			       clsName = hotType
+				       ifTrue: [ hotWeights ]
+				       ifFalse: [ nil ] ].
+		wid
+			ifNil: [ b condBr: isMatch then: (blocks at: clsName) else: nextBlk ]
+			ifNotNil: [ b condBr: isMatch then: (blocks at: clsName) else: nextBlk branchWeights: wid ].
 		b positionAtEnd: nextBlk ].
 
 	wordCi := self loadHotStateI32At: layout offAotWordArrayClassIdx.
@@ -591,7 +616,13 @@ LLVMAOTCollectionAndClosureEmitter >> emitGenericClassDispatchCi: ci header32: h
 		          and: (b icmp: #ne lhs: wordCi rhs: (LLVMValue i32: -1))
 		          and: (b icmp: #eq lhs: ci rhs: wordCi).
 	wordMissBlk := fn appendBlock: prefixString , '_wmiss'.
-	b condBr: isWord then: (blocks at: 'WordArray') else: wordMissBlk.
+	(polyWeights ifNil: [
+		 hotType = 'WordArray'
+			 ifTrue: [ hotWeights ]
+			 ifFalse: [ nil ] ])
+		ifNil: [ b condBr: isWord then: (blocks at: 'WordArray') else: wordMissBlk ]
+		ifNotNil: [ :wid |
+			b condBr: isWord then: (blocks at: 'WordArray') else: wordMissBlk branchWeights: wid ].
 
 	self
 		emitWordArrayAdoptIn: wordMissBlk
@@ -626,12 +657,14 @@ LLVMAOTCollectionAndClosureEmitter >> emitIsNotForwardedHeader32: hdr32Val [
 { #category : 'private - heap' }
 LLVMAOTCollectionAndClosureEmitter >> emitLoadHeader32FromPtr: objPtr [
 
-	^ self builder load: LLVMType i32 from: objPtr align: 4 tbaa: self module tbaaSpurHeaderId
+	self builder assumeSpurObjectPtr: objPtr.
+	^ self builder load: LLVMType i32 from: objPtr align: 8 tbaa: self module tbaaSpurHeaderId
 ]
 
 { #category : 'private - heap' }
 LLVMAOTCollectionAndClosureEmitter >> emitLoadHeader64FromPtr: objPtr [
 
+	self builder assumeSpurObjectPtr: objPtr.
 	^ self builder load: LLVMType i64 from: objPtr align: 8 tbaa: self module tbaaSpurHeaderId
 ]
 

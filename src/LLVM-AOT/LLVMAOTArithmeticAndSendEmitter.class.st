@@ -177,9 +177,9 @@ LLVMAOTArithmeticAndSendEmitter >> lowerLiteralSend: ins inDepth: inDepth nextBl
 
 { #category : 'public' }
 LLVMAOTArithmeticAndSendEmitter >> lowerLiteralSend: ins inDepth: inDepth fastNextBlock: fastNextBlk nextBlock: nextBlk [
-	"Lower normal literal sends (`128..175`, `234`) via optional speculative MONO_QUICK/MONO_PURE fast path falling back to receiver classTag + methodCache probe / `llvmir_rt_aot_send_miss`."
+	"Lower normal literal sends (`128..175`, `234`) via optional multi-method PIC cluster call or speculative MONO_QUICK/MONO_PURE fast path, falling back to receiver classTag + methodCache probe / `llvmir_rt_aot_send_miss`."
 
-	| nargs surviving curMethod methodPtr selPtr sel rcvr bailBlk ctag inliner fallbackBlk |
+	| nargs surviving curMethod methodPtr selPtr sel cc rcvr bailBlk ctag inliner fallbackBlk |
 	nargs := ins sendNumArgs.
 	surviving := inDepth - nargs - 1.
 	curMethod := self loadMethod.
@@ -189,9 +189,35 @@ LLVMAOTArithmeticAndSendEmitter >> lowerLiteralSend: ins inDepth: inDepth fastNe
 		          offset: (LLVMAOTFrameModel literalByteOffset: ins sendLiteralIndex).
 	sel := self builder load: LLVMType i64 from: selPtr align: 8 tbaa: self module tbaaSpurPayloadId.
 
-	rcvr := self loadStackAt: surviving + 1.
+	cc := self lowering ifNotNil: [ :l | l clusterCompiler ].
+	rcvr := (cc notNil and: [ cc isActive ])
+		        ifTrue: [ cc callerOperandAtStackIndex: surviving + 1 atPc: ins pc ]
+		        ifFalse: [ self loadStackAt: surviving + 1 ].
 	bailBlk := self bailBlockForPc: ins pc depth: inDepth.
 	ctag := self emitSendReceiverClassTag: rcvr bailBlock: bailBlk.
+
+	(cc notNil and: [ cc isActive and: [ (self lowering picSiteAtPc: ins pc) notNil ] ]) ifTrue: [
+		fallbackBlk := self function appendBlock: 'cluster_fb'.
+		(cc
+			 tryLowerClusterSend: ins
+			 rcvr: rcvr
+			 ctag: ctag
+			 sel: sel
+			 nargs: nargs
+			 inDepth: inDepth
+			 fastNextBlock: fastNextBlk
+			 safepointNextBlock: nextBlk
+			 fallbackBlock: fallbackBlk)
+			ifTrue: [
+				self builder positionAtEnd: fallbackBlk.
+				^ self
+					  emitSendWithSelector: sel
+					  classTag: ctag
+					  nargs: nargs
+					  ins: ins
+					  inDepth: inDepth
+					  nextBlock: nextBlk ]
+			ifFalse: [ self function blocks remove: fallbackBlk ] ].
 
 	inliner := self lowering ifNotNil: [ :l | l speculativeInliner ].
 	(inliner notNil and: [ (self lowering picSiteAtPc: ins pc) notNil ]) ifTrue: [
@@ -283,12 +309,17 @@ LLVMAOTArithmeticAndSendEmitter >> lowerSpecialSend: ins inDepth: inDepth fastNe
 				 tryLowerSpeculativeHeapSpecialSend: ins
 				 nargs: 1
 				 inDepth: inDepth
-				 fastNextBlock: fastNextBlk
+				 fastNextBlock: (self
+						  postNonSafepointResultNextBlockFor: ins
+						  outDepth: inDepth - 1
+						  fastNextBlock: fastNextBlk
+						  nextBlock: nextBlk)
 				 fallbackEmitBlock: [
 					 self
 						 lowerBinaryArithOrCmp: ins
 						 opcode: op
 						 inDepth: inDepth
+						 fastNextBlock: fastNextBlk
 						 nextBlock: nextBlk
 						 rcvrType: rType
 						 argType: aType ]) ifTrue: [ ^ self ] ].
@@ -296,6 +327,7 @@ LLVMAOTArithmeticAndSendEmitter >> lowerSpecialSend: ins inDepth: inDepth fastNe
 			  lowerBinaryArithOrCmp: ins
 			  opcode: op
 			  inDepth: inDepth
+			  fastNextBlock: fastNextBlk
 			  nextBlock: nextBlk
 			  rcvrType: rType
 			  argType: aType ].
@@ -303,6 +335,7 @@ LLVMAOTArithmeticAndSendEmitter >> lowerSpecialSend: ins inDepth: inDepth fastNe
 		^ self
 			  lowerDivide: ins
 			  inDepth: inDepth
+			  fastNextBlock: fastNextBlk
 			  nextBlock: nextBlk
 			  rcvrType: rType
 			  argType: aType ].
@@ -311,14 +344,14 @@ LLVMAOTArithmeticAndSendEmitter >> lowerSpecialSend: ins inDepth: inDepth fastNe
 			  lowerModOrIntDiv: ins
 			  isMod: op = 106
 			  inDepth: inDepth
-			  nextBlock: nextBlk
+			  nextBlock: fastNextBlk
 			  rcvrType: rType
 			  argType: aType ].
 	op = 108 ifTrue: [
 		^ self
 			  lowerBitShift: ins
 			  inDepth: inDepth
-			  nextBlock: nextBlk
+			  nextBlock: fastNextBlk
 			  rcvrType: rType
 			  argType: aType ].
 
@@ -329,7 +362,11 @@ LLVMAOTArithmeticAndSendEmitter >> lowerSpecialSend: ins inDepth: inDepth fastNe
 			^ self
 				  emitSendSpecialSelector: ins
 				  inDepth: inDepth
-				  fastNextBlock: fastNextBlk
+				  fastNextBlock: (self
+						   postNonSafepointResultNextBlockFor: ins
+						   outDepth: inDepth - (LLVMSistaDecoder specialSelectorArgCounts at: op - 96 + 1)
+						   fastNextBlock: fastNextBlk
+						   nextBlock: nextBlk)
 				  nextBlock: nextBlk ].
 
 	LLVMOrcUnsupportedMethod
@@ -386,6 +423,19 @@ LLVMAOTArithmeticAndSendEmitter >> isKnownFloatPairRcvr: rType arg: aType [
 { #category : 'private - arithmetic' }
 LLVMAOTArithmeticAndSendEmitter >> lowerBinaryArithOrCmp: ins opcode: op inDepth: inDepth nextBlock: nextBlk rcvrType: rType argType: aType [
 
+	^ self
+		  lowerBinaryArithOrCmp: ins
+		  opcode: op
+		  inDepth: inDepth
+		  fastNextBlock: nextBlk
+		  nextBlock: nextBlk
+		  rcvrType: rType
+		  argType: aType
+]
+
+{ #category : 'private - arithmetic' }
+LLVMAOTArithmeticAndSendEmitter >> lowerBinaryArithOrCmp: ins opcode: op inDepth: inDepth fastNextBlock: fastNextBlk nextBlock: nextBlk rcvrType: rType argType: aType [
+
 	| av rv bailBlk |
 	av := self loadStackAt: inDepth.
 	rv := self loadStackAt: inDepth - 1.
@@ -398,7 +448,7 @@ LLVMAOTArithmeticAndSendEmitter >> lowerBinaryArithOrCmp: ins opcode: op inDepth
 			  lhs: rv
 			  rhs: av
 			  inDepth: inDepth
-			  nextBlock: nextBlk
+			  nextBlock: fastNextBlk
 			  bailBlock: bailBlk ].
 
 	((op between: 96 and: 104) and: [ self isKnownFloatPairRcvr: rType arg: aType ]) ifTrue: [
@@ -410,6 +460,7 @@ LLVMAOTArithmeticAndSendEmitter >> lowerBinaryArithOrCmp: ins opcode: op inDepth
 			  lhsType: rType
 			  rhsType: aType
 			  inDepth: inDepth
+			  fastNextBlock: fastNextBlk
 			  nextBlock: nextBlk
 			  bailBlock: bailBlk ].
 
@@ -421,7 +472,7 @@ LLVMAOTArithmeticAndSendEmitter >> lowerBinaryArithOrCmp: ins opcode: op inDepth
 			  rcvrType: rType
 			  argType: aType
 			  inDepth: inDepth
-			  nextBlock: nextBlk
+			  nextBlock: fastNextBlk
 			  bailBlock: bailBlk ].
 
 	(rType = 'SmallFloat64' or: [ aType = 'SmallFloat64' ]) ifTrue: [
@@ -433,6 +484,7 @@ LLVMAOTArithmeticAndSendEmitter >> lowerBinaryArithOrCmp: ins opcode: op inDepth
 			  rcvrType: rType
 			  argType: aType
 			  inDepth: inDepth
+			  fastNextBlock: fastNextBlk
 			  nextBlock: nextBlk
 			  bailBlock: bailBlk ].
 
@@ -444,6 +496,7 @@ LLVMAOTArithmeticAndSendEmitter >> lowerBinaryArithOrCmp: ins opcode: op inDepth
 		rcvrType: rType
 		argType: aType
 		inDepth: inDepth
+		fastNextBlock: fastNextBlk
 		nextBlock: nextBlk
 		bailBlock: bailBlk
 ]
@@ -471,7 +524,7 @@ LLVMAOTArithmeticAndSendEmitter >> lowerDynamicBitwiseOp: op lhs: rv rhs: av rcv
 ]
 
 { #category : 'private - arithmetic' }
-LLVMAOTArithmeticAndSendEmitter >> emitDynamicFloatOrMixed: ins opcode: op lhs: rv rhs: av rcvrType: rType argType: aType inDepth: inDepth nextBlock: nextBlk bailBlock: bailBlk [
+LLVMAOTArithmeticAndSendEmitter >> emitDynamicFloatOrMixed: ins opcode: op lhs: rv rhs: av rcvrType: rType argType: aType inDepth: inDepth fastNextBlock: fastNextBlk nextBlock: nextBlk bailBlock: bailBlk [
 
 	| b sfBlk mixedBlk |
 	b := self builder.
@@ -494,6 +547,7 @@ LLVMAOTArithmeticAndSendEmitter >> emitDynamicFloatOrMixed: ins opcode: op lhs: 
 		lhsType: 'SmallFloat64'
 		rhsType: 'SmallFloat64'
 		inDepth: inDepth
+		fastNextBlock: fastNextBlk
 		nextBlock: nextBlk
 		bailBlock: bailBlk.
 
@@ -502,7 +556,7 @@ LLVMAOTArithmeticAndSendEmitter >> emitDynamicFloatOrMixed: ins opcode: op lhs: 
 ]
 
 { #category : 'private - arithmetic' }
-LLVMAOTArithmeticAndSendEmitter >> emitDynamicSmiFloatOrMixed: ins opcode: op lhs: rv rhs: av rcvrType: rType argType: aType inDepth: inDepth nextBlock: nextBlk bailBlock: bailBlk [
+LLVMAOTArithmeticAndSendEmitter >> emitDynamicSmiFloatOrMixed: ins opcode: op lhs: rv rhs: av rcvrType: rType argType: aType inDepth: inDepth fastNextBlock: fastNextBlk nextBlock: nextBlk bailBlock: bailBlk [
 
 	| b smiBlk nonSmiBlk |
 	b := self builder.
@@ -523,7 +577,7 @@ LLVMAOTArithmeticAndSendEmitter >> emitDynamicSmiFloatOrMixed: ins opcode: op lh
 				emitSmiDivide: rv
 				by: av
 				inDepth: inDepth
-				nextBlock: nextBlk
+				nextBlock: fastNextBlk
 				bailBlock: bailBlk ]
 		ifFalse: [
 			self
@@ -532,7 +586,7 @@ LLVMAOTArithmeticAndSendEmitter >> emitDynamicSmiFloatOrMixed: ins opcode: op lh
 				lhs: rv
 				rhs: av
 				inDepth: inDepth
-				nextBlock: nextBlk
+				nextBlock: fastNextBlk
 				bailBlock: bailBlk ].
 
 	b positionAtEnd: nonSmiBlk.
@@ -544,12 +598,25 @@ LLVMAOTArithmeticAndSendEmitter >> emitDynamicSmiFloatOrMixed: ins opcode: op lh
 		rcvrType: rType
 		argType: aType
 		inDepth: inDepth
+		fastNextBlock: fastNextBlk
 		nextBlock: nextBlk
 		bailBlock: bailBlk
 ]
 
 { #category : 'private - arithmetic' }
 LLVMAOTArithmeticAndSendEmitter >> lowerDivide: ins inDepth: inDepth nextBlock: nextBlk rcvrType: rType argType: aType [
+
+	^ self
+		  lowerDivide: ins
+		  inDepth: inDepth
+		  fastNextBlock: nextBlk
+		  nextBlock: nextBlk
+		  rcvrType: rType
+		  argType: aType
+]
+
+{ #category : 'private - arithmetic' }
+LLVMAOTArithmeticAndSendEmitter >> lowerDivide: ins inDepth: inDepth fastNextBlock: fastNextBlk nextBlock: nextBlk rcvrType: rType argType: aType [
 
 	| av rv bailBlk |
 	av := self loadStackAt: inDepth.
@@ -561,7 +628,7 @@ LLVMAOTArithmeticAndSendEmitter >> lowerDivide: ins inDepth: inDepth nextBlock: 
 			  emitSmiDivide: rv
 			  by: av
 			  inDepth: inDepth
-			  nextBlock: nextBlk
+			  nextBlock: fastNextBlk
 			  bailBlock: bailBlk ].
 
 	(self isKnownFloatPairRcvr: rType arg: aType) ifTrue: [
@@ -573,6 +640,7 @@ LLVMAOTArithmeticAndSendEmitter >> lowerDivide: ins inDepth: inDepth nextBlock: 
 			  lhsType: rType
 			  rhsType: aType
 			  inDepth: inDepth
+			  fastNextBlock: fastNextBlk
 			  nextBlock: nextBlk
 			  bailBlock: bailBlk ].
 
@@ -585,6 +653,7 @@ LLVMAOTArithmeticAndSendEmitter >> lowerDivide: ins inDepth: inDepth nextBlock: 
 			  rcvrType: rType
 			  argType: aType
 			  inDepth: inDepth
+			  fastNextBlock: fastNextBlk
 			  nextBlock: nextBlk
 			  bailBlock: bailBlk ].
 
@@ -596,6 +665,7 @@ LLVMAOTArithmeticAndSendEmitter >> lowerDivide: ins inDepth: inDepth nextBlock: 
 		rcvrType: rType
 		argType: aType
 		inDepth: inDepth
+		fastNextBlock: fastNextBlk
 		nextBlock: nextBlk
 		bailBlock: bailBlk
 ]
@@ -849,6 +919,22 @@ LLVMAOTArithmeticAndSendEmitter >> emitFloatBinaryOp: op lhs: rv rhs: av lhsType
 { #category : 'private - arithmetic' }
 LLVMAOTArithmeticAndSendEmitter >> emitFloatBinaryOp: op ins: insOrNil lhs: rv rhs: av lhsType: lType rhsType: rType inDepth: inDepth nextBlock: nextBlk bailBlock: bailBlk [
 
+	^ self
+		  emitFloatBinaryOp: op
+		  ins: insOrNil
+		  lhs: rv
+		  rhs: av
+		  lhsType: lType
+		  rhsType: rType
+		  inDepth: inDepth
+		  fastNextBlock: nextBlk
+		  nextBlock: nextBlk
+		  bailBlock: bailBlk
+]
+
+{ #category : 'private - arithmetic' }
+LLVMAOTArithmeticAndSendEmitter >> emitFloatBinaryOp: op ins: insOrNil lhs: rv rhs: av lhsType: lType rhsType: rType inDepth: inDepth fastNextBlock: fastNextBlk nextBlock: nextBlk bailBlock: bailBlk [
+
 	| b dx dy fmFlags fres boxBlk enc |
 	b := self builder.
 	dx := self emitUnboxOperandToDouble: rv typeName: lType bailBlock: bailBlk.
@@ -868,7 +954,7 @@ LLVMAOTArithmeticAndSendEmitter >> emitFloatBinaryOp: op ins: insOrNil lhs: rv r
 		(self tryEmitBranchlessFusedJumpForIns: insOrNil cond: fcmp) ifTrue: [ ^ self ].
 		res := b select: fcmp then: self vmTrue else: self vmFalse.
 		self store: res toStackAt: inDepth - 1.
-		^ b br: nextBlk ].
+		^ b br: fastNextBlk ].
 
 	fmFlags := self fastMathFlagsOrNil.
 	fres := op = 96
@@ -890,7 +976,7 @@ LLVMAOTArithmeticAndSendEmitter >> emitFloatBinaryOp: op ins: insOrNil lhs: rv r
 		       zeroOkBranchHint: true
 		       failBlock: boxBlk.
 	self store: enc toStackAt: inDepth - 1.
-	b br: nextBlk.
+	b br: fastNextBlk.
 
 	insOrNil ifNotNil: [ :ins |
 		b positionAtEnd: boxBlk.
@@ -968,7 +1054,7 @@ LLVMAOTArithmeticAndSendEmitter >> emitCheckBothSmiRcvr: rv rcvrType: rType arg:
 { #category : 'private - arithmetic' }
 LLVMAOTArithmeticAndSendEmitter >> emitCheckBothSmiRcvr: rv rcvrType: rType arg: av argType: aType thenBlock: thenBlk elseBlock: elseBlk [
 
-	| b maskTarget cond |
+	| b maskTarget cond site weightsId |
 	(rType = 'SmallInteger' and: [ aType = 'SmallInteger' ]) ifTrue: [
 		^ self builder br: thenBlk ].
 	b := self builder.
@@ -982,15 +1068,32 @@ LLVMAOTArithmeticAndSendEmitter >> emitCheckBothSmiRcvr: rv rcvrType: rType arg:
 		        icmp: #ne
 		        lhs: (b and: maskTarget and: (LLVMValue i64: LLVMAOTFrameModel spurSmiTag))
 		        rhs: (LLVMValue i64: 0).
-	b condBrLikely: cond trueBlock: thenBlk falseBlock: elseBlk
+	site := self lowering ifNotNil: [ :l | l currentPicSite ].
+	weightsId := self module ensureLikelyBranchWeightsId.
+	site ifNotNil: [
+		site isPolymorphic
+			ifTrue: [ weightsId := self module addBranchWeightsLikely: 64 unlikely: 64 ]
+			ifFalse: [
+				site isMonomorphic ifTrue: [
+					| nonSmi |
+					nonSmi := site rcvrClassIdx ~= 1 or: [
+						          site isArg0Monomorphic and: [ site arg0ClassIdx ~= 1 ] ].
+					weightsId := nonSmi
+						             ifTrue: [ self module addBranchWeightsLikely: 1 unlikely: 4096 ]
+						             ifFalse: [ self module addBranchWeightsLikely: 4096 unlikely: 1 ] ] ] ].
+	b condBr: cond then: thenBlk else: elseBlk branchWeights: weightsId
 ]
 
 { #category : 'private - arithmetic' }
 LLVMAOTArithmeticAndSendEmitter >> emitArithMixedFallback: ins inDepth: inDepth nextBlock: nextBlk [
 
-	| b helperFn spCur curMethod curIp res bailRetBlk stayBlk surviving |
+	| b helperFn cc hadLiveVirtuals spCur curMethod curIp res bailRetBlk stayBlk surviving |
 	helperFn := self ensureArithMixedFunction.
 	b := self builder.
+	cc := self lowering ifNotNil: [ :l | l clusterCompiler ].
+	hadLiveVirtuals := cc notNil and: [ cc hasLiveVirtualPointsAtPc: ins pc ].
+	hadLiveVirtuals ifTrue: [
+		cc emitMaterializeVirtualPointsAtPc: ins pc depth: inDepth ].
 	self emitSpillTemps.
 	spCur := self emitSpillStackDepth: inDepth.
 	curMethod := self loadMethod.
@@ -1024,17 +1127,26 @@ LLVMAOTArithmeticAndSendEmitter >> emitArithMixedFallback: ins inDepth: inDepth 
 	b positionAtEnd: stayBlk.
 	surviving := inDepth - 2.
 	self emitReloadDepth: surviving.
-	self store: res toStackAt: surviving + 1.
-	b br: nextBlk
+	self store: (b launderInvariantGroupOop: res) toStackAt: surviving + 1.
+	(cc notNil and: [ cc hasLiveVirtualPointsAtPc: ins nextPc ])
+		ifTrue: [ b br: (self lowering rawBailBlockForPc: ins nextPc depth: surviving + 1) ]
+		ifFalse: [ b br: nextBlk ]
 ]
 
 { #category : 'private - arithmetic' }
 LLVMAOTArithmeticAndSendEmitter >> emitFloatBoxFallback: ins value: dblVal inDepth: inDepth nextBlock: nextBlk [
 
-	| b helperFn surviving spSurv curMethod curIp res bailRetBlk stayBlk |
+	| b helperFn cc hadLiveVirtuals surviving spSurv curMethod curIp res bailRetBlk stayBlk |
 	helperFn := self ensureFloatBoxFunction.
 	b := self builder.
 	surviving := inDepth - 2.
+	cc := self lowering ifNotNil: [ :l | l clusterCompiler ].
+	hadLiveVirtuals := cc notNil and: [ cc hasLiveVirtualPointsAtPc: ins pc ].
+	hadLiveVirtuals ifTrue: [
+		cc
+			emitMaterializeVirtualPointsAtPc: ins pc
+			depth: inDepth
+			includeInputStackUpTo: surviving ].
 	self emitSpillTemps.
 	spSurv := self emitSpillStackDepth: surviving.
 	curMethod := self loadMethod.
@@ -1067,8 +1179,10 @@ LLVMAOTArithmeticAndSendEmitter >> emitFloatBoxFallback: ins value: dblVal inDep
 
 	b positionAtEnd: stayBlk.
 	self emitReloadDepth: surviving.
-	self store: res toStackAt: surviving + 1.
-	b br: nextBlk
+	self store: (b launderInvariantGroupOop: res) toStackAt: surviving + 1.
+	(cc notNil and: [ cc hasLiveVirtualPointsAtPc: ins nextPc ])
+		ifTrue: [ b br: (self lowering rawBailBlockForPc: ins nextPc depth: surviving + 1) ]
+		ifFalse: [ b br: nextBlk ]
 ]
 
 { #category : 'private - identity' }
@@ -1085,8 +1199,8 @@ LLVMAOTArithmeticAndSendEmitter >> lowerIdentical: ins inDepth: inDepth nextBloc
 
 	cmp := b
 		       icmp: (isEqual ifTrue: [ #eq ] ifFalse: [ #ne ])
-		       lhs: rcvrVal
-		       rhs: argVal.
+		       lhs: (b stripInvariantGroupOop: rcvrVal)
+		       rhs: (b stripInvariantGroupOop: argVal).
 	(self tryEmitBranchlessFusedJumpForIns: ins cond: cmp) ifTrue: [ ^ self ].
 	res := b select: cmp then: self vmTrue else: self vmFalse.
 	self store: res toStackAt: inDepth - 1.
@@ -1107,7 +1221,8 @@ LLVMAOTArithmeticAndSendEmitter >> emitCheckNotForwarded: oopVal knownType: type
 
 	b positionAtEnd: chkBlk.
 	ptr := b intToPtr: oopVal type: LLVMType ptr.
-	hdr32 := b load: LLVMType i32 from: ptr align: 4 tbaa: self module tbaaSpurHeaderId.
+	b assumeSpurObjectPtr: ptr.
+	hdr32 := b load: LLVMType i32 from: ptr align: 8 tbaa: self module tbaaSpurHeaderId.
 	ci := b and: hdr32 and: (LLVMValue i32: LLVMAOTFrameModel spurFwdMask).
 	notFwd := b icmp: #ne lhs: ci rhs: (LLVMValue i32: 0).
 	b condBrLikely: notFwd trueBlock: doneBlk falseBlock: bailBlk.
@@ -1158,9 +1273,21 @@ LLVMAOTArithmeticAndSendEmitter >> emitSendSpecialSelector: ins inDepth: inDepth
 ]
 
 { #category : 'private - sends' }
+LLVMAOTArithmeticAndSendEmitter >> postNonSafepointResultNextBlockFor: ins outDepth: outDepth fastNextBlock: fastNextBlk nextBlock: nextBlk [
+
+	| sp |
+	sp := self lowering ifNotNil: [ :l | l specializationPass ].
+	^ (sp isNil or: [
+		   sp activeSpecIndex = 0 or: [
+			   (sp stackTypeAtPc: ins nextPc slot: outDepth) isNil ] ])
+		  ifTrue: [ fastNextBlk ]
+		  ifFalse: [ nextBlk ]
+]
+
+{ #category : 'private - sends' }
 LLVMAOTArithmeticAndSendEmitter >> emitSendSpecialSelector: ins inDepth: inDepth fastNextBlock: fastNextBlk nextBlock: nextBlk [
 
-	| b spIdx nargs surviving splsOop splsPtr selPtr sel rcvr bailBlk ctag inliner fallbackBlk |
+	| b spIdx nargs surviving splsOop splsPtr selPtr sel cc rcvr bailBlk ctag inliner fallbackBlk |
 	b := self builder.
 	spIdx := ins opcode - 96.
 	nargs := LLVMSistaDecoder specialSelectorArgCounts at: spIdx + 1.
@@ -1175,9 +1302,35 @@ LLVMAOTArithmeticAndSendEmitter >> emitSendSpecialSelector: ins inDepth: inDepth
 	selPtr := b gepI8: splsPtr offset: 8 + (spIdx * 16).
 	sel := b load: LLVMType i64 from: selPtr align: 8 tbaa: self module tbaaSpurPayloadId.
 
-	rcvr := self loadStackAt: surviving + 1.
+	cc := self lowering ifNotNil: [ :l | l clusterCompiler ].
+	rcvr := (cc notNil and: [ cc isActive ])
+		        ifTrue: [ cc callerOperandAtStackIndex: surviving + 1 atPc: ins pc ]
+		        ifFalse: [ self loadStackAt: surviving + 1 ].
 	bailBlk := self bailBlockForPc: ins pc depth: inDepth.
 	ctag := self emitSendReceiverClassTag: rcvr bailBlock: bailBlk.
+
+	(cc notNil and: [ cc isActive and: [ (self lowering picSiteAtPc: ins pc) notNil ] ]) ifTrue: [
+		fallbackBlk := self function appendBlock: 'cluster_fb'.
+		(cc
+			 tryLowerClusterSend: ins
+			 rcvr: rcvr
+			 ctag: ctag
+			 sel: sel
+			 nargs: nargs
+			 inDepth: inDepth
+			 fastNextBlock: fastNextBlk
+			 safepointNextBlock: nextBlk
+			 fallbackBlock: fallbackBlk)
+			ifTrue: [
+				b positionAtEnd: fallbackBlk.
+				^ self
+					  emitSendWithSelector: sel
+					  classTag: ctag
+					  nargs: nargs
+					  ins: ins
+					  inDepth: inDepth
+					  nextBlock: nextBlk ]
+			ifFalse: [ self function blocks remove: fallbackBlk ] ].
 
 	inliner := self lowering ifNotNil: [ :l | l speculativeInliner ].
 	(inliner notNil and: [ (self lowering picSiteAtPc: ins pc) notNil ]) ifTrue: [
@@ -1213,7 +1366,7 @@ LLVMAOTArithmeticAndSendEmitter >> emitSendSpecialSelector: ins inDepth: inDepth
 { #category : 'private - sends' }
 LLVMAOTArithmeticAndSendEmitter >> emitSendReceiverClassTag: rcvrOop bailBlock: bailBlk [
 
-	| b tag64 isImm immBlk ptrBlk doneBlk ctagImm rcvrPtr hdr32 ctagPtr notFwd |
+	| b tag64 isImm immBlk ptrBlk doneBlk site weightsId ctagImm rcvrPtr hdr32 ctagPtr notFwd |
 	b := self builder.
 	tag64 := b and: rcvrOop and: (LLVMValue i64: LLVMAOTFrameModel spurTagMask).
 	isImm := b icmp: #ne lhs: tag64 rhs: (LLVMValue i64: 0).
@@ -1221,7 +1374,19 @@ LLVMAOTArithmeticAndSendEmitter >> emitSendReceiverClassTag: rcvrOop bailBlock: 
 	immBlk := self function appendBlock: 'snd_imm'.
 	ptrBlk := self function appendBlock: 'snd_ptr'.
 	doneBlk := self function appendBlock: 'snd_tag'.
-	b condBr: isImm then: immBlk else: ptrBlk.
+	site := self lowering ifNotNil: [ :l | l currentPicSite ].
+	weightsId := nil.
+	site ifNotNil: [
+		site isPolymorphic
+			ifTrue: [ weightsId := self module addBranchWeightsLikely: 64 unlikely: 64 ]
+			ifFalse: [
+				site isMonomorphic ifTrue: [
+					weightsId := site rcvrClassIdx <= 7
+						             ifTrue: [ self module addBranchWeightsLikely: 4096 unlikely: 1 ]
+						             ifFalse: [ self module addBranchWeightsLikely: 1 unlikely: 4096 ] ] ] ].
+	weightsId
+		ifNil: [ b condBr: isImm then: immBlk else: ptrBlk ]
+		ifNotNil: [ :wid | b condBr: isImm then: immBlk else: ptrBlk branchWeights: wid ].
 
 	b positionAtEnd: immBlk.
 	ctagImm := b trunc: tag64 to: LLVMType i32.
@@ -1229,7 +1394,8 @@ LLVMAOTArithmeticAndSendEmitter >> emitSendReceiverClassTag: rcvrOop bailBlock: 
 
 	b positionAtEnd: ptrBlk.
 	rcvrPtr := b intToPtr: rcvrOop type: LLVMType ptr.
-	hdr32 := b load: LLVMType i32 from: rcvrPtr align: 4 tbaa: self module tbaaSpurHeaderId.
+	b assumeSpurObjectPtr: rcvrPtr.
+	hdr32 := b load: LLVMType i32 from: rcvrPtr align: 8 tbaa: self module tbaaSpurHeaderId.
 	ctagPtr := b and: hdr32 and: (LLVMValue i32: LLVMAOTFrameModel spurClassIndexMask).
 	notFwd := b
 		          icmp: #ne
@@ -1248,10 +1414,15 @@ LLVMAOTArithmeticAndSendEmitter >> emitSendReceiverClassTag: rcvrOop bailBlock: 
 { #category : 'private - sends' }
 LLVMAOTArithmeticAndSendEmitter >> emitSendWithSelector: selOop classTag: ctagVal nargs: nargs ins: ins inDepth: inDepth nextBlock: nextBlk [
 
-	| b probeFn surviving curMethod methodPtr sdSp sdIp res isBail bailRetBlk stayBlk |
+	| b probeFn surviving cc hadLiveVirtuals curMethod methodPtr sdSp sdIp res isBail bailRetBlk stayBlk |
 	b := self builder.
 	probeFn := self ensureSendProbeFunction.
 	surviving := inDepth - nargs - 1.
+
+	cc := self lowering ifNotNil: [ :l | l clusterCompiler ].
+	hadLiveVirtuals := cc notNil and: [ cc hasLiveVirtualPointsAtPc: ins pc ].
+	hadLiveVirtuals ifTrue: [
+		cc emitMaterializeVirtualPointsAtPc: ins pc depth: inDepth ].
 
 	self emitSpillTemps.
 	sdSp := self emitSpillStackDepth: inDepth.
@@ -1287,8 +1458,10 @@ LLVMAOTArithmeticAndSendEmitter >> emitSendWithSelector: selOop classTag: ctagVa
 
 	b positionAtEnd: stayBlk.
 	self emitReloadDepth: surviving.
-	self store: res toStackAt: surviving + 1.
-	b br: nextBlk
+	self store: (b launderInvariantGroupOop: res) toStackAt: surviving + 1.
+	(cc notNil and: [ cc hasLiveVirtualPointsAtPc: ins nextPc ])
+		ifTrue: [ b br: (self lowering rawBailBlockForPc: ins nextPc depth: surviving + 1) ]
+		ifFalse: [ b br: nextBlk ]
 ]
 
 { #category : 'private - sends' }
@@ -1417,11 +1590,11 @@ LLVMAOTArithmeticAndSendEmitter >> declareColdRuntimeHelperNamed: aNameString re
 			  returnType: aReturnType
 			  paramTypes: aParamTypesArray
 			  on: self module ].
-	^ self module
-		  declareFunction: aNameString
+	^ LLVMAOTRuntimeABI
+		  declareColdHelperNamed: aNameString
 		  returnType: aReturnType
 		  paramTypes: aParamTypesArray
-		  attributes: self coldHelperAttributes
+		  on: self module
 ]
 
 { #category : 'private - send probe helper' }

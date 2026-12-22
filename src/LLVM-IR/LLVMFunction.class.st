@@ -170,3 +170,9 @@ LLVMFunction >> returnType [
 
 	^ returnType
 ]
+
+{ #category : 'accessing' }
+LLVMFunction >> setParameterAttributes: anAttrStringOrNil at: oneBasedIndex [
+
+	(arguments at: oneBasedIndex) parameterAttributes: anAttrStringOrNil
+]

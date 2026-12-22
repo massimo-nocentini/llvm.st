@@ -15,6 +15,7 @@ Class {
 		'entryIndex',
 		'flags',
 		'artifact',
+		'installedAotEpoch',
 		'session',
 		'isRetired'
 	],
@@ -84,9 +85,22 @@ LLVMOrcInstalledMethod >> initializeEngine: anEngine unit: aCodeUnit slotHandle:
 	entryIndex := zeroBasedIdx.
 	flags := flagsInt.
 	artifact := anArtifactOrNil.
+	installedAotEpoch := 0.
 	rawSlotIndex := nil.
 	session := Smalltalk session.
 	isRetired := false
+]
+
+{ #category : 'accessing' }
+LLVMOrcInstalledMethod >> installedAotEpoch [
+
+	^ installedAotEpoch ifNil: [ 0 ]
+]
+
+{ #category : 'accessing' }
+LLVMOrcInstalledMethod >> installedAotEpoch: anInteger [
+
+	installedAotEpoch := anInteger ifNil: [ 0 ]
 ]
 
 { #category : 'testing' }

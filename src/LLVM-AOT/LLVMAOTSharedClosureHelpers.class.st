@@ -120,16 +120,7 @@ LLVMAOTSharedClosureHelpers >> declareOverflowIntrinsics [
 LLVMAOTSharedClosureHelpers >> declareRuntimeDependenciesForExecClosure [
 
 	self declareOverflowIntrinsics.
-	module
-		declareFunction: 'llvmir_rt_generic'
-		returnType: LLVMType void
-		paramTypes: {
-				LLVMType ptr.
-				LLVMType ptr.
-				LLVMType ptr.
-				LLVMType ptr.
-				LLVMType i64 }
-		attributes: self coldAttributes.
+	LLVMAOTRuntimeABI declareGenericOn: module.
 	self isWasm ifTrue: [
 		module
 			declareExternalGlobal: 'ioHeartbeatPollCountdown'

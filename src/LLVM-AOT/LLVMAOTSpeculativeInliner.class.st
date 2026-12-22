@@ -1075,7 +1075,8 @@ LLVMAOTSpeculativeInliner >> emitArgClassGuardForOop: oopVal expectedClassIdx: e
 
 	b positionAtEnd: ptrBlk.
 	ptr := b intToPtr: oopVal type: LLVMType ptr.
-	hdr32 := b load: LLVMType i32 from: ptr align: 4 tbaa: self module tbaaSpurHeaderId.
+	b assumeSpurObjectPtr: ptr.
+	hdr32 := b load: LLVMType i32 from: ptr align: 8 tbaa: self module tbaaSpurHeaderId.
 	ci := b and: hdr32 and: (LLVMValue i32: LLVMAOTFrameModel spurClassIndexMask).
 	ciOk := b icmp: #eq lhs: ci rhs: (LLVMValue i32: expectedCi).
 	b condBrLikely: ciOk trueBlock: fastBlk falseBlock: fallbackBlk
@@ -1300,7 +1301,7 @@ LLVMAOTSpeculativeInliner >> emitIntrinsicByteStringEquals: rcvr site: picSite s
 		fallbackBlock: fallbackBlk.
 
 	b positionAtEnd: bodyBlk.
-	samePtr := b icmp: #eq lhs: rcvr rhs: arg0.
+	samePtr := b icmp: #eq lhs: (b stripInvariantGroupOop: rcvr) rhs: (b stripInvariantGroupOop: arg0).
 	idBlk := self function appendBlock: 'intr_bseq_id'.
 	cmpLenBlk := self function appendBlock: 'intr_bseq_len'.
 	b condBr: samePtr then: idBlk else: cmpLenBlk.
@@ -1312,6 +1313,8 @@ LLVMAOTSpeculativeInliner >> emitIntrinsicByteStringEquals: rcvr site: picSite s
 	b positionAtEnd: cmpLenBlk.
 	rPtr := b intToPtr: rcvr type: LLVMType ptr.
 	aPtr := b intToPtr: arg0 type: LLVMType ptr.
+	b assumeSpurObjectPtr: rPtr.
+	b assumeSpurObjectPtr: aPtr.
 	rHdr := b load: LLVMType i64 from: rPtr align: 8 tbaa: self module tbaaSpurHeaderId.
 	aHdr := b load: LLVMType i64 from: aPtr align: 8 tbaa: self module tbaaSpurHeaderId.
 	rLen := self emitSpurByteLengthForPtr: rPtr header64: rHdr prefix: 'bs_r'.
@@ -1329,7 +1332,7 @@ LLVMAOTSpeculativeInliner >> emitIntrinsicByteStringEquals: rcvr site: picSite s
 	self module
 		declareFunction: 'llvmir_simd_bytes_equal'
 		returnType: LLVMType i32
-		paramTypes: { LLVMType ptr. LLVMType ptr. LLVMType i64 }.
+		paramTypes: { 'ptr captures(none) readonly'. 'ptr captures(none) readonly'. LLVMType i64 }.
 	cmp := b
 		       call: 'llvmir_simd_bytes_equal'
 		       returnType: LLVMType i32
@@ -1360,7 +1363,10 @@ LLVMAOTSpeculativeInliner >> emitIntrinsicByteSymbolEquals: rcvr site: picSite s
 		fallbackBlock: fallbackBlk.
 
 	b positionAtEnd: bodyBlk.
-	eq := b icmp: #eq lhs: rcvr rhs: arg0.
+	eq := b
+		      icmp: #eq
+		      lhs: (b stripInvariantGroupOop: rcvr)
+		      rhs: (b stripInvariantGroupOop: arg0).
 	res := b select: eq then: self vmTrue else: self vmFalse.
 	self store: res toStackAt: surviving + 1.
 	b br: fastNextBlk
@@ -1743,7 +1749,10 @@ LLVMAOTSpeculativeInliner >> emitInlinedSpecialOp: op inDepth: cInDepth stackSlo
 		| cmp res |
 		self emitCheckNotForwardedInline: rv failBlock: fallbackBlk.
 		self emitCheckNotForwardedInline: av failBlock: fallbackBlk.
-		cmp := b icmp: (op = 118 ifTrue: [ #eq ] ifFalse: [ #ne ]) lhs: rv rhs: av.
+		cmp := b
+			       icmp: (op = 118 ifTrue: [ #eq ] ifFalse: [ #ne ])
+			       lhs: (b stripInvariantGroupOop: rv)
+			       rhs: (b stripInvariantGroupOop: av).
 		res := b select: cmp then: self vmTrue else: self vmFalse.
 		b store: res to: dstSlot align: 8.
 		^ b br: cNextBlk ].
@@ -1965,7 +1974,8 @@ LLVMAOTSpeculativeInliner >> emitCheckNotForwardedInline: oopVal failBlock: fail
 
 	b positionAtEnd: chkBlk.
 	ptr := b intToPtr: oopVal type: LLVMType ptr.
-	hdr32 := b load: LLVMType i32 from: ptr align: 4 tbaa: self module tbaaSpurHeaderId.
+	b assumeSpurObjectPtr: ptr.
+	hdr32 := b load: LLVMType i32 from: ptr align: 8 tbaa: self module tbaaSpurHeaderId.
 	ci := b and: hdr32 and: (LLVMValue i32: LLVMAOTFrameModel spurFwdMask).
 	notFwd := b icmp: #ne lhs: ci rhs: (LLVMValue i32: 0).
 	b condBrLikely: notFwd trueBlock: doneBlk falseBlock: failBlk.

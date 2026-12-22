@@ -15,6 +15,7 @@ Class {
 		'decoder',
 		'numTemps',
 		'allowedClasses',
+		'hasExplicitStackAllocPragma',
 		'guardedNumericArgIndices',
 		'escapedSites',
 		'inStatesByPc',
@@ -105,6 +106,12 @@ LLVMAOTEscapeAnalyzer >> escapedSites [
 LLVMAOTEscapeAnalyzer >> hasAnyScalarizedSites [
 
 	^ pointSites isNotEmpty or: [ rectSites isNotEmpty ]
+]
+
+{ #category : 'testing' }
+LLVMAOTEscapeAnalyzer >> hasExplicitStackAllocPragma [
+
+	^ hasExplicitStackAllocPragma == true
 ]
 
 { #category : 'testing' }
@@ -403,9 +410,20 @@ LLVMAOTEscapeAnalyzer >> pruneEscapedAcrossBailouts [
 { #category : 'private' }
 LLVMAOTEscapeAnalyzer >> resolveAllowedClassesFor: aMethod [
 
-	(aMethod isKindOf: LLVMAOTMethodSpec) ifTrue: [ ^ aMethod stackAllocClasses ].
+	| explicit |
+	(aMethod isKindOf: LLVMAOTMethodSpec) ifTrue: [
+		explicit := aMethod stackAllocClasses.
+		hasExplicitStackAllocPragma := explicit notNil and: [ explicit isNotEmpty ].
+		^ hasExplicitStackAllocPragma
+			  ifTrue: [ explicit ]
+			  ifFalse: [ #( #Point ) ] ].
 	aMethod isCompiledMethod ifTrue: [
-		^ LLVMAOTPragmaPlugin stackAllocClassesForMethod: aMethod ].
+		explicit := LLVMAOTPragmaPlugin stackAllocClassesForMethod: aMethod.
+		hasExplicitStackAllocPragma := explicit notNil and: [ explicit isNotEmpty ].
+		^ hasExplicitStackAllocPragma
+			  ifTrue: [ explicit ]
+			  ifFalse: [ #( #Point ) ] ].
+	hasExplicitStackAllocPragma := false.
 	^ #(  )
 ]
 

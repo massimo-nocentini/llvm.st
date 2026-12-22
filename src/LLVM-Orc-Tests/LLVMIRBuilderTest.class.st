@@ -687,7 +687,9 @@ LLVMIRBuilderTest >> testSliceLoweringSumToIR [
 	self assert: art module functions first blocks first name equals: 'entry'.
 
 	expectedSig := 'define i64 @' , art functionName
-	               , '(ptr %vm, ptr %sp, ptr %fp, i64 %method, i32 %dpc) nounwind'.
+	               , '(ptr noalias nonnull align 64 dereferenceable('
+	               , LLVMTargetLayout defaultOffline hotStateSize asString
+	               , ') noundef %vm, ptr nonnull align 8 noundef %sp, ptr nonnull align 8 noundef %fp, i64 noundef %method, i32 noundef %dpc) nounwind'.
 	self assert: (ir includesSubstring: expectedSig).
 	self assert: (ir includesSubstring: '@llvm.sadd.with.overflow.i64').
 	self assert: (ir includesSubstring: 'load volatile ptr, ptr ').

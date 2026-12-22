@@ -8,7 +8,8 @@ Class {
 		'kind',
 		'name',
 		'type',
-		'constantValue'
+		'constantValue',
+		'parameterAttributes'
 	],
 	#category : 'LLVM-IR',
 	#package : 'LLVM-IR'
@@ -316,6 +317,18 @@ LLVMValue >> name [
 	^ name
 ]
 
+{ #category : 'accessing' }
+LLVMValue >> parameterAttributes [
+
+	^ parameterAttributes
+]
+
+{ #category : 'accessing' }
+LLVMValue >> parameterAttributes: anAttrStringOrNil [
+
+	parameterAttributes := anAttrStringOrNil
+]
+
 { #category : 'printing' }
 LLVMValue >> printOn: aStream [
 
@@ -336,4 +349,12 @@ LLVMValue >> type [
 LLVMValue >> typedOperand [
 
 	^ type irString , ' ' , self irOperand
+]
+
+{ #category : 'printing' }
+LLVMValue >> typedParameterOperand [
+
+	(parameterAttributes notNil and: [ parameterAttributes isNotEmpty ]) ifTrue: [
+		^ type irString , ' ' , parameterAttributes , ' ' , self irOperand ].
+	^ self typedOperand
 ]

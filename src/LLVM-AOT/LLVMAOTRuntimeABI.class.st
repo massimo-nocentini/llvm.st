@@ -33,6 +33,31 @@ LLVMAOTRuntimeABI class >> aotColdHelperNames [
 ]
 
 { #category : 'declarations' }
+LLVMAOTRuntimeABI class >> applyAotEntryParameterAttributesTo: anLLVMFunction layout: aTargetLayoutOrNil [
+	"Attach sound Spur64 AOT parameter attributes:
+	 - %vm (arg 1): noalias nonnull align 64 [dereferenceable(<hotStateSize>)] noundef
+	 - %sp (arg 2): nonnull align 8 noundef (NEVER mutually noalias with %fp; both share StackPage)
+	 - %fp (arg 3): nonnull align 8 noundef
+	 - %method (arg 4): noundef
+	 - %dpc (arg 5): noundef"
+
+	| hotSize vmAttrs |
+	hotSize := aTargetLayoutOrNil ifNotNil: [ :l | l hotStateSize ].
+	vmAttrs := (hotSize isInteger and: [ hotSize > 0 ])
+		           ifTrue: [
+			           'noalias nonnull align 64 dereferenceable(' , hotSize asString
+			           , ') noundef' ]
+		           ifFalse: [ 'noalias nonnull align 64 noundef' ].
+	anLLVMFunction setParameterAttributes: vmAttrs at: 1.
+	anLLVMFunction setParameterAttributes: 'nonnull align 8 noundef' at: 2.
+	anLLVMFunction setParameterAttributes: 'nonnull align 8 noundef' at: 3.
+	anLLVMFunction arguments size >= 4 ifTrue: [
+		anLLVMFunction setParameterAttributes: 'noundef' at: 4 ].
+	anLLVMFunction arguments size >= 5 ifTrue: [
+		anLLVMFunction setParameterAttributes: 'noundef' at: 5 ]
+]
+
+{ #category : 'declarations' }
 LLVMAOTRuntimeABI class >> coldHelperAttributesFor: anLLVMModule [
 
 	^ (self isWasmModule: anLLVMModule)
@@ -440,30 +465,34 @@ LLVMAOTRuntimeABI class >> emitLoadAotSelFlagsOn: builder vm: vmArg layout: layo
 
 { #category : 'lowering helpers' }
 LLVMAOTRuntimeABI class >> emitReloadOn: builder fp: fpVal spBase: spBasePtr methodSlot: methodSlot rcvrSlot: rcvrSlot tempSlots: tempSlots stackSlots: stackSlots numArgs: numArgs stackDepth: reloadDepth [
-	"Reload all live Oops from the StackPage after a safepoint (send/events/GC/become)."
+	"Reload all live Oops from the StackPage after a safepoint (send/events/GC/become), laundering Spur64 header invariant groups on native targets."
 
 	| tbaaSf mPtr newM rPtr newR |
 	tbaaSf := builder currentModule ifNotNil: [ :m | m tbaaStackFrameId ].
 	mPtr := builder gepI8: fpVal offset: LLVMAOTFrameModel foxMethod.
-	newM := builder load: LLVMType i64 from: mPtr align: 8 tbaa: tbaaSf.
+	newM := builder launderInvariantGroupOop:
+		        (builder load: LLVMType i64 from: mPtr align: 8 tbaa: tbaaSf).
 	builder store: newM to: methodSlot align: 8.
 
 	rPtr := builder gepI8: fpVal offset: LLVMAOTFrameModel foxIFReceiver.
-	newR := builder load: LLVMType i64 from: rPtr align: 8 tbaa: tbaaSf.
+	newR := builder launderInvariantGroupOop:
+		        (builder load: LLVMType i64 from: rPtr align: 8 tbaa: tbaaSf).
 	builder store: newR to: rcvrSlot align: 8.
 
 	0 to: tempSlots size - 1 do: [ :ti |
 		| tOff tPtr tVal |
 		tOff := LLVMAOTFrameModel tempFpOffset: ti numArgs: numArgs.
 		tPtr := builder gepI8: fpVal offset: tOff.
-		tVal := builder load: LLVMType i64 from: tPtr align: 8 tbaa: tbaaSf.
+		tVal := builder launderInvariantGroupOop:
+			        (builder load: LLVMType i64 from: tPtr align: 8 tbaa: tbaaSf).
 		builder store: tVal to: (tempSlots at: ti + 1) align: 8 ].
 
 	0 to: reloadDepth - 1 do: [ :s |
 		| sOff sPtr sVal |
 		sOff := LLVMAOTFrameModel stackSlotOffsetFromSpBase: s.
 		sPtr := builder gepI8: spBasePtr offset: sOff.
-		sVal := builder load: LLVMType i64 from: sPtr align: 8 tbaa: tbaaSf.
+		sVal := builder launderInvariantGroupOop:
+			        (builder load: LLVMType i64 from: sPtr align: 8 tbaa: tbaaSf).
 		builder store: sVal to: (stackSlots at: s + 1) align: 8 ]
 ]
 
@@ -745,7 +774,7 @@ LLVMAOTRuntimeABI class >> declareIsBitXorSelOn: anLLVMModule [
 		  declareAotOnlyColdHelperNamed: 'llvmir_aot_is_bitxor_sel'
 		  returnType: LLVMType i32
 		  paramTypes: {
-				  LLVMType ptr.
+				  'ptr captures(none)'.
 				  LLVMType i64 }
 		  extraAttributes: 'memory(readwrite, argmem: none)'
 		  on: anLLVMModule
@@ -813,7 +842,7 @@ LLVMAOTRuntimeABI class >> declareTryAdoptWordCiOn: anLLVMModule [
 		  declareAotOnlyColdHelperNamed: 'llvmir_aot_try_adopt_word_ci'
 		  returnType: LLVMType i32
 		  paramTypes: {
-				  LLVMType ptr.
+				  'ptr captures(none)'.
 				  LLVMType i32 }
 		  on: anLLVMModule
 ]
@@ -825,7 +854,7 @@ LLVMAOTRuntimeABI class >> declareVerifyKselOn: anLLVMModule [
 		  declareAotOnlyColdHelperNamed: 'llvmir_aot_verify_ksel'
 		  returnType: LLVMType i32
 		  paramTypes: {
-				  LLVMType ptr.
+				  'ptr captures(none)'.
 				  LLVMType i64.
 				  LLVMType i32 }
 		  on: anLLVMModule

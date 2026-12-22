@@ -56,6 +56,7 @@ Class {
 		'stackSlots',
 		'pcEntryBlocks',
 		'bailBlocksByPc',
+		'rawBailBlocksByPc',
 		'forceBailGlobal',
 		'arithmeticEmitter',
 		'knownSendEmitter',
@@ -65,7 +66,11 @@ Class {
 		'speculativeInliner',
 		'escapeAnalyzer',
 		'sroaPointSlots',
-		'sroaRectSlots'
+		'sroaRectSlots',
+		'currentInstruction',
+		'enableClusterInlining',
+		'picResolverBlock',
+		'clusterCompiler'
 	],
 	#category : 'LLVM-AOT',
 	#package : 'LLVM-AOT'
@@ -120,6 +125,34 @@ LLVMAOTSliceLowering >> bailBlockForPc: curPc depth: curDepth [
 		  | savedBlock bailBlock |
 		  savedBlock := builder currentBlock.
 		  bailBlock := function appendBlock: 'bail_pc_' , curPc asString.
+		  builder positionAtEnd: bailBlock.
+		  clusterCompiler ifNotNil: [ :cc |
+			  cc emitMaterializeVirtualPointsAtPc: curPc depth: curDepth ].
+		  LLVMAOTRuntimeABI
+			  emitDirectBailoutOn: builder
+			  vm: vmArg
+			  fp: fpArg
+			  spBase: spBasePtr
+			  methodSlot: methodSlot
+			  tempSlots: tempSlots
+			  stackSlots: stackSlots
+			  numArgs: numArgs
+			  bcStart: bcStart
+			  pc: curPc
+			  depth: curDepth
+			  layout: targetLayout.
+		  builder positionAtEnd: savedBlock.
+		  bailBlock ]
+]
+
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> rawBailBlockForPc: curPc depth: curDepth [
+	"Direct bailout block at curPc WITHOUT virtual-point materialization (used after a cold helper has already materialized live virtual Points onto StackPage and reloaded them)."
+
+	^ rawBailBlocksByPc at: { curPc. curDepth } ifAbsentPut: [
+		  | savedBlock bailBlock |
+		  savedBlock := builder currentBlock.
+		  bailBlock := function appendBlock: 'raw_bail_pc_' , curPc asString.
 		  builder positionAtEnd: bailBlock.
 		  LLVMAOTRuntimeABI
 			  emitDirectBailoutOn: builder
@@ -298,6 +331,60 @@ LLVMAOTSliceLowering >> vmTrue [
 LLVMAOTSliceLowering >> speculativeInliner [
 
 	^ speculativeInliner
+]
+
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> clusterCompiler [
+
+	^ clusterCompiler
+]
+
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> collectionEmitter [
+
+	^ collectionEmitter
+]
+
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> currentInstruction [
+
+	^ currentInstruction
+]
+
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> currentPicSite [
+
+	^ currentInstruction ifNotNil: [ :ins | self picSiteAtPc: ins pc ]
+]
+
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> escapeAnalyzer [
+
+	^ escapeAnalyzer
+]
+
+{ #category : 'accessing - options' }
+LLVMAOTSliceLowering >> enableClusterInlining [
+
+	^ enableClusterInlining == true
+]
+
+{ #category : 'accessing - options' }
+LLVMAOTSliceLowering >> enableClusterInlining: aBoolean [
+
+	enableClusterInlining := aBoolean == true
+]
+
+{ #category : 'accessing - options' }
+LLVMAOTSliceLowering >> picResolverBlock [
+
+	^ picResolverBlock
+]
+
+{ #category : 'accessing - options' }
+LLVMAOTSliceLowering >> picResolverBlock: aOneArgBlockOrNil [
+
+	picResolverBlock := aOneArgBlockOrNil
 ]
 
 { #category : 'accessing - options' }
@@ -952,19 +1039,20 @@ LLVMAOTSliceLowering >> emitSroaEntryAllocas [
 
 	sroaPointSlots := Dictionary new.
 	sroaRectSlots := Dictionary new.
-	escapeAnalyzer ifNil: [ ^ self ].
-	escapeAnalyzer pointSites asArray sorted do: [ :pc |
-		| xSlot ySlot |
-		xSlot := builder alloca: LLVMType i64 name: 'sroa.pt.' , pc asString , '.x' align: 8.
-		ySlot := builder alloca: LLVMType i64 name: 'sroa.pt.' , pc asString , '.y' align: 8.
-		sroaPointSlots at: pc put: { xSlot. ySlot } ].
-	escapeAnalyzer rectSites asArray sorted do: [ :pc |
-		| ox oy cx cy |
-		ox := builder alloca: LLVMType i64 name: 'sroa.rc.' , pc asString , '.ox' align: 8.
-		oy := builder alloca: LLVMType i64 name: 'sroa.rc.' , pc asString , '.oy' align: 8.
-		cx := builder alloca: LLVMType i64 name: 'sroa.rc.' , pc asString , '.cx' align: 8.
-		cy := builder alloca: LLVMType i64 name: 'sroa.rc.' , pc asString , '.cy' align: 8.
-		sroaRectSlots at: pc put: { ox. oy. cx. cy } ]
+	escapeAnalyzer ifNotNil: [
+		escapeAnalyzer pointSites asArray sorted do: [ :pc |
+			| xSlot ySlot |
+			xSlot := builder alloca: LLVMType i64 name: 'sroa.pt.' , pc asString , '.x' align: 8.
+			ySlot := builder alloca: LLVMType i64 name: 'sroa.pt.' , pc asString , '.y' align: 8.
+			sroaPointSlots at: pc put: { xSlot. ySlot } ].
+		escapeAnalyzer rectSites asArray sorted do: [ :pc |
+			| ox oy cx cy |
+			ox := builder alloca: LLVMType i64 name: 'sroa.rc.' , pc asString , '.ox' align: 8.
+			oy := builder alloca: LLVMType i64 name: 'sroa.rc.' , pc asString , '.oy' align: 8.
+			cx := builder alloca: LLVMType i64 name: 'sroa.rc.' , pc asString , '.cx' align: 8.
+			cy := builder alloca: LLVMType i64 name: 'sroa.rc.' , pc asString , '.cy' align: 8.
+			sroaRectSlots at: pc put: { ox. oy. cx. cy } ] ].
+	clusterCompiler ifNotNil: [ :cc | cc emitEntryVirtualAllocas ]
 ]
 
 { #category : 'private - sroa' }
@@ -1039,48 +1127,68 @@ LLVMAOTSliceLowering >> tryLowerSroaLiteralSend: ins inDepth: inDepth nextBlock:
 LLVMAOTSliceLowering >> tryLowerSroaSpecialSend: ins inDepth: inDepth nextBlock: rawNextBlk [
 
 	| op |
-	escapeAnalyzer ifNil: [ ^ false ].
 	op := ins opcode.
-	(op = 107 and: [ escapeAnalyzer isScalarizedPointSite: ins pc ]) ifTrue: [
-		| failBlk x y pair |
-		failBlk := self bailBlockForPc: ins pc depth: inDepth.
-		x := builder load: LLVMType i64 from: (stackSlots at: inDepth - 1) align: 8.
-		y := builder load: LLVMType i64 from: (stackSlots at: inDepth) align: 8.
-		collectionEmitter emitCheckPointCoord: x label: 'sroa_mpx' failBlock: failBlk.
-		collectionEmitter emitCheckPointCoord: y label: 'sroa_mpy' failBlock: failBlk.
-		pair := sroaPointSlots at: ins pc.
-		builder store: x to: pair first align: 8.
-		builder store: y to: pair second align: 8.
-		builder store: vmNil to: (stackSlots at: inDepth - 1) align: 8.
-		builder br: rawNextBlk.
-		^ true ].
-	(op = 126 or: [ op = 127 ]) ifTrue: [
-		| consumer val |
-		consumer := escapeAnalyzer consumerAtPc: ins pc.
-		(consumer notNil and: [ (consumer at: #kind) == #pointCoord ]) ifTrue: [
-			val := self
-				       loadSroaPointCoordFromSource: (consumer at: #source)
-				       isY: (consumer at: #isY).
-			builder store: val to: (stackSlots at: inDepth) align: 8.
+	escapeAnalyzer ifNotNil: [
+		(op = 107 and: [ escapeAnalyzer isScalarizedPointSite: ins pc ]) ifTrue: [
+			| failBlk x y pair |
+			failBlk := self bailBlockForPc: ins pc depth: inDepth.
+			escapeAnalyzer hasExplicitStackAllocPragma ifFalse: [
+				| phdr phdrOk chkBlk |
+				phdr := builder
+					        load: LLVMType i64
+					        from: (builder gepI8: vmArg offset: targetLayout offPointHeader)
+					        align: 8
+					        tbaa: module tbaaVmHotStateId.
+				phdrOk := builder icmp: #ne lhs: phdr rhs: (LLVMValue i64: 0).
+				chkBlk := function appendBlock: 'sroa_phdr_ok'.
+				builder condBrLikely: phdrOk trueBlock: chkBlk falseBlock: failBlk.
+				builder positionAtEnd: chkBlk ].
+			x := builder load: LLVMType i64 from: (stackSlots at: inDepth - 1) align: 8.
+			y := builder load: LLVMType i64 from: (stackSlots at: inDepth) align: 8.
+			collectionEmitter emitCheckPointCoord: x label: 'sroa_mpx' failBlock: failBlk.
+			collectionEmitter emitCheckPointCoord: y label: 'sroa_mpy' failBlock: failBlk.
+			pair := sroaPointSlots at: ins pc.
+			builder store: x to: pair first align: 8.
+			builder store: y to: pair second align: 8.
+			builder store: vmNil to: (stackSlots at: inDepth - 1) align: 8.
 			builder br: rawNextBlk.
-			^ true ] ].
+			^ true ].
+		(op = 126 or: [ op = 127 ]) ifTrue: [
+			| consumer val |
+			consumer := escapeAnalyzer consumerAtPc: ins pc.
+			(consumer notNil and: [ (consumer at: #kind) == #pointCoord ]) ifTrue: [
+				val := self
+					       loadSroaPointCoordFromSource: (consumer at: #source)
+					       isY: (consumer at: #isY).
+				builder store: val to: (stackSlots at: inDepth) align: 8.
+				builder br: rawNextBlk.
+				^ true ] ] ].
+	(clusterCompiler notNil and: [
+		 clusterCompiler
+			 tryLowerCallerSpecialPointOp: ins
+			 inDepth: inDepth
+			 nextBlock: rawNextBlk ]) ifTrue: [ ^ true ].
 	^ false
 ]
 
 { #category : 'private' }
 LLVMAOTSliceLowering >> lowerDelegatedKnownOrLiteralSend: ins inDepth: inDepth nextBlock: rawNextBlk safepointNextBlock: safepointNextBlk [
 
-	| na rcvrType argTypes ks specFastNextBlk |
+	| na outDepth rcvrType argTypes ks specFastNextBlk |
 	(self tryLowerSroaLiteralSend: ins inDepth: inDepth nextBlock: rawNextBlk) ifTrue: [ ^ self ].
 	na := ins sendNumArgs.
+	outDepth := inDepth - na.
 	rcvrType := specializationPass stackTypeAtPc: ins pc slot: inDepth - na.
 	argTypes := (1 to: na) collect: [ :k |
 		            specializationPass stackTypeAtPc: ins pc slot: inDepth - na + k ].
-	specFastNextBlk := specializationPass activeSpecIndex = 0
+	specFastNextBlk := (specializationPass activeSpecIndex = 0 or: [
+		                    (specializationPass stackTypeAtPc: ins nextPc slot: outDepth) isNil ])
 		                   ifTrue: [ rawNextBlk ]
 		                   ifFalse: [ safepointNextBlk ].
 
-	ks := specializationPass knownSendForLiteralIndex: ins sendLiteralIndex.
+	ks := (clusterCompiler notNil and: [ clusterCompiler hasCallerSendPlanAtPc: ins pc ])
+		      ifTrue: [ nil ]
+		      ifFalse: [ specializationPass knownSendForLiteralIndex: ins sendLiteralIndex ].
 	(ks notNil and: [ ks third = na ]) ifTrue: [
 		| slowBlk handled |
 		slowBlk := function appendBlock: 'ks_slow'.
@@ -1113,16 +1221,13 @@ LLVMAOTSliceLowering >> lowerDelegatedKnownOrLiteralSend: ins inDepth: inDepth n
 { #category : 'private' }
 LLVMAOTSliceLowering >> lowerDelegatedSpecialSend: ins inDepth: inDepth nextBlock: rawNextBlk safepointNextBlock: safepointNextBlk [
 
-	| op na rcvrType argTypes nextTarget specFastNextBlk |
+	| op na rcvrType argTypes nextTarget |
 	(self tryLowerSroaSpecialSend: ins inDepth: inDepth nextBlock: rawNextBlk) ifTrue: [ ^ self ].
 	op := ins opcode.
 	na := LLVMSistaDecoder specialSelectorArgCounts at: op - 96 + 1.
 	rcvrType := specializationPass stackTypeAtPc: ins pc slot: inDepth - na.
 	argTypes := (1 to: na) collect: [ :k |
 		            specializationPass stackTypeAtPc: ins pc slot: inDepth - na + k ].
-	specFastNextBlk := specializationPass activeSpecIndex = 0
-		                   ifTrue: [ rawNextBlk ]
-		                   ifFalse: [ safepointNextBlk ].
 
 	(#( 107 112 113 114 126 127 ) includes: op) ifTrue: [
 		| slowBlk handled |
@@ -1140,7 +1245,9 @@ LLVMAOTSliceLowering >> lowerDelegatedSpecialSend: ins inDepth: inDepth nextBloc
 				arithmeticEmitter
 					lowerSpecialSend: ins
 					inDepth: inDepth
-					fastNextBlock: specFastNextBlk
+					fastNextBlock: (specializationPass activeSpecIndex = 0
+							 ifTrue: [ rawNextBlk ]
+							 ifFalse: [ safepointNextBlk ])
 					nextBlock: safepointNextBlk
 					rcvrType: nil
 					argTypes: nil.
@@ -1153,7 +1260,7 @@ LLVMAOTSliceLowering >> lowerDelegatedSpecialSend: ins inDepth: inDepth nextBloc
 	arithmeticEmitter
 		lowerSpecialSend: ins
 		inDepth: inDepth
-		fastNextBlock: specFastNextBlk
+		fastNextBlock: rawNextBlk
 		nextBlock: nextTarget
 		rcvrType: rcvrType
 		argTypes: argTypes
@@ -1163,6 +1270,7 @@ LLVMAOTSliceLowering >> lowerDelegatedSpecialSend: ins inDepth: inDepth nextBloc
 LLVMAOTSliceLowering >> lowerInstruction: ins inDepth: inDepth [
 
 	| op rawNextBlk outDepth |
+	currentInstruction := ins.
 	op := ins opcode.
 	rawNextBlk := pcEntryBlocks at: ins nextPc ifAbsent: [ nil ].
 
@@ -1313,6 +1421,7 @@ LLVMAOTSliceLowering >> lowerMethod: aCompiledMethod [
 		            attributes: (targetLayout isWasm
 				             ifTrue: [ '' ]
 				             ifFalse: [ 'nounwind' ]).
+	LLVMAOTRuntimeABI applyAotEntryParameterAttributesTo: function layout: targetLayout.
 
 	vmArg := function argumentAt: 1.
 	spArg := function argumentAt: 2.
@@ -1322,7 +1431,11 @@ LLVMAOTSliceLowering >> lowerMethod: aCompiledMethod [
 
 	builder := LLVMIRBuilder new.
 	builder address32: targetLayout address32.
+	builder emitNoundefOnTbaaLoads: true.
+	builder emitInvariantGroupOnSpurHeaders:
+		(targetLayout isWasm not and: [ builder address32 not ]).
 	bailBlocksByPc := Dictionary new.
+	rawBailBlocksByPc := Dictionary new.
 	pcEntryBlocks := Dictionary new.
 
 	arithmeticEmitter := LLVMAOTArithmeticAndSendEmitter on: self.
@@ -1335,6 +1448,10 @@ LLVMAOTSliceLowering >> lowerMethod: aCompiledMethod [
 		                  analyzeMethod: method
 		                  decoder: decoder
 		                  numTemps: numTemps.
+	clusterCompiler := (LLVMAOTClusterCompiler on: self)
+		                   picResolverBlock: picResolverBlock;
+		                   yourself.
+	clusterCompiler prepareFromLowering.
 	fastLoopEmitter := LLVMAOTFastLoopEmitter on: self.
 
 	"Emit entry/normal/OSR prolog FIRST so 'entry:' is always the function's entry block."
@@ -1386,7 +1503,8 @@ LLVMAOTSliceLowering >> lowerPushIvar: ins index: ivarIdx inDepth: inDepth [
 
 	builder positionAtEnd: hdrBlock.
 	rPtr := builder intToPtr: rcvr type: LLVMType ptr.
-	hdr32 := builder load: LLVMType i32 from: rPtr align: 4 tbaa: module tbaaSpurHeaderId.
+	builder assumeSpurObjectPtr: rPtr.
+	hdr32 := builder load: LLVMType i32 from: rPtr align: 8 tbaa: module tbaaSpurHeaderId.
 	ci := builder and: hdr32 and: (LLVMValue i32: LLVMAOTFrameModel spurClassIndexMask).
 	notFwd := builder
 		          icmp: #ne
@@ -1409,6 +1527,7 @@ LLVMAOTSliceLowering >> lowerPushLiteral: ins index: litIdx inDepth: inDepth [
 	| curMethod mPtr litPtr val |
 	curMethod := builder load: LLVMType i64 from: methodSlot align: 8.
 	mPtr := builder intToPtr: curMethod type: LLVMType ptr.
+	builder assumeSpurObjectPtr: mPtr.
 	litPtr := builder gepI8: mPtr offset: (LLVMAOTFrameModel literalByteOffset: litIdx).
 	val := builder load: LLVMType i64 from: litPtr align: 8 tbaa: module tbaaSpurPayloadId.
 	builder store: val to: (stackSlots at: inDepth + 1) align: 8.

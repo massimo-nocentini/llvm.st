@@ -1024,7 +1024,7 @@ LLVMAOTProfileCompiler >> printFunction: anLLVMFunction remappingMetadataWith: i
 		nextPut: $(.
 	anLLVMFunction arguments withIndexDo: [ :arg :i |
 		i > 1 ifTrue: [ s nextPutAll: ', ' ].
-		s nextPutAll: arg typedOperand ].
+		s nextPutAll: arg typedParameterOperand ].
 	s nextPut: $).
 	attrs := anLLVMFunction attributes.
 	(stripNoUnwindBool and: [ attrs notNil ]) ifTrue: [
@@ -1468,7 +1468,7 @@ LLVMAOTProfileCompiler >> seedHeaderDeclsIntoBatch: batch [
 		self
 			registerUniqueLine:
 				'declare ' , aotColdCC
-				, 'i32 @llvmir_rt_aot_tierup_jit(ptr, ptr, ptr, ptr, i64, ptr, i32) cold noinline nounwind'
+				, 'i32 @llvmir_rt_aot_tierup_jit(ptr, ptr, ptr, ptr, i64, ptr, i32) cold noinline' , nw
 			into: fnDecls
 			seen: seenDecls.
 		self
@@ -1489,9 +1489,9 @@ LLVMAOTProfileCompiler >> seedHeaderDeclsIntoBatch: batch [
 		('declare ' , aotColdCC , 'i32 @llvmir_rt_aot_events(ptr, ptr, ptr, ptr, i64, i32) cold noinline' , nw).
 		('declare ' , aotColdCC , 'i32 @llvmir_rt_aot_prim(ptr, ptr, ptr, ptr, i64, ptr, i32) cold noinline' , nw).
 		('declare ' , aotColdCC , 'i32 @llvmir_rt_aot_send_miss(ptr, ptr, ptr, ptr, i64, i64, i32, i32, i32) cold noinline' , nw).
-		('declare ' , aotColdCC , 'i32 @llvmir_aot_try_adopt_word_ci(ptr, i32) cold noinline' , nw).
-		('declare ' , aotColdCC , 'i32 @llvmir_aot_is_bitxor_sel(ptr, i64) cold noinline' , nw , ' memory(readwrite, argmem: none)').
-		('declare ' , aotColdCC , 'i32 @llvmir_aot_verify_ksel(ptr, i64, i32) cold noinline' , nw).
+		('declare ' , aotColdCC , 'i32 @llvmir_aot_try_adopt_word_ci(ptr captures(none), i32) cold noinline' , nw).
+		('declare ' , aotColdCC , 'i32 @llvmir_aot_is_bitxor_sel(ptr captures(none), i64) cold noinline' , nw , ' memory(readwrite, argmem: none)').
+		('declare ' , aotColdCC , 'i32 @llvmir_aot_verify_ksel(ptr captures(none), i64, i32) cold noinline' , nw).
 		'declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)'.
 		'declare { i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64)'.
 		'declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)'.
@@ -1559,12 +1559,26 @@ LLVMAOTProfileCompiler >> stripNoUnwindFromAttributes: anAttrString [
 { #category : 'private - helpers' }
 LLVMAOTProfileCompiler >> stripNoUnwindFromDeclLine: aDeclLine [
 
-	| lp rp attrs |
-	lp := aDeclLine indexOf: $(.
+	| atIdx lp rp depth i n attrs |
+	atIdx := aDeclLine indexOf: $@.
+	lp := atIdx > 0
+		      ifTrue: [ aDeclLine indexOf: $( startingAt: atIdx + 1 ]
+		      ifFalse: [ aDeclLine indexOf: $( ].
 	lp > 0 ifFalse: [ ^ aDeclLine ].
-	rp := aDeclLine indexOf: $) startingAt: lp + 1.
-	(rp > 0 and: [ rp < aDeclLine size ]) ifFalse: [ ^ aDeclLine ].
-	attrs := self stripNoUnwindFromAttributes: (aDeclLine copyFrom: rp + 1 to: aDeclLine size).
+	rp := 0.
+	depth := 1.
+	n := aDeclLine size.
+	i := lp + 1.
+	[ i <= n and: [ rp = 0 ] ] whileTrue: [
+		| ch |
+		ch := aDeclLine at: i.
+		ch == $( ifTrue: [ depth := depth + 1 ].
+		ch == $) ifTrue: [
+			depth := depth - 1.
+			depth = 0 ifTrue: [ rp := i ] ].
+		i := i + 1 ].
+	(rp > 0 and: [ rp < n ]) ifFalse: [ ^ aDeclLine ].
+	attrs := self stripNoUnwindFromAttributes: (aDeclLine copyFrom: rp + 1 to: n).
 	^ attrs isEmpty
 		  ifTrue: [ aDeclLine copyFrom: 1 to: rp ]
 		  ifFalse: [ (aDeclLine copyFrom: 1 to: rp) , ' ' , attrs ]

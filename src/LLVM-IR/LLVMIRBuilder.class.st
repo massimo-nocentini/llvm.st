@@ -6,7 +6,9 @@ Class {
 	#superclass : 'Object',
 	#instVars : [
 		'currentBlock',
-		'address32'
+		'address32',
+		'emitNoundefOnTbaaLoads',
+		'emitInvariantGroupOnSpurHeaders'
 	],
 	#category : 'LLVM-IR',
 	#package : 'LLVM-IR'
@@ -52,6 +54,30 @@ LLVMIRBuilder >> address32 [
 LLVMIRBuilder >> address32: aBoolean [
 
 	address32 := aBoolean == true
+]
+
+{ #category : 'accessing' }
+LLVMIRBuilder >> emitInvariantGroupOnSpurHeaders [
+
+	^ emitInvariantGroupOnSpurHeaders == true
+]
+
+{ #category : 'accessing' }
+LLVMIRBuilder >> emitInvariantGroupOnSpurHeaders: aBoolean [
+
+	emitInvariantGroupOnSpurHeaders := aBoolean == true
+]
+
+{ #category : 'accessing' }
+LLVMIRBuilder >> emitNoundefOnTbaaLoads [
+
+	^ emitNoundefOnTbaaLoads == true
+]
+
+{ #category : 'accessing' }
+LLVMIRBuilder >> emitNoundefOnTbaaLoads: aBoolean [
+
+	emitNoundefOnTbaaLoads := aBoolean == true
 ]
 
 { #category : 'memory' }
@@ -152,6 +178,30 @@ LLVMIRBuilder >> assumeAligned: ptrValue align: alignPowerOfTwo [
 ]
 
 { #category : 'intrinsics' }
+LLVMIRBuilder >> assumeDereferenceable: ptrValue bytes: numBytes align: alignBytes [
+	"Emit `@llvm.assume(i1 true) [ ""dereferenceable""(ptr %p, i64 numBytes), ""align""(ptr %p, i64 alignBytes) ]`."
+
+	(ptrValue notNil and: [ ptrValue type = LLVMType ptr ]) ifFalse: [
+		self error:
+			'assumeDereferenceable:bytes:align: requires a ptr operand, got '
+			, (ptrValue ifNil: [ 'nil' ] ifNotNil: [ ptrValue type irString ]) ].
+	(numBytes isInteger and: [ numBytes >= 1 ]) ifFalse: [
+		self error: 'assumeDereferenceable:bytes:align: requires positive byte count' ].
+	(alignBytes isInteger and: [
+		 alignBytes >= 1 and: [ (alignBytes bitAnd: alignBytes - 1) = 0 ] ]) ifFalse: [
+		self error: 'assumeDereferenceable:bytes:align: requires power-of-two alignment' ].
+	self currentModule
+		declareFunction: 'llvm.assume'
+		returnType: LLVMType void
+		paramTypes: { LLVMType i1 }.
+	currentBlock addInstruction:
+		'call void @llvm.assume(i1 true) [ "dereferenceable"(ptr ' , ptrValue irOperand
+		, ', i64 ' , numBytes asString , '), "align"(ptr ' , ptrValue irOperand
+		, ', i64 ' , alignBytes asString , ') ]'.
+	^ nil
+]
+
+{ #category : 'intrinsics' }
 LLVMIRBuilder >> assumeNonNull: ptrValue [
 
 	| cond |
@@ -161,6 +211,61 @@ LLVMIRBuilder >> assumeNonNull: ptrValue [
 			, (ptrValue ifNil: [ 'nil' ] ifNotNil: [ ptrValue type irString ]) ].
 	cond := self icmp: #ne lhs: ptrValue rhs: LLVMValue nullPtr.
 	^ self assume: cond
+]
+
+{ #category : 'intrinsics' }
+LLVMIRBuilder >> assumeSpurObjectPtr: ptrValue [
+	"Verified non-immediate Spur64 heap pointers always have an 8-byte aligned, 8-byte base header."
+
+	^ self assumeDereferenceable: ptrValue bytes: 8 align: 8
+]
+
+{ #category : 'intrinsics' }
+LLVMIRBuilder >> launderInvariantGroupPtr: ptrValue [
+	"Emit `@llvm.launder.invariant.group.p0(ptr)` when Spur64 header invariant groups are active; no-op otherwise."
+
+	self emitInvariantGroupOnSpurHeaders ifFalse: [ ^ ptrValue ].
+	^ self
+		  callIntrinsic: 'llvm.launder.invariant.group.p0'
+		  returnType: LLVMType ptr
+		  paramTypes: { LLVMType ptr }
+		  args: { ptrValue }
+		  name: 'lig'
+]
+
+{ #category : 'intrinsics' }
+LLVMIRBuilder >> launderInvariantGroupOop: oopI64Value [
+	"Launder a reloaded 64-bit Spur64 Oop across a safepoint (`become:` / `changeClassTo:`) when header `!invariant.group` is active."
+
+	| rawPtr launderedPtr |
+	self emitInvariantGroupOnSpurHeaders ifFalse: [ ^ oopI64Value ].
+	rawPtr := self intToPtr: oopI64Value type: LLVMType ptr.
+	launderedPtr := self launderInvariantGroupPtr: rawPtr.
+	^ self ptrToInt: launderedPtr type: LLVMType i64
+]
+
+{ #category : 'intrinsics' }
+LLVMIRBuilder >> stripInvariantGroupPtr: ptrValue [
+	"Emit `@llvm.strip.invariant.group.p0(ptr)` for pointer identity comparisons when Spur64 header invariant groups are active."
+
+	self emitInvariantGroupOnSpurHeaders ifFalse: [ ^ ptrValue ].
+	^ self
+		  callIntrinsic: 'llvm.strip.invariant.group.p0'
+		  returnType: LLVMType ptr
+		  paramTypes: { LLVMType ptr }
+		  args: { ptrValue }
+		  name: 'sig'
+]
+
+{ #category : 'intrinsics' }
+LLVMIRBuilder >> stripInvariantGroupOop: oopI64Value [
+	"Strip `!invariant.group` provenance before Oop identity comparison (`==` / `~~`) so GVN branch equality never bypasses post-safepoint laundering."
+
+	| rawPtr strippedPtr |
+	self emitInvariantGroupOnSpurHeaders ifFalse: [ ^ oopI64Value ].
+	rawPtr := self intToPtr: oopI64Value type: LLVMType ptr.
+	strippedPtr := self stripInvariantGroupPtr: rawPtr.
+	^ self ptrToInt: strippedPtr type: LLVMType i64
 ]
 
 { #category : 'private' }
@@ -1006,14 +1111,46 @@ LLVMIRBuilder >> emitLoad: anLLVMType from: ptrValue align: alignInteger volatil
 { #category : 'private' }
 LLVMIRBuilder >> emitLoad: anLLVMType from: ptrValue align: alignInteger volatile: isVolatile tbaa: tbaaIdOrNil range: rangeIdOrNil invariant: isInvariant register: reg [
 
-	| line |
+	^ self
+		  emitLoad: anLLVMType
+		  from: ptrValue
+		  align: alignInteger
+		  volatile: isVolatile
+		  tbaa: tbaaIdOrNil
+		  range: rangeIdOrNil
+		  invariant: isInvariant
+		  noundef: false
+		  invariantGroup: false
+		  register: reg
+]
+
+{ #category : 'private' }
+LLVMIRBuilder >> emitLoad: anLLVMType from: ptrValue align: alignInteger volatile: isVolatile tbaa: tbaaIdOrNil range: rangeIdOrNil invariant: isInvariant noundef: isNoundef invariantGroup: isInvGroup register: reg [
+
+	| mod tyStr canHaveNoundef effectiveNoundef effectiveInvGroup line |
+	mod := self currentModule.
+	tyStr := anLLVMType irString.
+	canHaveNoundef := tyStr isNotEmpty and: [
+		                  tyStr first ~= ${ and: [ tyStr first ~= $[ ] ].
+	effectiveNoundef := mod notNil and: [
+		                    isVolatile not and: [
+			                    canHaveNoundef and: [
+				                    isNoundef == true or: [
+					                    self emitNoundefOnTbaaLoads and: [ tbaaIdOrNil notNil ] ] ] ] ].
+	effectiveInvGroup := mod notNil and: [
+		                     isVolatile not and: [
+			                     isInvGroup == true or: [
+				                     self emitInvariantGroupOnSpurHeaders and: [
+					                     tbaaIdOrNil notNil and: [
+						                     mod hasSpur64TbaaTree and: [
+							                     tbaaIdOrNil = mod tbaaSpurHeaderId ] ] ] ] ] ].
 	line := String streamContents: [ :s |
 		        s
 			        nextPutAll: reg irOperand;
 			        nextPutAll: ' = load '.
 		        isVolatile ifTrue: [ s nextPutAll: 'volatile ' ].
 		        s
-			        nextPutAll: anLLVMType irString;
+			        nextPutAll: tyStr;
 			        nextPutAll: ', ptr ';
 			        nextPutAll: ptrValue irOperand.
 		        alignInteger ifNotNil: [
@@ -1028,10 +1165,18 @@ LLVMIRBuilder >> emitLoad: anLLVMType from: ptrValue align: alignInteger volatil
 			        s
 				        nextPutAll: ', !range !';
 				        print: rid ].
-		        (isInvariant == true and: [ self currentModule notNil ]) ifTrue: [
+		        (isInvariant == true and: [ mod notNil ]) ifTrue: [
 			        s
 				        nextPutAll: ', !invariant.load !';
-				        print: self currentModule ensureInvariantLoadId ] ].
+				        print: mod ensureInvariantLoadId ].
+		        effectiveInvGroup ifTrue: [
+			        s
+				        nextPutAll: ', !invariant.group !';
+				        print: mod ensureInvariantGroupId ].
+		        effectiveNoundef ifTrue: [
+			        s
+				        nextPutAll: ', !noundef !';
+				        print: mod ensureNoundefId ] ].
 	currentBlock addInstruction: line.
 	^ reg
 ]
@@ -1875,7 +2020,25 @@ LLVMIRBuilder >> store: aValue to: ptrValue align: alignInteger [
 { #category : 'memory' }
 LLVMIRBuilder >> store: valValue to: ptrValue align: alignInteger tbaa: tbaaIdOrNil [
 
-	| line |
+	self
+		store: valValue
+		to: ptrValue
+		align: alignInteger
+		tbaa: tbaaIdOrNil
+		invariantGroup: false
+]
+
+{ #category : 'memory' }
+LLVMIRBuilder >> store: valValue to: ptrValue align: alignInteger tbaa: tbaaIdOrNil invariantGroup: isInvGroup [
+
+	| mod effectiveInvGroup line |
+	mod := self currentModule.
+	effectiveInvGroup := mod notNil and: [
+		                     isInvGroup == true or: [
+			                     self emitInvariantGroupOnSpurHeaders and: [
+				                     tbaaIdOrNil notNil and: [
+					                     mod hasSpur64TbaaTree and: [
+						                     tbaaIdOrNil = mod tbaaSpurHeaderId ] ] ] ] ].
 	line := String streamContents: [ :s |
 		        s
 			        nextPutAll: 'store ';
@@ -1889,7 +2052,11 @@ LLVMIRBuilder >> store: valValue to: ptrValue align: alignInteger tbaa: tbaaIdOr
 		        tbaaIdOrNil ifNotNil: [ :tid |
 			        s
 				        nextPutAll: ', !tbaa !';
-				        print: tid ] ].
+				        print: tid ].
+		        effectiveInvGroup ifTrue: [
+			        s
+				        nextPutAll: ', !invariant.group !';
+				        print: mod ensureInvariantGroupId ] ].
 	currentBlock addInstruction: line
 ]
 

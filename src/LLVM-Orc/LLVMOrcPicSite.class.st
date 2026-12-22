@@ -151,6 +151,18 @@ LLVMOrcPicSite >> calleePrimIdx [
 	^ calleePrimIdx
 ]
 
+{ #category : 'accessing' }
+LLVMOrcPicSite >> entryArgClassIdxAt: zeroBasedArgIndex [
+	"For a synthetic entry-frame signature site (`bcOff = 16rFFFF`), answer the observed Spur64 classIndex for arg 0..3, or 0."
+
+	self isEntrySignatureSite ifFalse: [ ^ 0 ].
+	zeroBasedArgIndex = 0 ifTrue: [ ^ self arg0ClassIdx ].
+	zeroBasedArgIndex = 1 ifTrue: [ ^ self arg1ClassIdx ].
+	zeroBasedArgIndex = 2 ifTrue: [ ^ calleePrimIdx ifNil: [ 0 ] ].
+	zeroBasedArgIndex = 3 ifTrue: [ ^ calleeBcLen ifNil: [ 0 ] ].
+	^ 0
+]
+
 { #category : 'comparing' }
 LLVMOrcPicSite >> hash [
 
@@ -203,6 +215,26 @@ LLVMOrcPicSite >> isArg1Monomorphic [
 LLVMOrcPicSite >> isEmpty [
 
 	^ state = 0
+]
+
+{ #category : 'testing' }
+LLVMOrcPicSite >> isEntryArgMonomorphicAt: zeroBasedArgIndex [
+
+	(self isEntrySignatureSite and: [ zeroBasedArgIndex between: 0 and: 3 ]) ifFalse: [
+		^ false ].
+	^ (self picFlags bitAnd: (512 bitShift: zeroBasedArgIndex)) ~= 0
+]
+
+{ #category : 'testing' }
+LLVMOrcPicSite >> isEntryRcvrMonomorphic [
+
+	^ self isEntrySignatureSite and: [ (self picFlags bitAnd: 256) ~= 0 ]
+]
+
+{ #category : 'testing' }
+LLVMOrcPicSite >> isEntrySignatureSite [
+
+	^ bcOff = 16rFFFF
 ]
 
 { #category : 'testing' }

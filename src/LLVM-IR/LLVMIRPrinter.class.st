@@ -115,7 +115,7 @@ LLVMIRPrinter >> printFunction: anLLVMFunction on: aStream [
 		nextPut: $(.
 	anLLVMFunction arguments withIndexDo: [ :arg :i |
 		i > 1 ifTrue: [ aStream nextPutAll: ', ' ].
-		aStream nextPutAll: arg typedOperand ].
+		aStream nextPutAll: arg typedParameterOperand ].
 	aStream nextPut: $).
 	(anLLVMFunction attributes notNil and: [ anLLVMFunction attributes isNotEmpty ]) ifTrue: [
 		aStream

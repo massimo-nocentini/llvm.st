@@ -508,8 +508,8 @@ LLVMIRMetadataAndIntrinsicsTest >> testBatchProfileCompilerAndPass3VerifierWithT
 		self assertEntryAssumeNonNullAndAlignedInIr: ir.
 		self assert: (ir includesSubstring: '!{i8 0, i8 2}').
 		self assert: (ir includesSubstring: (targetName = 'wasm64'
-				  ifTrue: [ 'declare i32 @llvmir_aot_is_bitxor_sel(ptr, i64) cold noinline memory(readwrite, argmem: none)' ]
-				  ifFalse: [ 'declare preserve_mostcc i32 @llvmir_aot_is_bitxor_sel(ptr, i64) cold noinline nounwind memory(readwrite, argmem: none)' ])).
+				  ifTrue: [ 'declare i32 @llvmir_aot_is_bitxor_sel(ptr captures(none), i64) cold noinline memory(readwrite, argmem: none)' ]
+				  ifFalse: [ 'declare preserve_mostcc i32 @llvmir_aot_is_bitxor_sel(ptr captures(none), i64) cold noinline nounwind memory(readwrite, argmem: none)' ])).
 
 		res := LLVMIRVerifier
 			       verifyPass3AotIr: ir
@@ -671,9 +671,9 @@ LLVMIRMetadataAndIntrinsicsTest >> testSoundRuntimeABIMetadataAndHelperMemoryAtt
 
 	"1. Sound memory(...) on llvmir_aot_is_bitxor_sel: NOT memory(read), YES memory(readwrite, argmem: none), preserve_mostcc on native only."
 	self assert: (nativeIr includesSubstring:
-		 'declare preserve_mostcc i32 @llvmir_aot_is_bitxor_sel(ptr, i64) cold noinline nounwind memory(readwrite, argmem: none)').
+		 'declare preserve_mostcc i32 @llvmir_aot_is_bitxor_sel(ptr captures(none), i64) cold noinline nounwind memory(readwrite, argmem: none)').
 	self assert: (wasmIr includesSubstring:
-		 'declare i32 @llvmir_aot_is_bitxor_sel(ptr, i64) cold noinline memory(readwrite, argmem: none)').
+		 'declare i32 @llvmir_aot_is_bitxor_sel(ptr captures(none), i64) cold noinline memory(readwrite, argmem: none)').
 	self deny: (nativeIr includesSubstring: 'memory(read)').
 	self deny: (wasmIr includesSubstring: 'memory(read)').
 	self deny: (wasmIr includesSubstring: 'nounwind').

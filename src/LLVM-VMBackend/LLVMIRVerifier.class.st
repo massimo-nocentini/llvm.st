@@ -385,10 +385,36 @@ LLVMIRVerifier class >> extractCcFromPrefix: prefix [
 
 { #category : 'scanning' }
 LLVMIRVerifier class >> extractInlineAttrsAndGroupsFrom: headerLine [
-	"Answer `{ tokenSet . groupIdArray }` from the suffix after the last `)`."
+	"Answer `{ tokenSet . groupIdArray }` from the suffix after the parameter list closing `)`."
 
-	| rparen tail tailNoStr |
-	rparen := headerLine lastIndexOf: $).
+	| atIdx lparen rparen depth i n inQuote tail tailNoStr |
+	atIdx := headerLine indexOf: $@.
+	lparen := atIdx > 0
+		          ifTrue: [ headerLine indexOf: $( startingAt: atIdx + 1 ]
+		          ifFalse: [ headerLine indexOf: $( ].
+	rparen := 0.
+	lparen > 0 ifTrue: [
+		depth := 1.
+		inQuote := false.
+		n := headerLine size.
+		i := lparen + 1.
+		[ i <= n and: [ rparen = 0 ] ] whileTrue: [
+			| ch |
+			ch := headerLine at: i.
+			inQuote
+				ifTrue: [
+					ch == $" ifTrue: [ inQuote := false ].
+					(ch == $\ and: [ i < n ]) ifTrue: [ i := i + 1 ] ]
+				ifFalse: [
+					ch == $"
+						ifTrue: [ inQuote := true ]
+						ifFalse: [
+							ch == $( ifTrue: [ depth := depth + 1 ].
+							ch == $) ifTrue: [
+								depth := depth - 1.
+								depth = 0 ifTrue: [ rparen := i ] ] ] ].
+			i := i + 1 ] ].
+	rparen = 0 ifTrue: [ rparen := headerLine lastIndexOf: $) ].
 	tail := rparen > 0
 		        ifTrue: [ headerLine copyFrom: rparen + 1 to: headerLine size ]
 		        ifFalse: [ headerLine ].

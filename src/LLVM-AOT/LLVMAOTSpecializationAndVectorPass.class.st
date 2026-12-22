@@ -520,6 +520,17 @@ LLVMAOTSpecializationAndVectorPass >> inferPicSpecializations [
 	work := OrderedCollection with: 0.
 	observed := Dictionary new.
 
+	(picMap at: 16rFFFF ifAbsent: [ nil ]) ifNotNil: [ :entrySite |
+		entrySite isEntrySignatureSite ifTrue: [
+			entrySite isEntryRcvrMonomorphic ifTrue: [
+				(self typeNameForSpurClassIndex: entrySite rcvrClassIdx) ifNotNil: [ :rt |
+					(self isValidInferredSelfType: rt) ifTrue: [
+						observed at: 'self' put: rt ] ] ].
+			0 to: ((self numArgs min: 4) - 1) do: [ :ai |
+				(entrySite isEntryArgMonomorphicAt: ai) ifTrue: [
+					(self typeNameForSpurClassIndex: (entrySite entryArgClassIdxAt: ai))
+						ifNotNil: [ :at | observed at: ai asString put: at ] ] ] ] ].
+
 	[ work isEmpty ] whileFalse: [
 		| cur ins curState tOut sOut succs |
 		cur := work removeLast.
@@ -547,15 +558,51 @@ LLVMAOTSpecializationAndVectorPass >> inferPicSpecializations [
 	inferredTypes := Dictionary new.
 	observed keysAndValuesDo: [ :k :v |
 		(v notNil and: [ v ~~ #conflict ]) ifTrue: [
-			inferredTypes at: k put: v ] ].
+			(k ~= 'self' or: [ self isValidInferredSelfType: v ]) ifTrue: [
+				inferredTypes at: k put: v ] ] ].
 	inferredTypes isEmpty ifTrue: [ ^ #(  ) ].
 	^ { (Dictionary new
 		   at: 'types' put: inferredTypes;
 		   at: 'unroll' put: unrollCount;
-		   at: 'vectorize' put: false;
+		   at: 'vectorize' put: (inferredTypes values anySatisfy: [ :t |
+				    #( 'ByteArray' 'Float32Array' 'Float64Array' 'WordArray' ) includes: t ]);
 		   at: 'fastMath' put: fastMathEnabled;
 		   at: 'branchless' put: branchlessEnabled;
 		   yourself) }
+]
+
+{ #category : 'private - extraction' }
+LLVMAOTSpecializationAndVectorPass class >> typeNameForSpurClassIndex: classIdx [
+	"Map a Spur64 classIndex recorded in Pass 2 PIC telemetry to one of the 8 supported Spur64 specialization type names, or nil."
+
+	(classIdx isInteger and: [ classIdx > 0 ]) ifFalse: [ ^ nil ].
+	classIdx = 1 ifTrue: [ ^ 'SmallInteger' ].
+	classIdx = 4 ifTrue: [ ^ 'SmallFloat64' ].
+	classIdx = 50 ifTrue: [ ^ 'ByteArray' ].
+	classIdx = 51 ifTrue: [ ^ 'Array' ].
+	classIdx = 52 ifTrue: [ ^ 'ByteString' ].
+	#( #Float32Array #Float64Array #WordArray ) do: [ :sym |
+		(Smalltalk globals at: sym ifAbsent: [ nil ]) ifNotNil: [ :cls |
+			([ cls basicIdentityHash ] on: Error do: [ 0 ]) = classIdx ifTrue: [
+				^ sym asString ] ] ].
+	^ nil
+]
+
+{ #category : 'private - extraction' }
+LLVMAOTSpecializationAndVectorPass >> isValidInferredSelfType: typeNameString [
+
+	| m mCls typeCls |
+	m := self method.
+	(m isCompiledMethod and: [ m methodClass notNil ]) ifFalse: [ ^ true ].
+	mCls := m methodClass.
+	typeCls := Smalltalk globals at: typeNameString asSymbol ifAbsent: [ ^ false ].
+	^ (typeCls respondsTo: #includesBehavior:) and: [ typeCls includesBehavior: mCls ]
+]
+
+{ #category : 'private - extraction' }
+LLVMAOTSpecializationAndVectorPass >> typeNameForSpurClassIndex: classIdx [
+
+	^ self class typeNameForSpurClassIndex: classIdx
 ]
 
 { #category : 'private - extraction' }
@@ -574,12 +621,7 @@ LLVMAOTSpecializationAndVectorPass >> observePicOriginAt: ins stack: sOut picMap
 
 	recordTag := [ :stackIdx :classIdx |
 		| inferredType src existing |
-		inferredType := classIdx = 1
-			                ifTrue: [ 'SmallInteger' ]
-			                ifFalse: [
-				                classIdx = 4
-					                ifTrue: [ 'SmallFloat64' ]
-					                ifFalse: [ nil ] ].
+		inferredType := self typeNameForSpurClassIndex: classIdx.
 		(inferredType notNil and: [ stackIdx between: 1 and: sOut size ]) ifTrue: [
 			src := sOut at: stackIdx.
 			src ifNotNil: [
@@ -1071,14 +1113,19 @@ LLVMAOTSpecializationAndVectorPass >> emitHeapTypeCheckValue: val type: typeName
 
 	b positionAtEnd: hdrBlk.
 	ptr := b intToPtr: val type: LLVMType ptr.
-	hdr32 := b load: LLVMType i32 from: ptr align: 4.
+	b assumeSpurObjectPtr: ptr.
+	hdr32 := b load: LLVMType i32 from: ptr align: 8 tbaa: self module tbaaSpurHeaderId.
 	notFwd := b
 		          icmp: #ne
 		          lhs: (b and: hdr32 and: (LLVMValue i32: LLVMAOTFrameModel spurFwdMask))
 		          rhs: (LLVMValue i32: 0).
 	ci := b and: hdr32 and: (LLVMValue i32: LLVMAOTFrameModel spurClassIndexMask).
 	expCiOff := self classIndexOffsetForType: typeName.
-	expCi := b load: LLVMType i32 from: (b gepI8: self vmArg offset: expCiOff) align: 4.
+	expCi := b
+		         load: LLVMType i32
+		         from: (b gepI8: self vmArg offset: expCiOff)
+		         align: 4
+		         tbaa: self module tbaaVmHotStateId.
 	ciMatch := b icmp: #eq lhs: ci rhs: expCi.
 	ok := b and: notFwd and: ciMatch.
 
@@ -3406,7 +3453,12 @@ LLVMAOTSpecializationAndVectorPass >> loadVecSlotOop: refStr [
 		| li mPtr |
 		li := (refStr copyFrom: 5 to: refStr size) asInteger.
 		mPtr := b intToPtr: self loadMethod type: LLVMType ptr.
-		^ b load: LLVMType i64 from: (b gepI8: mPtr offset: (LLVMAOTFrameModel literalByteOffset: li)) align: 8 ].
+		b assumeSpurObjectPtr: mPtr.
+		^ b
+			  load: LLVMType i64
+			  from: (b gepI8: mPtr offset: (LLVMAOTFrameModel literalByteOffset: li))
+			  align: 8
+			  tbaa: self module tbaaSpurPayloadId ].
 	self error: 'Unknown invariant slot ref: ' , refStr
 ]
 

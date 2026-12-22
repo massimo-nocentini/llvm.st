@@ -145,12 +145,33 @@ LLVMModule >> addNamedMetadata: aNameString nodeIds: anIntegerCollection [
 ]
 
 { #category : 'metadata' }
+LLVMModule >> ensureEmptyMetadataId [
+	"Lazily register and deduplicate `!{}` for `!noundef`, `!invariant.load`, `!invariant.group`, or `!unpredictable` metadata."
+
+	^ self ensureMetadataNode: '!{}'
+]
+
+{ #category : 'metadata' }
+LLVMModule >> ensureInvariantGroupId [
+	"Return the deduplicated `!{}` metadata id for `!invariant.group`."
+
+	^ self ensureEmptyMetadataId
+]
+
+{ #category : 'metadata' }
 LLVMModule >> ensureInvariantLoadId [
 	"Lazily register and cache `!{}` for `!invariant.load` metadata and return its 0-based id."
 
 	invariantLoadMetadataId ifNotNil: [ ^ invariantLoadMetadataId ].
 	invariantLoadMetadataId := self ensureMetadataNode: '!{}'.
 	^ invariantLoadMetadataId
+]
+
+{ #category : 'metadata' }
+LLVMModule >> ensureNoundefId [
+	"Return the deduplicated `!{}` metadata id for `!noundef` load metadata."
+
+	^ self ensureEmptyMetadataId
 ]
 
 { #category : 'metadata' }
@@ -234,6 +255,12 @@ LLVMModule >> ensureUnpredictableId [
 	unpredictableMetadataId ifNotNil: [ ^ unpredictableMetadataId ].
 	unpredictableMetadataId := self ensureMetadataNode: '!{}'.
 	^ unpredictableMetadataId
+]
+
+{ #category : 'metadata' }
+LLVMModule >> hasSpur64TbaaTree [
+
+	^ tbaaRootId notNil
 ]
 
 { #category : 'metadata' }
@@ -366,6 +393,34 @@ LLVMModule >> declareFunction: aNameString returnType: aReturnType paramTypes: a
 		  returnType: aReturnType
 		  paramTypes: aParamTypesArray
 		  attributes: attrStringOrNil
+]
+
+{ #category : 'declarations' }
+LLVMModule >> addRawDeclarationLine: aDeclLine named: aNameString callingConv: ccStringOrNil [
+
+	| hasCC |
+	((declaredNames includes: aNameString) or: [
+		 functions anySatisfy: [ :f | f name = aNameString ] ]) ifTrue: [ ^ self ].
+	declaredNames add: aNameString.
+	hasCC := ccStringOrNil notNil and: [ ccStringOrNil isNotEmpty ].
+	hasCC ifTrue: [
+		declaredCallingConvs ifNil: [ declaredCallingConvs := Dictionary new ].
+		declaredCallingConvs at: aNameString put: ccStringOrNil ].
+	declarations add: aDeclLine
+]
+
+{ #category : 'declarations' }
+LLVMModule >> addRawGlobalLine: aGlobalDeclLine [
+
+	globals add: aGlobalDeclLine
+]
+
+{ #category : 'functions' }
+LLVMModule >> addImportedFunction: anLLVMFunction [
+
+	(functions anySatisfy: [ :f | f name = anLLVMFunction name ]) ifFalse: [
+		functions add: anLLVMFunction ].
+	^ anLLVMFunction
 ]
 
 { #category : 'accessing' }
