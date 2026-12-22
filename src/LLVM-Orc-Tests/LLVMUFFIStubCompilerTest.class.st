@@ -772,7 +772,7 @@ LLVMUFFIStubCompilerTest >> testSpeculativeCollectionHashAndEqualityIntrinsicsLi
 { #category : 'tests - uffi' }
 LLVMUFFIStubCompilerTest >> testStructByValueDeclinedWithoutHangAndDiskCachePreservesLitKeyed [
 
-	| derivedCls basicCls libCls dtc btc structRetMethod cacheDir im1 im2 |
+	| derivedCls basicCls libCls dtc btc structRetMethod cacheDir previousCacheDir im1 im2 |
 	derivedCls := Smalltalk globals at: #TFUFFIDerivedTypeMarshallingTest ifAbsent: [ ^ self ].
 	basicCls := Smalltalk globals at: #TFUFFIBasicTypeMarshallingTest ifAbsent: [ ^ self ].
 	libCls := Smalltalk globals at: #TFTestLibraryUsingSameThreadRunner ifAbsent: [ ^ self ].
@@ -782,6 +782,7 @@ LLVMUFFIStubCompilerTest >> testStructByValueDeclinedWithoutHangAndDiskCachePres
 	btc := basicCls new.
 	btc ffiLibrary: libCls.
 	cacheDir := FileLocator temp / ('orc_uffi_cache_test_' , UUID new asString36).
+	previousCacheDir := (engine cacheStats at: #cacheDir ifAbsent: [ '' ]) asString.
 	[
 		"1. Expand a struct-by-value FFI callout (TFStructType>>basicType answers self) and prove canCompileMethod: declines instantaneously"
 		(derivedCls includesSelector: #newPointWithX:andY:) ifTrue: [
@@ -806,7 +807,8 @@ LLVMUFFIStubCompilerTest >> testStructByValueDeclinedWithoutHangAndDiskCachePres
 		self assert: (btc sum_int: 11 with: 22) equals: 33.
 		self assert: (btc sum_int16_t: -500 with: 120) equals: -380 ]
 		ensure: [
-			[ engine disableDiskCache ] on: Error do: [ :ignore | ].
+			"The cache belongs to the plugin, not to this engine: leave it as it was (an empty directory disables it)"
+			[ engine enableDiskCacheIn: previousCacheDir ] on: Error do: [ :ignore | ].
 			[ cacheDir ensureDeleteAll ] on: Error do: [ :ignore | ].
 			[ engine retireAll ] on: Error do: [ :ignore | ].
 			(Smalltalk globals at: #FFIMethodRegistry ifAbsent: [ nil ]) ifNotNil: [ :reg |
