@@ -83,8 +83,11 @@ LLVMOrcEngine class >> default [
 LLVMOrcEngine class >> initialize [
 
 	SessionManager default registerSystemClassNamed: self name.
-	"The default engine of an image that loaded an older version still holds the old default of autoPromoteAdaptive (true)."
-	Default ifNotNil: [ :eng | eng disableAutoPromoteAdaptive ]
+	"The default engine of an image that loaded an older version still holds the old defaults of autoPromoteAdaptive (true) and, after #configureCoBootstrappedDefaults, of autoStartOnResume and autoStartIdleOnResume (true)."
+	Default ifNotNil: [ :eng |
+		eng
+			disableAutoPromoteAdaptive;
+			disableAutoStartOnResume ]
 ]
 
 { #category : 'accessing' }
@@ -394,7 +397,7 @@ LLVMOrcEngine >> disableAutoPromoteAdaptive [
 
 { #category : 'controlling' }
 LLVMOrcEngine >> enableAutoPromoteAdaptive [
-	"Opt in to adaptive promotion. It runs in the idle worker, so it also needs #enable and #enableAutoCompileOnIdle (interactive Batteries sessions do both at startup). Explicit calls such as #promoteAdaptiveHotMethods do not depend on this setting."
+	"Opt in to adaptive promotion. It runs in the idle worker, so it also needs #enable and #enableAutoCompileOnIdle (#enableAutoStartOnResumeWithIdle: true does both when the image opens in an interactive session). Explicit calls such as #promoteAdaptiveHotMethods do not depend on this setting."
 
 	self autoPromoteAdaptive: true
 ]
@@ -886,6 +889,7 @@ LLVMOrcEngine >> compileAndInstallPackageNamed: aPackageNameString optLevel: opt
 { #category : 'compiling' }
 LLVMOrcEngine >> compileBitcode: aByteArray name: aNameString optLevel: optLevel [
 
+	self enableForExplicitCompile.
 	^ self lock critical: [
 		  | handle unit |
 		  handle := self
@@ -904,6 +908,7 @@ LLVMOrcEngine >> compileBitcode: aByteArray name: aNameString optLevel: optLevel
 { #category : 'compiling' }
 LLVMOrcEngine >> compileIR: anIRString name: aNameString optLevel: optLevel [
 
+	self enableForExplicitCompile.
 	^ self lock critical: [
 		  | handle unit |
 		  handle := self
@@ -952,6 +957,7 @@ LLVMOrcEngine >> compileIRAsync: anIRString name: aNameString optLevel: optLevel
 			errorCode: nil
 			pluginMessage: 'LLVMOrcPlugin is not available in this VM' ].
 	isIdle := isIdleBoolean == true.
+	isIdle ifFalse: [ self enableForExplicitCompile ].
 	timeout := (timeoutMs ifNil: [ 30000 ]) max: 1.
 	sem := Semaphore new.
 	semaIndex := Smalltalk registerExternalObject: sem.
@@ -1052,15 +1058,11 @@ LLVMOrcEngine >> compileIRAsync: anIRString name: aNameString optLevel: optLevel
 
 { #category : 'controlling' }
 LLVMOrcEngine >> configureCoBootstrappedDefaults [
-	"Configure this engine for co-bootstrapped LLVM-native images: enable automatic ORC activation, idle tier-up (in interactive sessions or when PHARO_LLVM_ORC_IDLE=1), and <llvmAot> auto-compilation on future session startups, while remaining side-effect-free (no background threads or primitive failures) during headless image builds."
+	"Configure this engine for co-bootstrapped LLVM-native images: once the plugin is enabled, <llvmAot> methods are compiled when they are accepted. ORC does not start by itself, neither now nor when the image opens: that takes #enableAutoStartOnResume or #enableAutoStartOnResumeWithIdle: (saved with the image), or PHARO_LLVM_ORC_IDLE=1 for one session."
 
-	autoStartOnResume := true.
-	autoStartIdleOnResume := true.
+	self disableAutoStartOnResume.
 	autoCompilePragmas := true.
 	self installSystemHooks.
-	(self isInteractiveSession and: [
-		 self isOrcDisabledByEnvironment not and: [ self isAvailable ] ]) ifTrue: [
-		[ self enable ] on: LLVMOrcError do: [ :ignore | ] ].
 	^ self
 ]
 
@@ -1201,15 +1203,29 @@ LLVMOrcEngine >> enableAutoCompilePragmas [
 
 { #category : 'controlling' }
 LLVMOrcEngine >> enableAutoStartOnResume [
+	"Opt in to enabling the plugin whenever this image opens. The choice is saved with the image; #disableAutoStartOnResume opts out again."
 
 	autoStartOnResume := true
 ]
 
 { #category : 'controlling' }
 LLVMOrcEngine >> enableAutoStartOnResumeWithIdle: aBoolean [
+	"As #enableAutoStartOnResume. When aBoolean is true, interactive sessions also start the background worker, which compiles the <llvmAot> methods of the image."
 
 	autoStartOnResume := true.
 	autoStartIdleOnResume := aBoolean == true
+]
+
+{ #category : 'private' }
+LLVMOrcEngine >> enableForExplicitCompile [
+	"The plugin is not enabled when an image opens. Enable it for whoever asks for a compilation, so that #compileAndInstall: works without #enable. The background worker never enables it: after #disable it must stay off. PHARO_LLVM_ORC=0 keeps it off. When the plugin refuses, the compilation that follows reports why."
+
+	self isIdleWorkerProcess ifTrue: [ ^ self ].
+	self isAvailable ifFalse: [ ^ self ].
+	self isOrcDisabledByEnvironment ifTrue: [ ^ self ].
+	[ self isEnabled ifFalse: [ self enable ] ]
+		on: LLVMOrcError
+		do: [ :ignore | ]
 ]
 
 { #category : 'controlling' }
@@ -1688,9 +1704,9 @@ LLVMOrcEngine >> isOrcIdleForcedByEnvironment [
 
 { #category : 'system startup' }
 LLVMOrcEngine >> maybeAutoStartOnResume [
-	"Optionally activate LLVMOrcPlugin (and, in interactive sessions or when PHARO_LLVM_ORC_IDLE=1, enqueue existing native <llvmAot> methods and start the background idle tier-up worker) on session startup when autoStartOnResume is enabled and not suppressed by PHARO_LLVM_ORC."
+	"Off by default. Activate LLVMOrcPlugin on session startup when autoStartOnResume was enabled or PHARO_LLVM_ORC_IDLE=1, unless PHARO_LLVM_ORC suppresses it. When autoStartIdleOnResume was enabled too and the session is interactive, or when PHARO_LLVM_ORC_IDLE=1, also enqueue the existing native <llvmAot> methods and start the background idle tier-up worker."
 
-	autoStartOnResume == true ifFalse: [ ^ self ].
+	(autoStartOnResume == true or: [ self isOrcIdleForcedByEnvironment ]) ifFalse: [ ^ self ].
 	self isOrcDisabledByEnvironment ifTrue: [ ^ self ].
 	self isAvailable ifFalse: [ ^ self ].
 	[ self enable ] on: LLVMOrcError do: [ :ignore | ^ self ].
@@ -1704,8 +1720,8 @@ LLVMOrcEngine >> maybeAutoStartOnResume [
 { #category : 'private' }
 LLVMOrcEngine >> shouldStartIdleWorkerOnResume [
 
-	^ autoStartIdleOnResume == true and: [
-		  self isInteractiveSession or: [ self isOrcIdleForcedByEnvironment ] ]
+	^ self isOrcIdleForcedByEnvironment or: [
+		  autoStartIdleOnResume == true and: [ self isInteractiveSession ] ]
 ]
 
 { #category : 'private' }

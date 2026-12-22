@@ -182,16 +182,18 @@ LLVMOrcAutoStartTest >> testConfigureCoBootstrappedDefaultsAndFlagAccessors [
 	self deny: eng autoStartOnResume.
 	self deny: eng autoStartIdleOnResume.
 
-	"configureCoBootstrappedDefaults sets preferences and stays side-effect-free in headless build sessions"
+	"configureCoBootstrappedDefaults turns the auto-start off, whatever it was, and has no side effects"
+	eng enableAutoStartOnResumeWithIdle: true.
 	eng configureCoBootstrappedDefaults.
-	self assert: eng autoStartOnResume.
-	self assert: eng autoStartIdleOnResume.
+	self deny: eng autoStartOnResume.
+	self deny: eng isAutoStartOnResumeEnabled.
+	self deny: eng autoStartIdleOnResume.
+	self deny: eng isAutoStartIdleOnResumeEnabled.
 	self assert: eng autoCompilePragmas.
 	self assert: (eng instVarNamed: #hooksInstalled) equals: true.
 	self deny: eng isAutoCompileOnIdleEnabled.
 	self assert: (eng instVarNamed: #tierUpProcess) isNil.
-	eng isInteractiveSession ifFalse: [
-		self assert: (eng instVarNamed: #cachedAvailable) isNil ]
+	self assert: (eng instVarNamed: #cachedAvailable) isNil
 ]
 
 { #category : 'tests' }
@@ -201,6 +203,7 @@ LLVMOrcAutoStartTest >> testHandleSessionShutDownStopsIdleWorkerPreservingPrefer
 	eng := LLVMOrcEngine new.
 	temporaryEngines add: eng.
 	eng configureCoBootstrappedDefaults.
+	eng enableAutoStartOnResumeWithIdle: true.
 	eng enableAutoCompileOnIdleWithBudget: 2 delayMs: 20.
 	self assert: eng isAutoCompileOnIdleEnabled.
 	self assert: (eng instVarNamed: #tierUpProcess) notNil.
@@ -232,6 +235,7 @@ LLVMOrcAutoStartTest >> testHandleSessionStartUpHeadlessVsInteractiveAndIdleEnvG
 
 	eng := self newMockEngineAvailable: true interactive: false.
 	eng configureCoBootstrappedDefaults.
+	eng enableAutoStartOnResumeWithIdle: true.
 
 	"1. Headless without PHARO_LLVM_ORC_IDLE=1: plugin enabled, NO idle worker spawned"
 	eng handleSessionStartUp.
@@ -288,12 +292,18 @@ LLVMOrcAutoStartTest >> testHandleSessionStartUpHeadlessVsInteractiveAndIdleEnvG
 LLVMOrcAutoStartTest >> testHandleSessionStartUpKillSwitchAndUnavailableInertness [
 
 	| eng unavailEng |
-	"1. Kill switch PHARO_LLVM_ORC=0 suppresses both interactive configureCoBootstrappedDefaults enable and handleSessionStartUp activation"
+	"1. Kill switch PHARO_LLVM_ORC=0 suppresses the opted-in handleSessionStartUp activation, also with PHARO_LLVM_ORC_IDLE=1"
 	self setEnvVar: 'PHARO_LLVM_ORC' to: '0'.
+	self setEnvVar: 'PHARO_LLVM_ORC_IDLE' to: '1'.
 	eng := self newMockEngineAvailable: true interactive: true.
 	eng configureCoBootstrappedDefaults.
 	self assert: eng enableCallCount equals: 0.
 	self deny: eng isEnabled.
+	eng handleSessionStartUp.
+	self assert: eng enableCallCount equals: 0.
+	self deny: eng isAutoCompileOnIdleEnabled.
+	self removeEnvVar: 'PHARO_LLVM_ORC_IDLE'.
+	eng enableAutoStartOnResumeWithIdle: true.
 	eng handleSessionStartUp.
 	self assert: eng enableCallCount equals: 0.
 	self deny: eng isEnabled.
@@ -309,16 +319,17 @@ LLVMOrcAutoStartTest >> testHandleSessionStartUpKillSwitchAndUnavailableInertnes
 		self deny: eng isAutoCompileOnIdleEnabled ].
 	self removeEnvVar: 'PHARO_LLVM_ORC'.
 
-	"Without kill switch, interactive configureCoBootstrappedDefaults enables plugin cleanly without spawning idle worker"
+	"Without kill switch, interactive configureCoBootstrappedDefaults neither enables the plugin nor spawns the idle worker"
 	eng configureCoBootstrappedDefaults.
-	self assert: eng enableCallCount equals: 1.
-	self assert: eng isEnabled.
+	self assert: eng enableCallCount equals: 0.
+	self deny: eng isEnabled.
 	self deny: eng isAutoCompileOnIdleEnabled.
 	self assert: (eng instVarNamed: #tierUpProcess) isNil.
 
 	"2. Unavailable plugin (stock/Wasm/zero-LLVM VM) is completely inert with zero errors or threads"
 	unavailEng := self newMockEngineAvailable: false interactive: true.
 	unavailEng configureCoBootstrappedDefaults.
+	unavailEng enableAutoStartOnResumeWithIdle: true.
 	unavailEng handleSessionStartUp.
 	self assert: unavailEng enableCallCount equals: 0.
 	self deny: unavailEng isEnabled.
@@ -341,8 +352,20 @@ LLVMOrcAutoStartTest >> testLiveAutoStartOnResumeWhenPluginAvailable [
 	eng disable.
 	self deny: eng isEnabled.
 
-	"1. Kill switch PHARO_LLVM_ORC=0 keeps live plugin disabled across handleSessionStartUp"
+	"0. By default handleSessionStartUp leaves the live plugin disabled, and accepting an <llvmAot> method compiles nothing"
 	eng configureCoBootstrappedDefaults.
+	eng handleSessionStartUp.
+	self deny: eng isEnabled.
+	self deny: eng isAutoCompileOnIdleEnabled.
+	cls := self newTempClassNamed: #LLVMOrcLiveAutoStartFixture.
+	cls compile: 'triplePlusOne: x
+	<llvmAot>
+	^ (x * 3) + 1'.
+	self assert: (eng slotFor: (cls >> #triplePlusOne:)) isNil.
+	self assert: eng installedMethods isEmpty.
+
+	"1. Kill switch PHARO_LLVM_ORC=0 keeps live plugin disabled across handleSessionStartUp"
+	eng enableAutoStartOnResumeWithIdle: true.
 	self setEnvVar: 'PHARO_LLVM_ORC' to: '0'.
 	eng handleSessionStartUp.
 	self deny: eng isEnabled.
@@ -357,7 +380,6 @@ LLVMOrcAutoStartTest >> testLiveAutoStartOnResumeWhenPluginAvailable [
 		self deny: eng isAutoCompileOnIdleEnabled.
 		self assert: (eng instVarNamed: #tierUpProcess) isNil ].
 
-	cls := self newTempClassNamed: #LLVMOrcLiveAutoStartFixture.
 	cls compile: 'doublePlusOne: x
 	<llvmAot>
 	^ (x * 2) + 1'.
@@ -416,6 +438,7 @@ LLVMOrcAutoStartTest >> testCoBootstrappedIdleWorkerEnqueuesExistingAndNewAotPra
 	eng useAsyncCompile: false.
 
 	eng configureCoBootstrappedDefaults.
+	eng enableAutoStartOnResumeWithIdle: true.
 	eng handleSessionStartUp.
 
 	"1. maybeAutoStartOnResume enqueues existing native <llvmAot> methods (skipping #wasm & plain) and starts idle worker"
@@ -540,6 +563,11 @@ LLVMOrcAutoStartTest >> testStatusReportIncludesAutoStartFields [
 
 	unavailEng configureCoBootstrappedDefaults.
 	report := unavailEng statusReport.
+	self assert: (report includesSubstring: 'autoStartOnResume: false').
+	self assert: (report includesSubstring: 'autoStartIdleOnResume: false').
+
+	unavailEng enableAutoStartOnResumeWithIdle: true.
+	report := unavailEng statusReport.
 	self assert: (report includesSubstring: 'autoStartOnResume: true').
 	self assert: (report includesSubstring: 'autoStartIdleOnResume: true').
 
@@ -552,6 +580,107 @@ LLVMOrcAutoStartTest >> testStatusReportIncludesAutoStartFields [
 		self assert: (liveReport includesSubstring: 'autoStartIdleOnResume: false').
 		liveEng configureCoBootstrappedDefaults.
 		liveReport := liveEng statusReport.
+		self assert: (liveReport includesSubstring: 'autoStartOnResume: false').
+		self assert: (liveReport includesSubstring: 'autoStartIdleOnResume: false').
+		liveEng enableAutoStartOnResumeWithIdle: true.
+		liveReport := liveEng statusReport.
 		self assert: (liveReport includesSubstring: 'autoStartOnResume: true').
 		self assert: (liveReport includesSubstring: 'autoStartIdleOnResume: true') ]
+]
+
+{ #category : 'tests' }
+LLVMOrcAutoStartTest >> testNothingStartsByDefaultWhenAnImageOpens [
+
+	self removeEnvVar: 'PHARO_LLVM_ORC'.
+	self removeEnvVar: 'PHARO_LLVM_ORC_IDLE'.
+	#( true false ) do: [ :interactive |
+		| eng |
+		eng := self newMockEngineAvailable: true interactive: interactive.
+		#( false true ) do: [ :configured |
+			configured ifTrue: [ eng configureCoBootstrappedDefaults ].
+			eng handleSessionShutDown: true.
+			eng startUp: true.
+			self assert: eng enableCallCount equals: 0.
+			self deny: eng isEnabled.
+			self deny: eng isAutoCompileOnIdleEnabled.
+			self assert: (eng instVarNamed: #tierUpProcess) isNil.
+			self assert: eng pendingTierUpCount equals: 0 ] ]
+]
+
+{ #category : 'tests' }
+LLVMOrcAutoStartTest >> testIdleEnvironmentVariableIsAnOptInOfItsOwn [
+	"PHARO_LLVM_ORC_IDLE=1 needs none of the settings of the image"
+
+	| eng |
+	self removeEnvVar: 'PHARO_LLVM_ORC'.
+	self setEnvVar: 'PHARO_LLVM_ORC_IDLE' to: '1'.
+	eng := self newMockEngineAvailable: true interactive: false.
+	eng configureCoBootstrappedDefaults.
+	eng startUp: true.
+	self assert: eng enableCallCount equals: 1.
+	self assert: eng isEnabled.
+	self assert: eng isAutoCompileOnIdleEnabled.
+	self assert: (eng instVarNamed: #tierUpProcess) notNil.
+	self deny: eng autoStartOnResume.
+	self deny: eng autoStartIdleOnResume
+]
+
+{ #category : 'tests' }
+LLVMOrcAutoStartTest >> testLoadingResetsTheStoredAutoStartOfAnOlderImage [
+
+	| eng savedDefault |
+	eng := self newMockEngineAvailable: true interactive: true.
+	eng enableAutoStartOnResumeWithIdle: true.
+	savedDefault := LLVMOrcEngine classVarNamed: #Default.
+	[
+		LLVMOrcEngine classVarNamed: #Default put: eng.
+		LLVMOrcEngine initialize ]
+		ensure: [ LLVMOrcEngine classVarNamed: #Default put: savedDefault ].
+	self deny: eng autoStartOnResume.
+	self deny: eng autoStartIdleOnResume
+]
+
+{ #category : 'tests' }
+LLVMOrcAutoStartTest >> testLiveCompileAndInstallByHandEnablesThePlugin [
+	"Without auto-start the plugin is disabled when the image opens: a compilation by hand must work all the same"
+
+	| eng cls method worker |
+	LLVMOrcEngine isAvailable ifFalse: [
+		self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
+	self removeEnvVar: 'PHARO_LLVM_ORC'.
+	self removeEnvVar: 'PHARO_LLVM_ORC_IDLE'.
+	eng := LLVMOrcEngine new.
+	temporaryEngines add: eng.
+	cls := self newTempClassNamed: #LLVMOrcLiveByHandFixture.
+	cls compile: 'addSeven: x
+	^ x + 7'.
+	method := cls >> #addSeven:.
+	eng disable.
+
+	"The kill switch still refuses"
+	self setEnvVar: 'PHARO_LLVM_ORC' to: '0'.
+	self should: [ eng compileAndInstall: method ] raise: LLVMOrcError.
+	self deny: eng isEnabled.
+	self removeEnvVar: 'PHARO_LLVM_ORC'.
+
+	"The background worker does not enable the plugin"
+	worker := eng instVarNamed: #tierUpProcess.
+	eng instVarNamed: #tierUpProcess put: Processor activeProcess.
+	[ self should: [ eng compileAndInstall: method ] raise: LLVMOrcError ]
+		ensure: [ eng instVarNamed: #tierUpProcess put: worker ].
+	self deny: eng isEnabled.
+
+	eng compileAndInstall: method.
+	self assert: eng isEnabled.
+	self assert: (eng slotFor: method) notNil.
+	self assert: (cls new addSeven: 35) equals: 42.
+	self deny: eng isAutoCompileOnIdleEnabled.
+
+	"and without blocking the VM"
+	eng retireMethod: method.
+	eng disable.
+	eng compileAndInstallAsync: method.
+	self assert: eng isEnabled.
+	self assert: (eng slotFor: method) notNil.
+	self assert: (cls new addSeven: 35) equals: 42
 ]

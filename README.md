@@ -211,7 +211,7 @@ LLVMOrcEngine default
 	enableAutoCompileOnIdle.    "start the background worker that does the promotion"
 ```
 
-  - Interactive Batteries sessions already enable the plugin and start the idle worker, so there `LLVMOrcEngine default enableAutoPromoteAdaptive` is enough. The choice is saved with the image.
+  - The choice of `enableAutoPromoteAdaptive` is saved with the image; the plugin and the worker have to be started in every session (see the next item).
   - `PHARO_LLVM_ORC_ADAPTIVE=1` (`true`, `on`, `yes`) or `=0` (`false`, `off`, `no`) in the environment overrides the image setting for one session. It does not start the idle worker.
   - The same setting covers the other steps of that background poll: the automatic `-O1`/`-O2` to `-O3` upgrade of installed methods, and the automatic compilation of FFI callouts.
   - Not affected: `enable`, `compileAndInstall:` and its variants, `<llvmAot>` methods queued for the idle worker or compiled on load, and the explicit `promoteAdaptiveHotMethods` and `upgradeHotInstalledMethods`.
@@ -223,6 +223,17 @@ summary := LLVMOrcEngine default upgradeHotInstalledMethods.
 (summary at: #retiredMethods) do: [ :method |
 	LLVMOrcEngine default compileAndInstall: method optLevel: 3 ].
 ```
+
+- **ORC does not start by itself (`LLVMOrcEngine`)**: when an image opens, the Batteries image included, the plugin is not enabled and no method is compiled. `configureCoBootstrappedDefaults` leaves it so, and loading this version turns the auto-start of an older image off. To opt in:
+
+```smalltalk
+LLVMOrcEngine default enableAutoStartOnResume.               "enable the plugin whenever this image opens"
+LLVMOrcEngine default enableAutoStartOnResumeWithIdle: true. "and, in interactive sessions, compile its <llvmAot> methods in the background"
+LLVMOrcEngine default disableAutoStartOnResume.              "off again"
+```
+
+  - The choice is saved with the image and acts from the next start on. `PHARO_LLVM_ORC_IDLE=1` in the environment does both for one session, headless ones too. `PHARO_LLVM_ORC=0` keeps everything off.
+  - `compileAndInstall:` and the other explicit compilations need no opt-in: they enable the plugin when it is not (except with `PHARO_LLVM_ORC=0`). From then on `<llvmAot>` methods that are accepted in an image with `configureCoBootstrappedDefaults` are compiled too.
 
 - **`LLVM-Spec` X-Ray Tool (`Spec` / `SpecTests` groups)**:
   - `CompiledMethod` Inspector tabs (**`SistaV1 <-> LLVM IR`** split view + **`LLVM / ORC & PICs`** diagnostics with one-click Promote/Retire).
