@@ -1386,3 +1386,79 @@ LLVMBoostOptimizationsTest >> testOpusRound3RegressionsC1M1M2M3L2L3And3ArgEntry 
 	self assert: (entrySite entryArgClassIdxAt: 1) equals: ByteArray basicIdentityHash.
 	self assert: (entrySite entryArgClassIdxAt: 2) equals: ByteString basicIdentityHash
 ]
+
+{ #category : 'tests - tier-up' }
+LLVMBoostOptimizationsTest >> testUpgradeReportsMethodsLeftWithoutOrcCode [
+	"An explicit upgradeHotInstalledMethodsBudget:minHits: retires a warm method that was compiled without a profile, and nothing compiles it again unless adaptive promotion runs: the answer names it, and compileAndInstall:optLevel: brings it back."
+
+	| cls object method summary live |
+	self skipUnlessLiveTelemetry.
+	engine enable.
+	engine retireAll.
+
+	cls := self newTempClassNamed: #LLVMBoostRetiredReport slots: #( tag ).
+	cls compile: 'inc: n
+	^ n + 1'.
+	cls compile: 'drive: rounds
+	| i s |
+	i := 1.
+	s := 0.
+	[ i <= rounds ] whileTrue: [
+		s := s + (self inc: i).
+		i := i + 1 ].
+	^ s'.
+	cls compile: 'mark
+	tag := 7.
+	^ tag'.
+	cls compile: 'driveMark: rounds
+	| i s |
+	i := 1.
+	s := 0.
+	[ i <= rounds ] whileTrue: [
+		s := s + self mark.
+		i := i + 1 ].
+	^ s'.
+	object := cls new.
+	Smalltalk garbageCollect.
+
+	"Compiled without a profile: retired, not replaced, and reported"
+	method := cls >> #inc:.
+	Object flushCache.
+	engine compileAndInstall: method optLevel: 1.
+	self assert: (object drive: 80) equals: 80 * 81 // 2 + 80.
+	summary := engine upgradeHotInstalledMethodsBudget: 8 minHits: 64.
+	self deny: (engine isMethodInstalled: method).
+	self assert: (summary at: #considered) equals: 1.
+	self assert: (summary at: #upgraded) equals: 0.
+	self assert: (summary at: #failed) equals: 0.
+	self assert: (summary at: #retired) equals: 1.
+	self assert: (summary at: #retiredMethods) asArray equals: { method }.
+
+	"What the README tells the caller to do then"
+	self assert: (object drive: 60) equals: 60 * 61 // 2 + 60.
+	(summary at: #retiredMethods) do: [ :each |
+		engine compileAndInstall: each optLevel: 3 ].
+	live := engine installedMethods
+		        detect: [ :im | im method == method ]
+		        ifNone: [ nil ].
+	self assert: live notNil.
+	self assert: live unit optLevel equals: 3.
+	self assert: (object drive: 80) equals: 80 * 81 // 2 + 80.
+	self assert: live hits >= 80.
+
+	"Without arguments and sends there is no profile to wait for: replaced, not retired"
+	engine retireAll.
+	method := cls >> #mark.
+	engine compileAndInstall: method optLevel: 1.
+	self assert: (object driveMark: 80) equals: 80 * 7.
+	summary := engine upgradeHotInstalledMethodsBudget: 8 minHits: 64.
+	self assert: (summary at: #upgraded) equals: 1.
+	self assert: (summary at: #retired) equals: 0.
+	self assert: (summary at: #retiredMethods) isEmpty.
+	self assert: (engine isMethodInstalled: method).
+
+	"Nothing to do: the same keys"
+	summary := engine upgradeHotInstalledMethodsBudget: 0 minHits: 64.
+	self assert: (summary at: #retired) equals: 0.
+	self assert: (summary at: #retiredMethods) isEmpty
+]

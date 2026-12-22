@@ -215,6 +215,15 @@ LLVMOrcEngine default
   - `PHARO_LLVM_ORC_ADAPTIVE=1` (`true`, `on`, `yes`) or `=0` (`false`, `off`, `no`) in the environment overrides the image setting for one session. It does not start the idle worker.
   - The same setting covers the other steps of that background poll: the automatic `-O1`/`-O2` to `-O3` upgrade of installed methods, and the automatic compilation of FFI callouts.
   - Not affected: `enable`, `compileAndInstall:` and its variants, `<llvmAot>` methods queued for the idle worker or compiled on load, and the explicit `promoteAdaptiveHotMethods` and `upgradeHotInstalledMethods`.
+  - An explicit `upgradeHotInstalledMethods` can leave a method without ORC code: when its `-O1`/`-O2` code was compiled without a profile, the call retires that code so that Pass 2 can record one, and with adaptive promotion off nothing compiles the method again. The answer lists such methods at `#retiredMethods` (`#retired` is their number). Once they have run for a while, compile them by hand:
+
+```smalltalk
+summary := LLVMOrcEngine default upgradeHotInstalledMethods.
+"... run the program, so that the retired methods get a profile ..."
+(summary at: #retiredMethods) do: [ :method |
+	LLVMOrcEngine default compileAndInstall: method optLevel: 3 ].
+```
+
 - **`LLVM-Spec` X-Ray Tool (`Spec` / `SpecTests` groups)**:
   - `CompiledMethod` Inspector tabs (**`SistaV1 <-> LLVM IR`** split view + **`LLVM / ORC & PICs`** diagnostics with one-click Promote/Retire).
   - `LLVMWorkbenchPresenter` (**Hot Methods & PICs**, **Disk ObjectCache & Installed**, and **Pass 2 vs Live ORC A/B Benchmark**).

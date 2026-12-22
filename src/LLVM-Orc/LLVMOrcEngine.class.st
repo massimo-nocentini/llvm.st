@@ -2631,7 +2631,7 @@ LLVMOrcEngine >> upgradingMethods [
 
 { #category : 'tier-up' }
 LLVMOrcEngine >> upgradeHotInstalledMethods [
-	"Upgrade live warm (-O1/-O2) installed methods whose execution hit count has reached adaptiveHotHitsThreshold to adaptiveHotOptLevel (-O3 + multi-method PIC cluster inlining), atomically swapping their LLVMIRAotSlot and retiring the displaced code unit."
+	"Upgrade live warm (-O1/-O2) installed methods whose execution hit count has reached adaptiveHotHitsThreshold to adaptiveHotOptLevel (-O3 + multi-method PIC cluster inlining), atomically swapping their LLVMIRAotSlot and retiring the displaced code unit. The answer is that of upgradeHotInstalledMethodsBudget:minHits:, whose #retiredMethods have no ORC code any more."
 
 	^ self
 		  upgradeHotInstalledMethodsBudget: (self adaptiveBatchSize min: 4)
@@ -2640,9 +2640,10 @@ LLVMOrcEngine >> upgradeHotInstalledMethods [
 
 { #category : 'tier-up' }
 LLVMOrcEngine >> upgradeHotInstalledMethodsBudget: maxCountInteger minHits: minHitsInteger [
-	"Scan live installed methods with unit optLevel < adaptiveHotOptLevel and hits >= minHitsInteger, sort descending by hits, and upgrade up to maxCountInteger methods to adaptiveHotOptLevel."
+	"Scan live installed methods with unit optLevel < adaptiveHotOptLevel and hits >= minHitsInteger, sort descending by hits, and upgrade up to maxCountInteger methods to adaptiveHotOptLevel.
+	Answer a Dictionary with #considered, #upgraded, #failed, #upgradedMethods and, for the methods whose code was retired and not replaced, #retired and #retiredMethods. A method compiled without a profile is retired so that Pass 2 records one: unless adaptive promotion compiles it again, it stays without ORC code until the caller sends compileAndInstall:optLevel:."
 
-	| budget minHits hotOpt candidates upgraded failed upgradedMethods useAsync |
+	| budget minHits hotOpt candidates upgraded failed upgradedMethods retiredMethods useAsync |
 	budget := (maxCountInteger ifNil: [ 0 ]) max: 0.
 	minHits := (minHitsInteger ifNil: [ 64 ]) max: 1.
 	hotOpt := self adaptiveHotOptLevel.
@@ -2652,6 +2653,8 @@ LLVMOrcEngine >> upgradeHotInstalledMethodsBudget: maxCountInteger minHits: minH
 			  at: #upgraded put: 0;
 			  at: #failed put: 0;
 			  at: #upgradedMethods put: OrderedCollection new;
+			  at: #retired put: 0;
+			  at: #retiredMethods put: OrderedCollection new;
 			  yourself ].
 
 	candidates := self lock critical: [
@@ -2682,6 +2685,7 @@ LLVMOrcEngine >> upgradeHotInstalledMethodsBudget: maxCountInteger minHits: minH
 	upgraded := 0.
 	failed := 0.
 	upgradedMethods := OrderedCollection new.
+	retiredMethods := OrderedCollection new.
 	useAsync := self shouldUseAsyncCompileForPromote.
 
 	candidates do: [ :method |
@@ -2775,7 +2779,9 @@ LLVMOrcEngine >> upgradeHotInstalledMethodsBudget: maxCountInteger minHits: minH
 								self upgradeFailedMethods add: method ] ] ] ]
 				ensure: [
 					self lock critical: [
-						self upgradingMethods remove: method ifAbsent: [ ] ] ] ].
+						self upgradingMethods remove: method ifAbsent: [ ].
+						(self hasTrackedValidSlotForMethod: method) ifFalse: [
+							retiredMethods add: method ] ] ] ].
 		Processor yield ].
 
 	^ Dictionary new
@@ -2783,6 +2789,8 @@ LLVMOrcEngine >> upgradeHotInstalledMethodsBudget: maxCountInteger minHits: minH
 		  at: #upgraded put: upgraded;
 		  at: #failed put: failed;
 		  at: #upgradedMethods put: upgradedMethods;
+		  at: #retired put: retiredMethods size;
+		  at: #retiredMethods put: retiredMethods;
 		  yourself
 ]
 
