@@ -197,11 +197,10 @@ LLVMAOTSpeculativeInliner class >> hasCanonicalByteArrayAtPrimitive [
 
 { #category : 'eligibility' }
 LLVMAOTSpeculativeInliner class >> hasIntrinsicPragma: expectedSymbol on: aCompiledMethod [
+	"LLVMAOTPragmaPlugin decides which intrinsic pragmas are valid, so that ORC and the compile-time checker agree."
 
 	(aCompiledMethod notNil and: [ aCompiledMethod respondsTo: #pragmas ]) ifFalse: [ ^ false ].
-	^ aCompiledMethod pragmas anySatisfy: [ :p |
-		  p selector == #llvmIntrinsic:
-			  and: [ p numArgs = 1 and: [ (p argumentAt: 1) == expectedSymbol ] ] ]
+	^ (LLVMAOTPragmaPlugin intrinsicsForMethod: aCompiledMethod) identityIncludes: expectedSymbol
 ]
 
 { #category : 'eligibility' }

@@ -703,6 +703,7 @@ LLVMOrcSpeculativeInliningTest >> testSpeculativeQuickAsFloatInSpecializedVarian
 
 	callerCls := self newTempClassNamed: #LLVMSpecC2CallerFixture slots: #().
 	callerCls compile: 'computeWith: n mapper: m
+	<llvmAot>
 	<llvmAotType: #n as: #SmallInteger>
 	| acc i |
 	acc := 0.0.
@@ -779,6 +780,7 @@ LLVMOrcSpeculativeInliningTest >> testLiveSpeculativeQuickAsFloatInSpecializedVa
 
 	callerCls := self newTempClassNamed: #LLVMSpecC2LiveCaller slots: #().
 	callerCls compile: 'computeWith: n mapper: m
+	<llvmAot>
 	<llvmAotType: #n as: #SmallInteger>
 	| acc i |
 	acc := 0.0.

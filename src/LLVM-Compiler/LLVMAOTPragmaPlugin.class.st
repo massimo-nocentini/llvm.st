@@ -29,6 +29,11 @@ nativeOnlyKernel: x
 - `<llvmAotVectorize>`: enable Pass 3 AOT strip-mined auto-vectorization (and attach `llvm.loop.vectorize.enable` loop metadata) for eligible numeric and byte array loops.
 - `<llvmFastMath>`: opt in to LLVM fast-math floating-point optimizations (`reassoc contract` etc.); valid either alongside `<llvmAot>`/`<llvmAot:>` or standalone for live ORC compilation.
 - `<llvmBranchless>`: opt in to branchless select / `!unpredictable` lowering; valid either alongside `<llvmAot>`/`<llvmAot:>` or standalone for live ORC compilation.
+- `<llvmIntrinsic: #kind>`: valid with or without `<llvmAot>`, for the kinds and places listed in `intrinsicPlacements`:
+  - `#shufflevector`, `#maskedTail`, `#reduceOr` tag Slang SIMD kernels and are valid on any method;
+  - `#ctpop` lets ORC replace a monomorphic send with `@llvm.ctpop.i64`. ORC does this only for `#bitCount` implemented by `SmallInteger` or `Integer`, so it is valid only there. Pass 3 AOT accepts it and ignores it.
+
+I am the only place that decides which pragmas are valid. My instance side reports invalid ones at compile time; my class side (`aotHintsForMethod:` and friends) answers the hints of a compiled method to both consumers, the Pass 3 AOT profile exporter and the ORC lowering (`LLVMAOTSpecializationAndVectorPass`, `LLVMAOTSpeculativeInliner`, `LLVMAOTEscapeAnalyzer`). A method with an invalid pragma, for example one compiled while I was not installed, has no hints for either consumer. In particular `<llvmAotType:as:>`, `<llvmAotUnroll:>` and `<llvmAotVectorize>` need `<llvmAot>` or `<llvmAot:>` for ORC too.
 
 I do not rewrite method bytecodes. At compile time, I attach an Opal error notice (`OCCodeError` on Pharo 14+, `CodeError` on Pharo 12–13) if:
 - a method has duplicate `<llvmAot>` / `<llvmAot:>` pragmas;
@@ -37,7 +42,8 @@ I do not rewrite method bytecodes. At compile time, I attach an Opal error notic
 - `<llvmAotType:as:>`, `<llvmAotUnroll:>`, or `<llvmAotVectorize>` is used without `<llvmAot>` or `<llvmAot:>`;
 - `<llvmAotType:as:>` uses a non-Symbol parameter, a local temporary or unknown name (not `#self` or a method argument), an unsupported or non-Symbol type name, a duplicate parameter, or a `#self` type incompatible with `methodClass`;
 - `<llvmAotUnroll:>` is duplicated or outside `1..32` (or non-integer);
-- `<llvmAotVectorize>`, `<llvmFastMath>`, or `<llvmBranchless>` is duplicated.
+- `<llvmAotVectorize>`, `<llvmFastMath>`, or `<llvmBranchless>` is duplicated;
+- `<llvmIntrinsic:>` names an unknown kind, or a kind that has no effect on this method (see `intrinsicPlacements`).
 
 Combined with `<llvmInlineSelf:>` (`110`) and `<llvmTailRecursive>` (`100`), my priority (`90`) runs after both rewrites, so a method carrying those pragmas is rewritten first and then validated for AOT export.
 "
@@ -147,6 +153,11 @@ LLVMAOTPragmaPlugin class >> aotHintsForMethod: aCompiledMethod ifInvalid: inval
 				  'Invalid <llvmIntrinsic:> kind: expected one of '
 				  , (', ' join: (self validIntrinsicKinds collect: #printString))
 				  , ', got ' , iv printString ].
+		(self
+			 isIntrinsicKind: iv
+			 applicableToSelector: aCompiledMethod selector
+			 inClass: aCompiledMethod methodClass) ifFalse: [
+			^ invalidBlock value: (self misplacedIntrinsicMessageFor: iv) ].
 		(intrinsicVals identityIncludes: iv) ifFalse: [ intrinsicVals add: iv ] ].
 
 	stackAllocVals := OrderedCollection new.
@@ -257,6 +268,42 @@ LLVMAOTPragmaPlugin class >> defaultPriority [
 	^ 90
 ]
 
+{ #category : 'constants' }
+LLVMAOTPragmaPlugin class >> intrinsicPlacements [
+	"Answer an Array of { kind. selector. class names } for every valid <llvmIntrinsic:> kind.
+	A nil selector means that the kind is valid on any method (tags of Slang SIMD kernels). Otherwise the kind is an ORC opt-in that LLVMAOTSpeculativeInliner honours only for that selector implemented by one of those classes."
+
+	^ #( #( #shufflevector nil #( ) )
+	     #( #maskedTail nil #( ) )
+	     #( #reduceOr nil #( ) )
+	     #( #ctpop #bitCount #( #SmallInteger #Integer ) ) )
+]
+
+{ #category : 'inspecting' }
+LLVMAOTPragmaPlugin class >> intrinsicsForMethod: aCompiledMethod [
+	"Answer the validated <llvmIntrinsic:> kinds on aCompiledMethod, or an empty Array if absent or if any pragma is invalid"
+
+	| hints |
+	hints := self aotHintsForMethod: aCompiledMethod.
+	hints ifNil: [ ^ #(  ) ].
+	^ hints at: #intrinsics ifAbsent: [ #(  ) ]
+]
+
+{ #category : 'testing' }
+LLVMAOTPragmaPlugin class >> isIntrinsicKind: aSymbol applicableToSelector: aSelector inClass: aBehavior [
+	"Answer whether <llvmIntrinsic: aSymbol> is valid on the method aSelector of aBehavior (nil behaviors are unconstrained)"
+
+	| placement |
+	placement := self intrinsicPlacements
+		             detect: [ :each | each first == aSymbol ]
+		             ifNone: [ ^ false ].
+	placement second ifNil: [ ^ true ].
+	placement second == aSelector ifFalse: [ ^ false ].
+	aBehavior ifNil: [ ^ true ].
+	^ placement third anySatisfy: [ :className |
+		  (Smalltalk globals at: className ifAbsent: [ nil ]) == aBehavior ]
+]
+
 { #category : 'testing' }
 LLVMAOTPragmaPlugin class >> isType: aTypeSymbol compatibleWithSelfClass: aBehavior [
 	"Answer whether aTypeSymbol denotes aBehavior or one of its subclasses (traits and nil behaviors are unconstrained)"
@@ -329,6 +376,16 @@ LLVMAOTPragmaPlugin class >> minUnrollCount [
 	^ 1
 ]
 
+{ #category : 'private' }
+LLVMAOTPragmaPlugin class >> misplacedIntrinsicMessageFor: aSymbol [
+
+	| placement |
+	placement := self intrinsicPlacements detect: [ :each | each first == aSymbol ].
+	^ 'Misplaced <llvmIntrinsic: ' , aSymbol printString , '>: only valid on '
+	  , (' or ' join: (placement third collect: [ :className |
+				   className asString , '>>' , placement second printString ]))
+]
+
 { #category : 'accessing' }
 LLVMAOTPragmaPlugin class >> pragmaSelectors [
 
@@ -356,7 +413,7 @@ LLVMAOTPragmaPlugin class >> stackAllocClassesForMethod: aCompiledMethod [
 { #category : 'constants' }
 LLVMAOTPragmaPlugin class >> validIntrinsicKinds [
 
-	^ #( #shufflevector #maskedTail #reduceOr )
+	^ self intrinsicPlacements collect: [ :each | each first ]
 ]
 
 { #category : 'constants' }
@@ -592,13 +649,22 @@ LLVMAOTPragmaPlugin >> validateIntrinsicPragmas: intrinsicPragmas [
 		val := argNode isLiteralNode
 			       ifTrue: [ argNode value ]
 			       ifFalse: [ nil ].
-		(self class validIntrinsicKinds identityIncludes: val) ifFalse: [
-			self
-				signalCompileError:
-					'Invalid <llvmIntrinsic:> kind: expected one of '
-					, (', ' join: (self class validIntrinsicKinds collect: #printString))
-					, ', got ' , argNode formattedCode
-				on: pragma ] ]
+		(self class validIntrinsicKinds identityIncludes: val)
+			ifFalse: [
+				self
+					signalCompileError:
+						'Invalid <llvmIntrinsic:> kind: expected one of '
+						, (', ' join: (self class validIntrinsicKinds collect: #printString))
+						, ', got ' , argNode formattedCode
+					on: pragma ]
+			ifTrue: [
+				(self class
+					 isIntrinsicKind: val
+					 applicableToSelector: ast selector
+					 inClass: ast methodClass) ifFalse: [
+					self
+						signalCompileError: (self class misplacedIntrinsicMessageFor: val)
+						on: pragma ] ] ]
 ]
 
 { #category : 'private' }

@@ -157,18 +157,8 @@ LLVMOrcEngine >> addBehaviorAndClassSide: aBehaviorOrNil to: anIdentitySet [
 LLVMOrcEngine >> aotTargetForMethod: aCompiledMethod [
 	"Answer #all, #native, or #wasm if aCompiledMethod carries a single valid <llvmAot> or <llvmAot:> pragma, or nil otherwise."
 
-	| matching pragma target |
 	(aCompiledMethod notNil and: [ aCompiledMethod isCompiledMethod ]) ifFalse: [ ^ nil ].
-	matching := aCompiledMethod pragmas select: [ :p |
-		            p selector == #llvmAot or: [ p selector == #llvmAot: ] ].
-	matching size = 1 ifFalse: [ ^ nil ].
-	pragma := matching first.
-	pragma selector == #llvmAot ifTrue: [ ^ #all ].
-	pragma arguments isEmpty ifTrue: [ ^ nil ].
-	target := pragma arguments first.
-	(target isString and: [ #( #all #native #wasm ) includes: target asSymbol ])
-		ifTrue: [ ^ target asSymbol ].
-	^ nil
+	^ LLVMAOTPragmaPlugin aotTargetForMethod: aCompiledMethod
 ]
 
 { #category : 'accessing' }

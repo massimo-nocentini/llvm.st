@@ -533,6 +533,56 @@ LLVMAOTSpecializationTest >> testRefusalCasesSignalCompileErrorsAndHonorFailBloc
 ]
 
 { #category : 'tests' }
+LLVMAOTSpecializationTest >> testIntrinsicPragmaKindsAndPlacement [
+	"<llvmIntrinsic:> accepts the Slang SIMD tags on any method and the ORC opt-in #ctpop only on SmallInteger/Integer>>#bitCount. The compile-time checker and the inspection of compiled methods answer the same."
+
+	| anon check bitCount exporter |
+	anon := Object newAnonymousSubclass.
+	check := [ :cls :src :messagePart |
+	         | compiler unchecked reason |
+	         compiler := cls compiler.
+	         compiler compilationContext astParseTransformPlugins
+		         remove: LLVMAOTPragmaPlugin
+		         ifAbsent: [  ].
+	         unchecked := compiler
+		                      source: src;
+		                      compile.
+	         LLVMAOTPragmaPlugin aotHintsForMethod: unchecked ifInvalid: [ :msg | reason := msg ].
+	         messagePart
+		         ifNil: [
+			         self assert: (LLVMAOTPragmaPlugin compile: src in: cls) isCompiledMethod.
+			         self assert: reason isNil.
+			         self assert: (LLVMAOTPragmaPlugin intrinsicsForMethod: unchecked) notEmpty ]
+		         ifNotNil: [
+			         self
+				         should: [ LLVMAOTPragmaPlugin compile: src in: cls ]
+				         raise: LLVMPragmaPlugin compileErrorClass.
+			         self assert: (reason includesSubstring: messagePart).
+			         self assert: (LLVMAOTPragmaPlugin intrinsicsForMethod: unchecked) isEmpty ].
+	         unchecked ].
+
+	"Valid: Slang tags anywhere, #ctpop on both supported classes, with or without <llvmAot>"
+	#( #shufflevector #maskedTail #reduceOr ) do: [ :kind |
+		check value: anon value: 'kernel <llvmIntrinsic: ' , kind printString , '> ^ 1' value: nil ].
+	check value: SmallInteger value: 'bitCount <llvmIntrinsic: #ctpop> ^ 1' value: nil.
+	check value: Integer value: 'bitCount <llvmIntrinsic: #ctpop> ^ 1' value: nil.
+	bitCount := check
+		            value: SmallInteger
+		            value: 'bitCount <llvmAot> <llvmIntrinsic: #ctpop> ^ self + 1'
+		            value: nil.
+	exporter := LLVMAOTProfileExporter forMethods: { bitCount } target: #all sourceTag: 'intrinsic'.
+	self assert: exporter skipped isEmpty.
+	self assert: exporter entries size equals: 1.
+
+	"Invalid: unknown kind, non-Symbol, wrong selector, wrong class"
+	check value: SmallInteger value: 'bitCount <llvmIntrinsic: #wrong> ^ 1' value: 'Invalid <llvmIntrinsic:> kind'.
+	check value: SmallInteger value: 'bitCount <llvmIntrinsic: ''ctpop''> ^ 1' value: 'Invalid <llvmIntrinsic:> kind'.
+	check value: SmallInteger value: 'popCount <llvmIntrinsic: #ctpop> ^ 1' value: 'Misplaced <llvmIntrinsic: #ctpop>'.
+	check value: LargePositiveInteger value: 'bitCount <llvmIntrinsic: #ctpop> ^ 1' value: 'Misplaced <llvmIntrinsic: #ctpop>'.
+	check value: anon value: 'bitCount <llvmIntrinsic: #ctpop> ^ 1' value: 'SmallInteger>>#bitCount or Integer>>#bitCount'
+]
+
+{ #category : 'tests' }
 LLVMAOTSpecializationTest >> testSourcelessMethodHandling [
 	"Sourceless method with named arg type hint is reported invalid/skipped; sourceless method with #self-only type hint still resolves"
 

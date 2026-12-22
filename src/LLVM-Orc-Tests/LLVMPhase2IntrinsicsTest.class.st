@@ -28,6 +28,18 @@ LLVMPhase2IntrinsicsTest >> defaultTimeLimit [
 ]
 
 { #category : 'helpers' }
+LLVMPhase2IntrinsicsTest >> compileUnchecked: sourceString on: aClass [
+	"Compile without LLVMAOTPragmaPlugin, whether or not LLVMCompiler is installed, so that a test can build a method with a pragma that the checker rejects. Does not install the method."
+
+	| compiler |
+	compiler := aClass compiler.
+	compiler compilationContext astParseTransformPlugins remove: LLVMAOTPragmaPlugin ifAbsent: [  ].
+	^ compiler
+		  source: sourceString;
+		  compile
+]
+
+{ #category : 'helpers' }
 LLVMPhase2IntrinsicsTest >> discoverToolEnvVar: envVarName fallbackName: toolName [
 
 	| envVal pathEnv homeDir fallbackCandidate |
@@ -242,13 +254,23 @@ LLVMPhase2IntrinsicsTest >> reachableInstructionsFromBlockNamed: startName inFun
 
 { #category : 'helpers' }
 LLVMPhase2IntrinsicsTest >> withPatchedMethodOn: aClass selector: aSelector source: sourceString do: aBlock [
-	"Compile `sourceString` on `aClass` BEFORE mutating `aClass methodDict`, swap it in directly so compiler/tools never execute the patched kernel method, run `aBlock value: patchedMethod`, and restore the original method cleanly inside `ensure:`."
+	"Compile `sourceString` on `aClass` BEFORE mutating `aClass methodDict`, then see #withPatchedMethodOn:selector:method:do:."
 
-	| orig patched |
+	^ self
+		  withPatchedMethodOn: aClass
+		  selector: aSelector
+		  method: (aClass compiler
+				   source: sourceString;
+				   compile)
+		  do: aBlock
+]
+
+{ #category : 'helpers' }
+LLVMPhase2IntrinsicsTest >> withPatchedMethodOn: aClass selector: aSelector method: patched do: aBlock [
+	"Swap the already compiled `patched` in directly so compiler/tools never execute the patched kernel method, run `aBlock value: patched`, and restore the original method cleanly inside `ensure:`."
+
+	| orig |
 	orig := aClass compiledMethodAt: aSelector ifAbsent: [ nil ].
-	patched := aClass compiler
-		           source: sourceString;
-		           compile.
 	[
 		aClass methodDict at: aSelector put: patched.
 		aClass flushCache.
@@ -294,6 +316,7 @@ LLVMPhase2IntrinsicsTest >> testKnownSendMinMaxSmallIntegerEmitsSminSmax [
 	| cls cmTyped cmDyn artTyped artDyn irTyped irDyn triples |
 	cls := self newTempClassNamed: #LLVMP2KnownSmiMinMaxFixture slots: #().
 	cls compile: 'typedClamp: x lo: lo hi: hi
+	<llvmAot>
 	<llvmAotType: #x as: #SmallInteger>
 	<llvmAotType: #lo as: #SmallInteger>
 	<llvmAotType: #hi as: #SmallInteger>
@@ -331,6 +354,7 @@ LLVMPhase2IntrinsicsTest >> testKnownSendMinMaxSmallFloatStrictByDefaultAndFastM
 	| cls cmStrict cmFast cmFastUntyped artStrict artFast artFastUntyped irStrict irFast irFastUntyped expFast jsonFast parsedRecs specFast artSpec irSpec triples |
 	cls := self newTempClassNamed: #LLVMP2KnownFloatMinMaxFixture slots: #().
 	cls compile: 'strictClamp: x lo: lo hi: hi
+	<llvmAot>
 	<llvmAotType: #x as: #SmallFloat64>
 	<llvmAotType: #lo as: #SmallFloat64>
 	<llvmAotType: #hi as: #SmallFloat64>
@@ -775,11 +799,14 @@ LLVMPhase2IntrinsicsTest >> testSpeculativeIntrinsicEligibilityRejectsInvalidOrM
 	self
 		withPatchedMethodOn: SmallInteger
 		selector: #bitCount
-		source: 'bitCount
+		method: (self
+				 compileUnchecked: 'bitCount
 	<llvmIntrinsic: #wrong>
 	^ 42'
+				 on: SmallInteger)
 		do: [ :patched |
 			| patchedSite |
+			self assert: (patched pragmas collect: [ :p | p argumentAt: 1 ]) asArray equals: #( #wrong ).
 			patchedSite := self makeMonoPurePicSiteAtPc: 0 nargs: 0 rcvrClassIdx: 1 callee: patched.
 			self assert: (LLVMAOTSpeculativeInliner intrinsicKindForSite: patchedSite nargs: 0) isNil ].
 
@@ -850,6 +877,75 @@ LLVMPhase2IntrinsicsTest >> testSpeculativeIntrinsicEligibilityRejectsInvalidOrM
 			| site |
 			site := self makeMonoPurePicSiteAtPc: 0 nargs: 0 rcvrClassIdx: 1 callee: patched.
 			self assert: (LLVMAOTSpeculativeInliner intrinsicKindForSite: site nargs: 0) isNil ]
+]
+
+{ #category : 'tests - pragma validity' }
+LLVMPhase2IntrinsicsTest >> testCtpopOptInAcceptedByCheckerIsHonouredByOrc [
+	"The <llvmIntrinsic: #ctpop> placement accepted by LLVMAOTPragmaPlugin is the one LLVMAOTSpeculativeInliner turns into #smiBitCount; with another, invalid pragma on the same method neither accepts it."
+
+	| kindOf |
+	kindOf := [ :patched |
+	          LLVMAOTSpeculativeInliner
+		          intrinsicKindForSite:
+			          (self makeMonoPurePicSiteAtPc: 0 nargs: 0 rcvrClassIdx: 1 callee: patched)
+		          nargs: 0 ].
+	self
+		withPatchedMethodOn: SmallInteger
+		selector: #bitCount
+		method: (LLVMAOTPragmaPlugin
+				 compile: 'bitCount
+	<llvmIntrinsic: #ctpop>
+	^ 42'
+				 in: SmallInteger)
+		do: [ :patched | self assert: (kindOf value: patched) equals: #smiBitCount ].
+	self
+		withPatchedMethodOn: SmallInteger
+		selector: #bitCount
+		method: (self
+				 compileUnchecked: 'bitCount
+	<llvmIntrinsic: #ctpop>
+	<llvmIntrinsic: #wrong>
+	^ 42'
+				 on: SmallInteger)
+		do: [ :patched | self assert: (kindOf value: patched) isNil ]
+]
+
+{ #category : 'tests - pragma validity' }
+LLVMPhase2IntrinsicsTest >> testLoweringHonoursOnlyPragmasAcceptedByChecker [
+	"ORC lowering takes the hints of a CompiledMethod from LLVMAOTPragmaPlugin, so a pragma set that the checker rejects has no effect when the method was compiled without the checker."
+
+	| cls irOf typed loop |
+	cls := self newTempClassNamed: #LLVMP2PragmaValidityFixture slots: #().
+	irOf := [ :source |
+	        ((LLVMAOTSliceLowering new
+		          targetLayout: LLVMTargetLayout defaultNativeX86_64LinuxWithJIT;
+		          yourself) lowerMethod: (self compileUnchecked: source on: cls)) irString ].
+
+	"Type specialization and loop hints need <llvmAot>, for the checker and for ORC"
+	typed := 'clamp: x lo: lo {1}
+	<llvmAotType: #x as: #SmallInteger>
+	^ x max: lo'.
+	loop := 'count: n {1}
+	<llvmAotUnroll: 7>
+	| i |
+	i := 0.
+	[ i < n ] whileTrue: [ i := i + 1 ].
+	^ i'.
+	{ (typed -> 'v1_pc_0_'). (loop -> '"llvm.loop.unroll.count", i32 7') } do: [ :each |
+		| valid invalid |
+		valid := each key format: { '<llvmAot>' }.
+		invalid := each key format: { '' }.
+		self assert: (LLVMAOTPragmaPlugin compile: valid in: cls) isCompiledMethod.
+		self assert: ((irOf value: valid) includesSubstring: each value).
+		self
+			should: [ LLVMAOTPragmaPlugin compile: invalid in: cls ]
+			raise: LLVMPragmaPlugin compileErrorClass.
+		self deny: ((irOf value: invalid) includesSubstring: each value) ].
+
+	"Both sides know the same specialization types"
+	self
+		assert: (LLVMAOTSpecializationAndVectorPass supportedSpecTypes collect: [ :each | each asSymbol ])
+		equals: LLVMAOTPragmaPlugin validTypeNames
 ]
 
 { #category : 'tests - live' }

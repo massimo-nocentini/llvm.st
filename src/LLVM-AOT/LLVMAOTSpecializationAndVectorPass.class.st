@@ -432,39 +432,36 @@ LLVMAOTSpecializationAndVectorPass >> vectorizeEnabled [
 
 { #category : 'private - extraction' }
 LLVMAOTSpecializationAndVectorPass >> extractHintsAndOverrides [
+	"The hints of a CompiledMethod come from LLVMAOTPragmaPlugin, which also validates them at compile time and for the Pass 3 AOT export, so ORC honours exactly the pragmas that the checker accepts."
 
-	| m isSpec paramNames pragmaTypes rawSpecs argIdx |
+	| m isSpec hints pragmaTypes rawSpecs |
 	m := self method.
 	isSpec := m isKindOf: LLVMAOTMethodSpec.
+	hints := isSpec ifFalse: [ LLVMAOTPragmaPlugin aotHintsForMethod: m ].
+	hints ifNil: [ hints := Dictionary new ].
 	unrollCount := self lowering unrollOverride.
 	unrollCount ifNil: [
 		isSpec
 			ifTrue: [ unrollCount := m unroll ]
-			ifFalse: [
-				m pragmas do: [ :p |
-					p selector == #llvmAotUnroll: ifTrue: [
-						| n |
-						n := p arguments first.
-						(n isInteger and: [ n between: 1 and: 32 ]) ifTrue: [
-							unrollCount := n ] ] ] ] ].
+			ifFalse: [ unrollCount := hints at: #unroll ifAbsent: [ nil ] ] ].
 
 	vectorizeEnabled := self lowering vectorizeOverride
 		                    ifNotNil: [ :v | v == true ]
 		                    ifNil: [
 			                    isSpec
 				                    ifTrue: [ m vectorize == true ]
-				                    ifFalse: [ m pragmas anySatisfy: [ :p | p selector == #llvmAotVectorize ] ] ].
+				                    ifFalse: [ (hints at: #vectorize ifAbsent: [ false ]) == true ] ].
 
 	fastMathEnabled := isSpec
 		                   ifTrue: [ m fastMath == true ]
-		                   ifFalse: [ (LLVMAOTPragmaPlugin isFastMathMethod: m) == true ].
+		                   ifFalse: [ (hints at: #fastMath ifAbsent: [ false ]) == true ].
 
 	branchlessEnabled := self lowering branchlessOverride
 		                     ifNotNil: [ :v | v == true ]
 		                     ifNil: [
 			                     isSpec
 				                     ifTrue: [ m branchless == true ]
-				                     ifFalse: [ (LLVMAOTPragmaPlugin isBranchlessMethod: m) == true ] ].
+				                     ifFalse: [ (hints at: #branchless ifAbsent: [ false ]) == true ] ].
 
 	activeFastMathEnabled := fastMathEnabled.
 	activeBranchlessEnabled := branchlessEnabled.
@@ -476,22 +473,7 @@ LLVMAOTSpecializationAndVectorPass >> extractHintsAndOverrides [
 		ifNotNil: [
 			specializations := self normalizeOverrideSpecializations: rawSpecs ]
 		ifNil: [
-			pragmaTypes := Dictionary new.
-			paramNames := nil.
-			m pragmas do: [ :p |
-				p selector == #llvmAotType:as: ifTrue: [
-					| pSym tName |
-					pSym := p arguments first asSymbol.
-					tName := p arguments second asString.
-					(self class supportedSpecTypes includes: tName) ifTrue: [
-						pSym == #self
-							ifTrue: [ pragmaTypes at: 'self' put: tName ]
-							ifFalse: [
-								paramNames ifNil: [
-									paramNames := m ast arguments collect: [ :a | a name asSymbol ] ].
-								argIdx := paramNames indexOf: pSym.
-								argIdx > 0 ifTrue: [
-									pragmaTypes at: (argIdx - 1) asString put: tName ] ] ] ] ].
+			pragmaTypes := hints at: #types ifAbsent: [ Dictionary new ].
 			specializations := pragmaTypes isEmpty
 				                   ifTrue: [ self inferPicSpecializations ]
 				                   ifFalse: [
