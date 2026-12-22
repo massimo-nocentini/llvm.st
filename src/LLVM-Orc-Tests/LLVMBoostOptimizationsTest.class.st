@@ -958,6 +958,91 @@ LLVMBoostOptimizationsTest >> testPack2Depth3ScratchMergeTaintIvarBoundsAndCache
 		self assert: (symIr includesSubstring: '@llvm.strip.invariant.group.p0(') ]
 ]
 
+{ #category : 'tests - regressions' }
+LLVMBoostOptimizationsTest >> testClusterAnalysisRejectsScratchObjectReturnedThroughQuickReturnSelf [
+	"`Behavior>>#new` is `^ self basicNew initialize`, and `initialize` is usually the quick primitive 256 (`^ self`). The analyzer once forgot that the answer of that primitive is its receiver, so a cluster returned the address of its stack-allocated scratch object as an ordinary object and the VM crashed later. This is the analysis alone: it compiles and runs no native code."
+
+	| cls metaCi instCi plan analyze |
+	cls := self newTempClassNamed: #LLVMBoostScratchSelf slots: #( a b ).
+	cls compile: 'quickSelf ^ self'.
+	cls compile: 'quickZero ^ 0'.
+	cls class compile: 'make ^ self basicNew quickSelf'.
+	cls class compile: 'makeZero ^ self basicNew quickSelf quickZero'.
+	cls new. "make sure that the class is in the class table"
+	metaCi := cls class basicIdentityHash.
+	instCi := cls basicIdentityHash.
+	self assert: (cls >> #quickSelf) primitive equals: 256.
+
+	analyze := [ :callee :picResolver |
+		           LLVMAOTClusterCompiler new
+			           picResolverBlock: picResolver;
+			           analyzeAcyclicClusterCallee: callee
+			           nargs: 0
+			           rcvrClassIdx: metaCi
+			           arg0ClassIdx: 0
+			           arg1ClassIdx: 0
+			           isFreshScratchReceiver: false
+			           depth: 1
+			           activeMethods: (IdentitySet with: callee) ].
+
+	"The target of quickSelf is found from the class of the scratch object"
+	self assert: (analyze value: cls class >> #make value: nil) isNil.
+
+	"The target of quickSelf is found from a monomorphic quick PIC site"
+	self assert: (analyze
+			 value: cls class >> #make
+			 value: [ :callee |
+				 | site pc |
+				 pc := self findSendPcOfSelector: #quickSelf inMethod: callee.
+				 site := LLVMOrcPicSite fromPrimitiveTuple:
+					         { pc. 0. 2. instCi. 0. 0. 0. 256 }.
+				 Dictionary new
+					 at: pc put: site;
+					 yourself ]) isNil.
+
+	"Control: the same chain is accepted when only an immediate leaves the cluster"
+	plan := analyze value: cls class >> #makeZero value: nil.
+	self assert: plan notNil.
+	self deny: (plan at: #returnsFreshPoint)
+]
+
+{ #category : 'tests - regressions' }
+LLVMBoostOptimizationsTest >> testLiveInstanceCreationThroughNewNeverAnswersScratchObject [
+	"The crash of aggressive adaptive promotion, reduced: `LLVMValue class>>#register:type:` sends `self new`, and its -O3 code answered a pointer into the C stack. The generated IR is checked before it runs, so that a regression fails here instead of crashing the VM."
+
+	| cls callerCls caller im made |
+	self skipUnlessLiveTelemetry.
+	engine enable.
+	engine resetTelemetry.
+	cls := self newTempClassNamed: #LLVMBoostNewScratch slots: #( a b ).
+	cls compile: 'a ^ a'.
+	cls compile: 'setA: x b: y a := x. b := y'.
+	callerCls := self newTempClassNamed: #LLVMBoostNewCaller slots: #(  ).
+	callerCls compile: 'build: aClass with: x
+	^ aClass new
+		  setA: x b: nil;
+		  yourself'.
+	callerCls compile: 'warm: rounds on: aClass
+	| i |
+	i := 1.
+	[ i <= rounds ] whileTrue: [
+		self build: aClass with: i.
+		i := i + 1 ]'.
+	caller := callerCls new.
+	Smalltalk garbageCollect.
+	caller warm: 70 on: cls.
+
+	im := engine compileAndInstall: callerCls >> #build:with: optLevel: 3.
+	self deny: (im artifact irString includesSubstring: '%arena').
+
+	made := (1 to: 100) collect: [ :i | caller build: cls with: i ].
+	Smalltalk garbageCollectMost.
+	self assert: im hits > 0.
+	made withIndexDo: [ :each :i |
+		self assert: each class identicalTo: cls.
+		self assert: each a equals: i ]
+]
+
 { #category : 'tests - pack 2' }
 LLVMBoostOptimizationsTest >> testPack2TwoTierReprofileSingleFlushVectorLoopAndAsyncRace [
 
