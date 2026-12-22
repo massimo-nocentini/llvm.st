@@ -2,7 +2,7 @@
 SUnit verification suite for `LLVMDiffFuzzTargetedCorpus`,
 `LLVMDiffFuzzRandomASTGenerator`, and `LLVMDiffFuzzHarness`.
 
-Verifies all 76 targeted Spur64 SistaV1 edge cases, deterministic seeded random
+Verifies all 78 targeted Spur64 SistaV1 edge cases, deterministic seeded random
 AST generation and OpalCompiler compilation, `--vm` spec parsing for native and
 WebAssembly/Node formats, self-contained batch `.st` script emission, telemetry
 and crash-recovery output parsing, cross-VM mismatch and intra-VM tier-drift
@@ -248,7 +248,7 @@ LLVMDiffFuzzHarnessTest >> testDeterministicSeededRandomASTGeneration [
 		self assert: cm selector equals: #runCase ].
 
 	combined := LLVMDiffFuzzHarness buildCorpusWithSeed: 1337 randomCases: 40.
-	self assert: combined size equals: 116
+	self assert: combined size equals: 118
 ]
 
 { #category : 'tests' }
@@ -377,13 +377,13 @@ LLVMDiffFuzzHarnessTest >> testStatementShrinkingIsolatesMinimalFailingRandomCas
 ]
 
 { #category : 'tests' }
-LLVMDiffFuzzHarnessTest >> testTargetedCorpusHasAll76UniqueCases [
+LLVMDiffFuzzHarnessTest >> testTargetedCorpusHasAll78UniqueCases [
 
 	| cases ids stackOnlyIds |
 	cases := LLVMDiffFuzzTargetedCorpus buildTargetedCases.
-	self assert: cases size equals: 76.
+	self assert: cases size equals: 78.
 	ids := cases collect: [ :c | c at: #caseId ].
-	self assert: ids asSet size equals: 76.
+	self assert: ids asSet size equals: 78.
 	#(
 		't01_immutable_literal_array'
 		't06b_subclass_array_super_at_and_atput'
@@ -396,6 +396,8 @@ LLVMDiffFuzzHarnessTest >> testTargetedCorpusHasAll76UniqueCases [
 		't54_stage3_simd_string_compare_and_collation'
 		't61_m1_newspace_aot_method_mutate_and_scavenge'
 		't71_item4_young_old_wb_and_fused_ord_cmp'
+		't72_sends_with_7_to_15_arguments'
+		't73_sends_with_7_to_15_arguments_literal_index_above_31'
 	) do: [ :expectedId |
 		self assert: (ids includes: expectedId) ].
 	stackOnlyIds := (cases select: [ :c | c at: #stackOracleOnly ]) collect: [ :c |

@@ -586,10 +586,10 @@ LLVMPass2PicAndPrologueStencils class >> emitSendPicColdStencilNamed: stencilNam
 
 { #category : 'emitting' }
 LLVMPass2PicAndPrologueStencils class >> emitSendSuperPicColdStencilNamed: stencilName callingConvention: ccStr target: target fixedNargs: fixedNargs [
-	"Cold miss companion for send_super_pic_{0,1,2}: routes to llvmir_rt_jit_pic_miss
-	 with jitScratch0 = 0x80000000 (SUPER_MISS_TAG)."
+	"Cold miss companion for send_super_pic_{0,1,2,n}: routes to llvmir_rt_jit_pic_miss
+	 with jitScratch0 = 0x80000000 (SUPER_MISS_TAG). A nil fixedNargs reads the count from imm0."
 
-	| tg bLines spMiss callerIpM mpM loff64 lp sel pS0 pS1 acp |
+	| tg bLines spMiss callerIpM mpM loff64 lp sel pS0 pS1 acp na64 |
 	tg := LLVMTempNameGenerator prefix: 'supc_' , stencilName , '_'.
 	bLines := OrderedCollection with:
 		          'define dso_local ' , ccStr , 'i64 @stencil_' , stencilName
@@ -629,7 +629,15 @@ LLVMPass2PicAndPrologueStencils class >> emitSendSuperPicColdStencilNamed: stenc
 		'  ' , pS1 , ' = getelementptr inbounds i8, ptr %vm, i64 '
 		, LLVMHotStateOffsets offJitScr1 printString.
 	bLines add: '  store ptr @__vm_hole_pic0, ptr ' , pS1 , ', align 8'.
-	bLines add: '  store i64 ' , fixedNargs printString , ', ptr ' , acp , ', align 8'.
+	na64 := fixedNargs
+		        ifNotNil: [ fixedNargs printString ]
+		        ifNil: [
+			        LLVMPass2HoleHelpers
+				        emitImm64NonnegInto: bLines
+				        tg: tg
+				        target: target
+				        name: 'imm0' ].
+	bLines add: '  store i64 ' , na64 , ', ptr ' , acp , ', align 8'.
 	LLVMPass2HoleHelpers
 		emitIndirectTailThunkInto: bLines
 		tg: tg
@@ -646,9 +654,10 @@ LLVMPass2PicAndPrologueStencils class >> emitSendSuperPicColdStencilNamed: stenc
 
 { #category : 'emitting' }
 LLVMPass2PicAndPrologueStencils class >> emitSendSuperPicStencilNamed: stencilName callingConvention: ccStr target: target fixedNargs: fixedNargs inTos: inTos [
-	"Direct monomorphic hardware-RSB super send stencil (0..2 args, CompiledMethods only)."
+	"Direct monomorphic hardware-RSB super send stencil (CompiledMethods only): 0..2 args, or
+	 any count from imm0 when fixedNargs is nil."
 
-	| tg bLines rcvr curSp pR pEnt0 ent0 hasE0 lChkFwd lPtr lHit lCold rtag isPtr rp rh rci isFwd cip0 pCm0 cm0 ft0 rsb rc |
+	| tg bLines rcvr curSp naV pR pEnt0 ent0 hasE0 lChkFwd lPtr lHit lCold rtag isPtr rp rh rci isFwd cip0 pCm0 cm0 ft0 rsb rc |
 	tg := LLVMTempNameGenerator prefix: 'sup_' , stencilName , '_'.
 	bLines := OrderedCollection with:
 		          'define dso_local ' , ccStr , 'i64 @stencil_' , stencilName
@@ -671,11 +680,19 @@ LLVMPass2PicAndPrologueStencils class >> emitSendSuperPicStencilNamed: stencilNa
 					bLines add: '  ' , curSp , ' = getelementptr inbounds i64, ptr %sp, i64 -1'.
 					bLines add: '  store i64 %tos, ptr ' , curSp , ', align 8' ]
 				ifFalse: [ curSp := '%sp' ].
+			naV := fixedNargs
+				       ifNotNil: [ fixedNargs printString ]
+				       ifNil: [
+					       LLVMPass2HoleHelpers
+						       emitImm64NonnegInto: bLines
+						       tg: tg
+						       target: target
+						       name: 'imm0' ].
 			pR := tg next: 'pr'.
 			rcvr := tg next: 'rcvr'.
 			bLines add:
 				'  ' , pR , ' = getelementptr inbounds i64, ptr ' , curSp
-				, ', i64 ' , fixedNargs printString.
+				, ', i64 ' , naV.
 			bLines add: '  ' , rcvr , ' = load i64, ptr ' , pR , ', align 8' ].
 
 	pEnt0 := tg next: 'pent0'.

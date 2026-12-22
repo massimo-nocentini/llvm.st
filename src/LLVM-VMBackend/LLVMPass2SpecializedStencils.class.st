@@ -89,13 +89,15 @@ LLVMPass2SpecializedStencils class >> emitAllForTarget: targetString callingConv
 			 emitSendPic0SmiS1StencilCallingConvention: ccStr
 			 target: targetString).
 
-	"4. Direct monomorphic hardware-RSB super send stencils (0..2 args) + cold miss companions"
-	#( 0 1 2 ) do: [ :naV |
+	"4. Direct monomorphic hardware-RSB super send stencils (0..2 and n args) + cold miss companions"
+	#( 0 1 2 nil ) do: [ :naV |
+		| naTag |
+		naTag := naV ifNil: [ 'n' ] ifNotNil: [ naV printString ].
 		#( 0 1 ) do: [ :s |
 			partsOrderedCollection add:
 				(LLVMPass2PicAndPrologueStencils
 					 emitSendSuperPicStencilNamed:
-						 'send_super_pic_' , naV printString , '_s' , s printString
+						 'send_super_pic_' , naTag , '_s' , s printString
 					 callingConvention: ccStr
 					 target: targetString
 					 fixedNargs: naV
@@ -103,7 +105,7 @@ LLVMPass2SpecializedStencils class >> emitAllForTarget: targetString callingConv
 		partsOrderedCollection add:
 			(LLVMPass2PicAndPrologueStencils
 				 emitSendSuperPicColdStencilNamed:
-					 'send_super_pic_' , naV printString , '_cold'
+					 'send_super_pic_' , naTag , '_cold'
 				 callingConvention: ccStr
 				 target: targetString
 				 fixedNargs: naV) ].

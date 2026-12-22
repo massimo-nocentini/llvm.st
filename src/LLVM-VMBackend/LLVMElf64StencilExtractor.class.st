@@ -710,13 +710,13 @@ LLVMElf64StencilExtractor class >> resolveColdCompanionName: stencilName [
 			 includes: mid) ifTrue: [
 			^ 'stencil_send_pic_' , mid , '_cold' ] ].
 
-	"stencil_send_super_pic_([012])_s[01]"
+	"stencil_send_super_pic_([012n])_s[01]"
 	(hasTosSuffix and: [
 		 (stencilName beginsWith: 'stencil_send_super_pic_') and: [
 			 stencilName size > 26 ] ]) ifTrue: [
 		| mid |
 		mid := stencilName copyFrom: 24 to: stencilName size - 3.
-		(#( '0' '1' '2' ) includes: mid) ifTrue: [
+		(#( '0' '1' '2' 'n' ) includes: mid) ifTrue: [
 			^ 'stencil_send_super_pic_' , mid , '_cold' ] ].
 
 	"stencil_(pop_store_ivar_([0-7]|u8)|store_ivar_u8|push_lit_var_([0-7]|u8))_s[01]"
@@ -872,7 +872,7 @@ LLVMElf64StencilExtractor >> annotateA64Stencil: stencilDict [
 				          and: [
 					          curName size = 27
 						          and: [
-							          (#( $0 $1 $2 ) includes: (curName at: 24))
+							          (#( $0 $1 $2 $n ) includes: (curName at: 24))
 								          and: [
 									          (curName endsWith: '_s0') or: [
 										          curName endsWith: '_s1' ] ] ] ])

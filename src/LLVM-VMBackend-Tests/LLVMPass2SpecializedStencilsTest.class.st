@@ -132,7 +132,7 @@ LLVMPass2SpecializedStencilsTest >> testCallingConventionsAndSignatures [
 			(ln includesSubstring: 'musttail call ') ifTrue: [
 				musttailCount := musttailCount + 1.
 				self assert: (ln includesSubstring: 'musttail call ' , expectedCc , 'i64 ') ] ].
-		self assert: defineCount equals: 173.
+		self assert: defineCount equals: 176.
 		self assert: musttailCount > 250 ]
 ]
 
@@ -261,16 +261,16 @@ LLVMPass2SpecializedStencilsTest >> testPartAndFunctionCountsAcrossTargets [
 		into: x64Parts.
 	a64Parts := LLVMPass2SpecializedStencils emitAllForTarget: 'aarch64'.
 
-	self assert: x64Parts size equals: 168.
-	self assert: a64Parts size equals: 168.
+	self assert: x64Parts size equals: 171.
+	self assert: a64Parts size equals: 171.
 
 	x64Ir := String lf join: x64Parts.
 	a64Ir := String lf join: a64Parts.
 	x64Names := self definedStencilNamesIn: x64Ir.
 	a64Names := self definedStencilNamesIn: a64Ir.
 
-	self assert: x64Names size equals: 173.
-	self assert: x64Names asSet size equals: 173.
+	self assert: x64Names size equals: 176.
+	self assert: x64Names asSet size equals: 176.
 	self assert: x64Names equals: a64Names.
 	self assert: x64Names first equals: 'stencil_jit_prologue_na0_nn0'.
 	self assert: x64Names last equals: 'stencil_pop_store_remote_temp_fp_s1'
@@ -306,6 +306,14 @@ LLVMPass2SpecializedStencilsTest >> testPicSuperAndFusedIvarPicStencils [
 
 		supCold := self extractFunctionNamed: 'stencil_send_super_pic_2_cold' from: ir.
 		self assert: (supCold includesSubstring: 'store i64 2147483648').
+
+		#( 's0' 's1' 'cold' ) do: [ :suffix |
+			| supN |
+			supN := self extractFunctionNamed: 'stencil_send_super_pic_n_' , suffix from: ir.
+			self assert: (supN includesSubstring: (target = 'x86_64'
+						 ifTrue: [ '@__vm_imm_imm0' ]
+						 ifFalse: [ '@__vm_hole_imm0' ])).
+			self deny: (supN includesSubstring: 'nil') ].
 
 		ivarPic := self extractFunctionNamed: 'stencil_fused_push_ivar_send_pic_0_s1' from: ir.
 		self assert: (ivarPic includesSubstring: 'ptr %fp, i64 -32').

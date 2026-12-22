@@ -781,6 +781,10 @@ LLVMElf64StencilExtractorTest >> testColdCompanionMappingAcrossAllStencilFamilie
 		assert: (LLVMElf64StencilExtractor resolveColdCompanionName:
 				 'stencil_send_super_pic_1_s1')
 		equals: 'stencil_send_super_pic_1_cold'.
+	self
+		assert: (LLVMElf64StencilExtractor resolveColdCompanionName:
+				 'stencil_send_super_pic_n_s0')
+		equals: 'stencil_send_super_pic_n_cold'.
 
 	"4. Store ivar & push lit var -> cold fallback s0/s1"
 	self

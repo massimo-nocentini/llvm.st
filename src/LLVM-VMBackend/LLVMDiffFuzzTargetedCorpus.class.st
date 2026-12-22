@@ -1,7 +1,8 @@
 "
 Pure-Smalltalk targeted Spur64 SistaV1 cross-tier differential fuzzing corpus,
-porting all 76 high-bug-yield edge-case tests and the Smalltalk batch setup
-prelude from `src/llvmir/tools/diff_fuzz.py`.
+porting the 74 high-bug-yield edge-case tests and the Smalltalk batch setup
+prelude from `src/llvmir/tools/diff_fuzz.py`, plus mixed SmallInteger / Float
+comparisons and sends with 7 to 15 arguments.
 
 Covers read-only/immutability/OOB fast paths, subclasses overriding AOT-compiled
 hooks, GC and `becomeForward:` inside AOT/JIT loops, 61-bit `SmallInteger`
@@ -121,6 +122,12 @@ installOn value: fuzzCls value: ''polyVal ^ 10''.
 installOn value: subCls value: ''polyVal ^ 20''.
 installOn value: subCls value: ''superVal ^ super polyVal + self polyVal''.
 installOn value: fuzzCls value: ''helperSendDyn: a1 a2: a2 a3: a3 a4: a4 a5: a5 a6: a6 ^ a1 + (a2 * 2) + (a3 * 3) + (a4 * 4) + (a5 * 5) + (a6 * 6)''.
+#(7 8 9 14 15) do: [ :n |
+    | names pat |
+    names := (1 to: n) collect: [ :i | ''m'', i printString ].
+    pat := '' '' join: (names collect: [ :m | m, '': '', m ]).
+    installOn value: fuzzCls value: pat, '' ^ { '', (''. '' join: names), '' }''.
+    installOn value: subCls value: pat, '' ^ { #sub. super '', pat, '' }'' ].
 installOn value: fuzzCls value: ''helperNlrCollect: arr arr collect: [ :x | x = 3 ifTrue: [ ^ x * 100 ]. x ]. ^ -1''.
 installOn value: fuzzCls value: ''helperNlrInject: arr arr inject: 0 into: [ :s :x | x = 4 ifTrue: [ ^ s + 1000 ]. s + x ]. ^ -1''.
 installOn value: fuzzCls value: ''helperNlrKvd | d | d := Dictionary new. d at: #a put: 10; at: #b put: 20. d keysAndValuesDo: [ :k :v | v = 20 ifTrue: [ ^ { k. v } ] ]. ^ #none''.
@@ -1130,6 +1137,18 @@ LLVMDiffFuzzTargetedCorpus >> addPolySendsCasesTo: cases [
         | sub |
         sub := DiffFuzzSub new.
         ^ { sub polyVal. sub superVal }'
+		to: cases.
+	self
+		addCaseId: 't72_sends_with_7_to_15_arguments'
+		category: 'poly_sends'
+		body: (self bodyForManyArgumentSendsAfter: '')
+		to: cases.
+	self
+		addCaseId: 't73_sends_with_7_to_15_arguments_literal_index_above_31'
+		category: 'poly_sends'
+		body: (self bodyForManyArgumentSendsAfter: (String streamContents: [ :s |
+					  1 to: 40 do: [ :i |
+						  s nextPutAll: 'out add: ''literal' , i printString , '''. ' ] ]))
 		to: cases
 ]
 
@@ -1724,6 +1743,32 @@ LLVMDiffFuzzTargetedCorpus >> addThisContextCasesTo: cases [
 ]
 
 { #category : 'private' }
+LLVMDiffFuzzTargetedCorpus >> bodyForManyArgumentSendsAfter: statementsSource [
+	"One polymorphic site per arity: a plain method, an override that calls super, and
+	 doesNotUnderstand:. statementsSource can use up low literal indices."
+
+	^ String streamContents: [ :s |
+		  s nextPutAll: '
+        | out |
+        out := OrderedCollection new.
+        '.
+		  s nextPutAll: statementsSource.
+		  s nextPutAll: '
+        1 to: 3 do: [ :k |
+            | rcvr |
+            rcvr := k = 1 ifTrue: [ DiffFuzzCase new ] ifFalse: [
+                k = 2 ifTrue: [ DiffFuzzSub new ] ifFalse: [ DiffFuzzDNU new ] ].'.
+		  #( 7 8 9 14 15 ) do: [ :n |
+			  s nextPutAll: '
+            out add: (rcvr'.
+			  1 to: n do: [ :i |
+				  s nextPutAll: ' m' , i printString , ': k + ' , (i * i) printString ].
+			  s nextPutAll: ').' ].
+		  s nextPutAll: ' ].
+        ^ out asArray' ]
+]
+
+{ #category : 'private' }
 LLVMDiffFuzzTargetedCorpus >> bodyForT34ExtAOver256Literals [
 
 	^ String streamContents: [ :s |
@@ -1796,7 +1841,7 @@ LLVMDiffFuzzTargetedCorpus >> bodyForT35LongForwardBackwardJumps [
 LLVMDiffFuzzTargetedCorpus >> buildTargetedCases [
 
 	| cases |
-	cases := OrderedCollection new: 76.
+	cases := OrderedCollection new: 78.
 	self
 		addReadonlyFastpathCasesTo: cases;
 		addAotSubclassCasesTo: cases;
