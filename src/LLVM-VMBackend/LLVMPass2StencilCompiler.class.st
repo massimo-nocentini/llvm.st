@@ -39,7 +39,7 @@ LLVMPass2StencilCompiler class >> addSpecTo: specs key: keyString bcFn: bcFnStri
 
 { #category : 'specs' }
 LLVMPass2StencilCompiler class >> buildStencilSpecs [
-	"Answer OrderedCollection of 425 canonical stencil specification Dictionaries matching `build_stencil_specs()` in `lower_pass2.py`."
+	"Answer OrderedCollection of 403 canonical stencil specification Dictionaries."
 
 	| specs add addFixedSlot addSplit addFixedSlotSplit addFixedFp |
 	specs := OrderedCollection new: 430.
@@ -185,7 +185,7 @@ LLVMPass2StencilCompiler class >> buildStencilSpecs [
 		'send_add' 'send_sub' 'send_mul' 'send_div' 'send_mod'
 		'send_make_point' 'send_point_x' 'send_point_y'
 		'send_bitshift' 'send_intdiv' 'send_bitand' 'send_bitor'
-		'send_lt' 'send_gt' 'send_le' 'send_ge' 'send_eq' 'send_ne'
+		'send_eq' 'send_ne'
 		'send_at' 'send_at_put' 'send_size'
 		'send_identical' 'send_not_identical' 'send_class'
 		'send_value_0' 'send_value_1' 'send_super_ext'
@@ -240,6 +240,21 @@ LLVMPass2StencilCompiler class >> buildStencilSpecs [
 		splitColdGeneric: false.
 	add value: 'jump_true' value: 'bc_jump_true_u8'.
 	add value: 'jump_false' value: 'bc_jump_false_u8'.
+	"Out-of-line copies: where a fused compare+jump resumes once its comparison was answered elsewhere"
+	#(
+		#( 'jump_true_cold' 'bc_jump_true_u8' )
+		#( 'jump_false_cold' 'bc_jump_false_u8' )
+	) do: [ :pair |
+		self
+			addSpecTo: specs
+			key: pair first
+			bcFn: pair second
+			states: #( 1 )
+			fixedSlot: nil
+			fixedFpOff: nil
+			fixedNargs: nil
+			flushOnBranch: false
+			splitColdGeneric: false ].
 
 	"--- JIT Structural Helpers ---"
 	self
@@ -255,9 +270,6 @@ LLVMPass2StencilCompiler class >> buildStencilSpecs [
 	add value: 'jit_cold_fallback' value: 'bc_jit_cold_fallback'.
 
 	"--- Hot Fused Superinstructions ---"
-	#( 'lt' 'gt' 'le' 'ge' ) do: [ :op |
-		add value: 'fused_' , op , '_jfalse_cold' value: 'bc_fused_' , op , '_jfalse'.
-		add value: 'fused_' , op , '_jtrue_cold' value: 'bc_fused_' , op , '_jtrue' ].
 	#( 'eq' 'ne' 'ident' 'not_ident' ) do: [ :op |
 		add value: 'fused_' , op , '_jfalse' value: 'bc_fused_' , op , '_jfalse'.
 		add value: 'fused_' , op , '_jtrue' value: 'bc_fused_' , op , '_jtrue' ].

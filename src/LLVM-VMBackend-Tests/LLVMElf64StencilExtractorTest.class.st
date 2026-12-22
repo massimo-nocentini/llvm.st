@@ -862,6 +862,16 @@ LLVMElf64StencilExtractorTest >> testColdCompanionMappingAcrossAllStencilFamilie
 				 'stencil_fused_add_temps_store_s0')
 		equals: 'stencil_fused_add_temps_store_cold_s0'.
 
+	#( 'lt' 'le' ) do: [ :op |
+		#( 's0' 's1' ) do: [ :state |
+			self
+				assert: (LLVMElf64StencilExtractor resolveColdCompanionName:
+						 'stencil_fused_' , op , '_imm_jfalse_' , state)
+				equals: 'stencil_fused_' , op , '_imm_jfalse_cold_' , state ] ].
+	self
+		assert: (LLVMElf64StencilExtractor resolveColdCompanionName: 'stencil_send_lt_fast_s1')
+		equals: 'stencil_send_lt_cold_s1'.
+
 	"10. Generic cold-fallback fused bytecodes"
 	self
 		assert: (LLVMElf64StencilExtractor resolveColdCompanionName:

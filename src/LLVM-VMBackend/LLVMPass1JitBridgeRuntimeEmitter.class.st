@@ -372,6 +372,33 @@ LLVMPass1JitBridgeRuntimeEmitter class >> emitResumeAndReturnMissThunksInto: lin
 		'  ret i64 %r1'
 		'}'
 		''
+		'; Same, but a miss looks the resume address up in the PC table of the method and puts it'
+		'; (or a negative entry) back in the ReturnMap.'
+		'define internal ghccc i64 @llvmir_jit_resume_or_heal_s1(ptr %vm, ptr %ip, ptr %sp, ptr %fp, i64 %tos, i64 %method) nounwind {'
+		'  %cip = getelementptr inbounds i8, ptr %ip, i64 -1'
+	).
+	lines add: '  %p_rm = getelementptr inbounds i8, ptr %vm, i64 ' , LLVMHotStateOffsets offRetmap printString.
+	lines addAll: #(
+		'  %rm = load ptr, ptr %p_rm, align 8'
+		'  %cip_i = ptrtoint ptr %cip to i64'
+		'  %cip_hi = lshr i64 %cip_i, 17'
+		'  %rh = xor i64 %cip_i, %cip_hi'
+		'  %ix = and i64 %rh, 131071'
+		'  %bo = shl i64 %ix, 4'
+		'  %re = getelementptr inbounds i8, ptr %rm, i64 %bo'
+		'  %re_ip = load ptr, ptr %re, align 8'
+		'  %hit = icmp eq ptr %re_ip, %cip'
+		'  br i1 %hit, label %go_jit, label %miss, !prof !0'
+		'go_jit:'
+		'  %p_rpc = getelementptr inbounds i8, ptr %re, i64 8'
+		'  %rpc = load ptr, ptr %p_rpc, align 8'
+		'  %rj = musttail call ghccc i64 %rpc(ptr %vm, ptr %ip, ptr %sp, ptr %fp, i64 %tos, i64 %method)'
+		'  ret i64 %rj'
+		'miss:'
+		'  %r1 = musttail call ghccc i64 @llvmir_jit_thunk_return_miss(ptr %vm, ptr %ip, ptr %sp, ptr %fp, i64 %tos, i64 %method)'
+		'  ret i64 %r1'
+		'}'
+		''
 		'define dso_local ghccc i64 @llvmir_jit_resume_p1_s1(ptr %vm, ptr %ip, ptr %sp, ptr %fp, i64 %tos, i64 %method) nounwind {'
 		'  %bc = load i8, ptr %ip, align 1'
 		'  %bi = zext i8 %bc to i64'
@@ -519,10 +546,12 @@ LLVMPass1JitBridgeRuntimeEmitter class >> rewriteActivateClosureForJIT: irString
 
 { #category : 'private - transforms' }
 LLVMPass1JitBridgeRuntimeEmitter class >> rewriteArithMixedAndCallPrimThunksForJIT: irString [
-	"Steps 2b & 3: Allow llvmir_thunk_arith_mixed_s0 (mode == 2) and llvmir_thunk_call_prim
-	 (leaf C primitive resume) to enter JIT directly while clearing st->jitOutEntry."
+	"Steps 2b & 3: Allow llvmir_thunk_arith_mixed_s0 and llvmir_thunk_call_prim (leaf C primitive
+	 resume) to enter JIT directly while clearing st->jitOutEntry. The modes of llvmir_rt_arith_mixed:
+	 1 = result in out_tos, look up the resume address of the bytecode in the ReturnMap;
+	 2 = enter the callee at jitOutEntry in State 0; 3 = resume at jitOutEntry in State 1."
 
-	| ir oldAm newAm oldTail newTail |
+	| ir oldAm newAm oldS1 newS1 oldTail newTail |
 	oldAm := String lf join: #(
 		'  %c = icmp ne i32 %is_s1, 0'
 		'  br i1 %c, label %ret_s1, label %ret_s0'
@@ -531,22 +560,43 @@ LLVMPass1JitBridgeRuntimeEmitter class >> rewriteArithMixedAndCallPrimThunksForJ
 		'  switch i32 %is_s1, label %ret_s0 ['.
 		'    i32 1, label %ret_s1'.
 		'    i32 2, label %ret_jit0'.
+		'    i32 3, label %ret_jit1'.
 		'  ]'.
 		'ret_jit0:'.
 		'  %p_je_am = getelementptr inbounds i8, ptr %vm, i64 ' , LLVMHotStateOffsets offJitOutent printString.
 		'  %je_am = load ptr, ptr %p_je_am, align 8'.
 		'  store ptr null, ptr %p_je_am, align 8'.
 		'  %rjam = musttail call ghccc i64 %je_am(ptr %vm, ptr %nip, ptr %nsp, ptr %nfp, i64 0, i64 %nm)'.
-		'  ret i64 %rjam' }.
+		'  ret i64 %rjam'.
+		'ret_jit1:'.
+		'  %p_je_a1 = getelementptr inbounds i8, ptr %vm, i64 ' , LLVMHotStateOffsets offJitOutent printString.
+		'  %je_a1 = load ptr, ptr %p_je_a1, align 8'.
+		'  store ptr null, ptr %p_je_a1, align 8'.
+		'  %p_t_a1 = getelementptr inbounds i8, ptr %vm, i64 ' , LLVMHotStateOffsets offOutTos printString.
+		'  %tos_a1 = load i64, ptr %p_t_a1, align 8'.
+		'  %rja1 = musttail call ghccc i64 %je_a1(ptr %vm, ptr %nip, ptr %nsp, ptr %nfp, i64 %tos_a1, i64 %nm)'.
+		'  ret i64 %rja1' }.
+	oldS1 := String lf join: #(
+		'  %bc1 = load i8, ptr %nip, align 1'
+		'  %idx1 = zext i8 %bc1 to i64'
+		'  %slot1 = getelementptr inbounds [256 x ptr], ptr @vm_dispatch_s1, i64 0, i64 %idx1'
+		'  %fn1 = load ptr, ptr %slot1, align 8'
+		'  %r1 = musttail call ghccc i64 %fn1(ptr %vm, ptr %nip, ptr %nsp, ptr %nfp, i64 %ntos, i64 %nm)'
+	).
+	newS1 := '  %r1 = musttail call ghccc i64 @llvmir_jit_resume_or_heal_s1(ptr %vm, ptr %nip, ptr %nsp, ptr %nfp, i64 %ntos, i64 %nm)'.
 	ir := self
 		      transformFunctionMarkedBy: 'define dso_local ghccc i64 @llvmir_thunk_arith_mixed_s0('
 		      in: irString
 		      with: [ :seg |
 			      self
-				      replaceFirstOccurrenceOf: oldAm
-				      with: newAm
-				      in: seg
-				      missingMessage: 'arith_mixed_s0 branch mismatch' ].
+				      replaceFirstOccurrenceOf: oldS1
+				      with: newS1
+				      in: (self
+						       replaceFirstOccurrenceOf: oldAm
+						       with: newAm
+						       in: seg
+						       missingMessage: 'arith_mixed_s0 branch mismatch')
+				      missingMessage: 'arith_mixed_s0 State 1 dispatch mismatch' ].
 
 	oldTail := String lf join: #(
 		'  %bc = load i8, ptr %nip, align 1'
@@ -697,7 +747,7 @@ LLVMPass1JitBridgeRuntimeEmitter class >> transformSharedRuntimeForJIT: irString
 	"Pure-Smalltalk port of `transform_shared_runtime_for_jit(ir)` from `lower_pass1.py`:
 	 1. Export thunks/closure helpers referenced by Pass 2 stencils (`dso_local`).
 	 2. Allow overflow/events/generic_s0/return/caller_return thunks to resume in JIT.
-	 2b. Allow `llvmir_thunk_arith_mixed_s0` to enter JIT when mode == 2.
+	 2b. Allow `llvmir_thunk_arith_mixed_s0` to enter or resume in the JIT.
 	 3. Allow `llvmir_thunk_call_prim` to resume directly into JIT caller after leaf C prim.
 	 4. Enter JIT for CompiledBlocks inside `llvmir_activate_closure`.
 	 5. Route all 7 inline hot-primitive exits in `llvmir_send_hot_prim` through `llvmir_jit_resume_s1`.

@@ -222,7 +222,7 @@ LLVMPass1SharedRuntimeTest >> testJitBridgeIrStandaloneAndStackRealignShims [
 
 	| bridgeIr shimNames |
 	bridgeIr := LLVMPass1JitBridgeRuntimeEmitter jitBridgeIr.
-	self assert: bridgeIr size equals: 15019.
+	self assert: bridgeIr size equals: 16104.
 	self assert: (bridgeIr beginsWith: String lf , '; ===').
 	self assert: (bridgeIr endsWith: '}' , String lf).
 	self assertEveryMusttailImmediatelyReturnedIn: bridgeIr.
@@ -340,7 +340,7 @@ LLVMPass1SharedRuntimeTest >> testJitOutEntryClearingBeforeMusttail [
 					assert: (clearedPtrs includes: ptrVar)
 					description: '@' , fnName , ' loaded ' , ptrVar , ' without clearing it' ] ] ].
 	"5 resume thunks + arith_mixed_s0 + call_prim + compile + compile_block + 2 slow_dispatch arms = 11"
-	self assert: checkedBlocks equals: 11
+	self assert: checkedBlocks equals: 12
 ]
 
 { #category : 'tests' }
@@ -506,7 +506,7 @@ LLVMPass1SharedRuntimeTest >> testSharedRuntimeIrWithJitTransformationAndBridge 
 
 	| ir defined actClosure hotPrim |
 	ir := LLVMPass1SharedRuntimeEmitter sharedRuntimeIrWithJIT: true.
-	self assert: ir size equals: 67936.
+	self assert: ir size equals: 69250.
 	self assert: (ir endsWith: '}' , String lf).
 	self deny: (ir includesSubstring: ' alloca ').
 	self assertEveryMusttailImmediatelyReturnedIn: ir.
@@ -551,6 +551,7 @@ LLVMPass1SharedRuntimeTest >> testSharedRuntimeIrWithJitTransformationAndBridge 
 		'llvmir_jit_thunk_ctx_ivar'
 		'llvmir_jit_resume_s1'
 		'llvmir_jit_resume_p1_s1'
+		'llvmir_jit_resume_or_heal_s1'
 		'llvmir_jit_thunk_return_miss'
 		'llvmir_jit_thunk_compile'
 		'llvmir_jit_thunk_compile_block'
@@ -559,7 +560,7 @@ LLVMPass1SharedRuntimeTest >> testSharedRuntimeIrWithJitTransformationAndBridge 
 		'llvmir_jit_callee_tierup_stub'
 	) do: [ :bridgeFn |
 		self assert: (defined includes: bridgeFn) ].
-	self assert: defined size equals: 37.
+	self assert: defined size equals: 38.
 
 	self
 		should: [ LLVMPass1SharedRuntimeEmitter transformSharedRuntimeForJIT: '; empty' ]

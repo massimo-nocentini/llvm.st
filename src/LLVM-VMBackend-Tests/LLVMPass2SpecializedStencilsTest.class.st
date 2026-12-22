@@ -132,7 +132,7 @@ LLVMPass2SpecializedStencilsTest >> testCallingConventionsAndSignatures [
 			(ln includesSubstring: 'musttail call ') ifTrue: [
 				musttailCount := musttailCount + 1.
 				self assert: (ln includesSubstring: 'musttail call ' , expectedCc , 'i64 ') ] ].
-		self assert: defineCount equals: 137.
+		self assert: defineCount equals: 173.
 		self assert: musttailCount > 250 ]
 ]
 
@@ -219,6 +219,38 @@ LLVMPass2SpecializedStencilsTest >> testHardwareRsbInlineAsmAndZeroCAbiCallInvar
 ]
 
 { #category : 'tests' }
+LLVMPass2SpecializedStencilsTest >> testMixedNumberComparisonsAreColdInlineCode [
+	"SmallInteger with Float comparisons are answered in the cold stencils. Only SmallIntegers
+	 that a double always represents are converted; everything else goes to arith_mixed."
+
+	#( 'x86_64' 'aarch64' ) do: [ :target |
+		| ir names |
+		ir := self emittedIrForTarget: target.
+		names := OrderedCollection new.
+		#( 'lt' 'gt' 'le' 'ge' ) do: [ :op |
+			#( 'send_' 'fused_' 'fused_' ) with: #( '' '_jfalse' '_jtrue' ) do: [ :prefix :suffix |
+				#( 's0' 's1' ) do: [ :state |
+					names add: 'stencil_' , prefix , op , suffix , '_cold_' , state ] ] ].
+		names addAll: #( 'stencil_fused_lt_imm_jfalse_cold_s0' 'stencil_fused_lt_imm_jfalse_cold_s1'
+			   'stencil_fused_le_imm_jfalse_cold_s0' 'stencil_fused_le_imm_jfalse_cold_s1'
+			   'stencil_fused_lt_temp_jfalse_cold_s1' 'stencil_fused_le_temp_jfalse_cold_s1' ).
+		names do: [ :name |
+			| fn |
+			fn := self extractFunctionNamed: name from: ir.
+			self assert: (fn includesSubstring: 'sitofp i64 ').
+			self assert: (fn includesSubstring: 'icmp ult i64 ').
+			self assert: (fn includesSubstring: '9007199254740992').
+			self assert: (fn includesSubstring: 'fcmp o').
+			self assert: (fn includesSubstring: '@__vm_hole_thunk_arith_mixed_s') ].
+
+		"The constant and temp forms stand for a push and a comparison: they name the comparison's bytecode"
+		self assert: ((self extractFunctionNamed: 'stencil_fused_lt_imm_jfalse_cold_s1' from: ir)
+				 includesSubstring: (target = 'x86_64' ifTrue: [ '@__vm_imm_imm1' ] ifFalse: [ '@__vm_hole_imm1' ])).
+		self assert: ((self extractFunctionNamed: 'stencil_fused_eq_jfalse_cold_s1' from: ir)
+				 includesSubstring: 'sitofp i64 ') ]
+]
+
+{ #category : 'tests' }
 LLVMPass2SpecializedStencilsTest >> testPartAndFunctionCountsAcrossTargets [
 
 	| x64Parts a64Parts x64Ir a64Ir x64Names a64Names |
@@ -229,16 +261,16 @@ LLVMPass2SpecializedStencilsTest >> testPartAndFunctionCountsAcrossTargets [
 		into: x64Parts.
 	a64Parts := LLVMPass2SpecializedStencils emitAllForTarget: 'aarch64'.
 
-	self assert: x64Parts size equals: 132.
-	self assert: a64Parts size equals: 132.
+	self assert: x64Parts size equals: 168.
+	self assert: a64Parts size equals: 168.
 
 	x64Ir := String lf join: x64Parts.
 	a64Ir := String lf join: a64Parts.
 	x64Names := self definedStencilNamesIn: x64Ir.
 	a64Names := self definedStencilNamesIn: a64Ir.
 
-	self assert: x64Names size equals: 137.
-	self assert: x64Names asSet size equals: 137.
+	self assert: x64Names size equals: 173.
+	self assert: x64Names asSet size equals: 173.
 	self assert: x64Names equals: a64Names.
 	self assert: x64Names first equals: 'stencil_jit_prologue_na0_nn0'.
 	self assert: x64Names last equals: 'stencil_pop_store_remote_temp_fp_s1'
@@ -339,6 +371,8 @@ LLVMPass2SpecializedStencilsTest >> testWxRelocationAndZeroRawHeapOopsDiscipline
 		536870912           "0x20000000 Spur64 remembered bit"
 		2147483648          "0x80000000 SUPER_MISS_TAG"
 		72057594037927935   "0x00FFFFFFFFFFFFFF Spur64 overflow slot-count mask"
+		9007199254740992    "2^53, lower end (negated) of the SmallIntegers compared as doubles"
+		18014398509481984   "2^54, how many SmallIntegers are compared as doubles"
 		2305843009213693950 "SmallFloat64 exponent range span"
 		8070450532247928832 "SmallFloat64 exponent bias"
 	) asSet.

@@ -2,7 +2,7 @@
 SUnit verification suite for `LLVMDiffFuzzTargetedCorpus`,
 `LLVMDiffFuzzRandomASTGenerator`, and `LLVMDiffFuzzHarness`.
 
-Verifies all 74 targeted Spur64 SistaV1 edge cases, deterministic seeded random
+Verifies all 76 targeted Spur64 SistaV1 edge cases, deterministic seeded random
 AST generation and OpalCompiler compilation, `--vm` spec parsing for native and
 WebAssembly/Node formats, self-contained batch `.st` script emission, telemetry
 and crash-recovery output parsing, cross-VM mismatch and intra-VM tier-drift
@@ -248,7 +248,7 @@ LLVMDiffFuzzHarnessTest >> testDeterministicSeededRandomASTGeneration [
 		self assert: cm selector equals: #runCase ].
 
 	combined := LLVMDiffFuzzHarness buildCorpusWithSeed: 1337 randomCases: 40.
-	self assert: combined size equals: 114
+	self assert: combined size equals: 116
 ]
 
 { #category : 'tests' }
@@ -377,16 +377,17 @@ LLVMDiffFuzzHarnessTest >> testStatementShrinkingIsolatesMinimalFailingRandomCas
 ]
 
 { #category : 'tests' }
-LLVMDiffFuzzHarnessTest >> testTargetedCorpusHasAll74UniqueCases [
+LLVMDiffFuzzHarnessTest >> testTargetedCorpusHasAll76UniqueCases [
 
 	| cases ids stackOnlyIds |
 	cases := LLVMDiffFuzzTargetedCorpus buildTargetedCases.
-	self assert: cases size equals: 74.
+	self assert: cases size equals: 76.
 	ids := cases collect: [ :c | c at: #caseId ].
-	self assert: ids asSet size equals: 74.
+	self assert: ids asSet size equals: 76.
 	#(
 		't01_immutable_literal_array'
 		't06b_subclass_array_super_at_and_atput'
+		't18b_mixed_smi_float_all_compare_shapes'
 		't34_extA_over_256_literals'
 		't34b_extA_over_256_literals_full_closure'
 		't35_long_forward_backward_jumps'
@@ -400,6 +401,7 @@ LLVMDiffFuzzHarnessTest >> testTargetedCorpusHasAll74UniqueCases [
 	stackOnlyIds := (cases select: [ :c | c at: #stackOracleOnly ]) collect: [ :c |
 		                c at: #caseId ].
 	self assert: stackOnlyIds asArray equals: #(
+			't18c_mixed_compare_beyond_exact_doubles'
 			't37_dynamic_literal_at_put_epoch'
 			't37b_dynamic_bytecode_at_put_epoch'
 			't61_m1_newspace_aot_method_mutate_and_scavenge'

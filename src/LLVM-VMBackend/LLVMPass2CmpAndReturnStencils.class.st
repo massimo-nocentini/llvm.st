@@ -11,11 +11,65 @@ Class {
 	#package : 'LLVM-VMBackend'
 }
 
+{ #category : 'private' }
+LLVMPass2CmpAndReturnStencils class >> emitDecodeNumber: oop tag: tag prefix: p failLabel: failLabel nextLabel: nextLabel into: bLines [
+	"Convert the oop to a double: SmallFloat64, SmallInteger or BoxedFloat64. Anything else goes to
+	 failLabel, and so does a SmallInteger of more than 54 bits, which a double cannot always represent.
+	 Ends by opening the block nextLabel; answer the name of the double."
+
+	bLines
+		add: '  %' , p , '_is_sf = icmp eq i64 ' , tag , ', 4';
+		add: '  br i1 %' , p , '_is_sf, label %' , p , '_sf, label %' , p , '_nsf, !prof !0';
+		add: p , '_sf:'.
+	self emitDecodeSmallFloat: oop prefix: p into: bLines.
+	bLines
+		add: '  br label %' , nextLabel;
+		add: p , '_nsf:';
+		add: '  %' , p , '_is_si = icmp eq i64 ' , tag , ', 1';
+		add: '  br i1 %' , p , '_is_si, label %' , p , '_si, label %' , p , '_nsi, !prof !0';
+		add: p , '_si:'.
+	self emitExactDoubleFromSmallInteger: oop prefix: p failLabel: failLabel into: bLines.
+	bLines
+		add: '  br label %' , nextLabel;
+		add: p , '_nsi:';
+		add: '  %' , p , '_is_p = icmp eq i64 ' , tag , ', 0';
+		add: '  br i1 %' , p , '_is_p, label %' , p , '_hd, label %' , failLabel;
+		add: p , '_hd:';
+		add: '  %' , p , '_op = inttoptr i64 ' , oop , ' to ptr';
+		add: '  %' , p , '_h = load i32, ptr %' , p , '_op, align 4';
+		add: '  %' , p , '_ci = and i32 %' , p , '_h, 4194303';
+		add: '  %' , p , '_is_bx = icmp eq i32 %' , p , '_ci, 34';
+		add: '  br i1 %' , p , '_is_bx, label %' , p , '_bx, label %' , failLabel;
+		add: p , '_bx:';
+		add: '  %' , p , '_dp = getelementptr inbounds i8, ptr %' , p , '_op, i64 8';
+		add: '  %' , p , '_dbx = load double, ptr %' , p , '_dp, align 8';
+		add: '  br label %' , nextLabel;
+		add: nextLabel , ':';
+		add: '  %' , p , '_d = phi double [ %' , p , '_dsf, %' , p , '_sf ], [ %' , p
+			, '_dsi, %' , p , '_cvt ], [ %' , p , '_dbx, %' , p , '_bx ]'.
+	^ '%' , p , '_d'
+]
+
+{ #category : 'private' }
+LLVMPass2CmpAndReturnStencils class >> emitDecodeSmallFloat: oop prefix: p into: bLines [
+	"Decode the SmallFloat64 oop into the double %<p>_dsf."
+
+	bLines
+		add: '  %' , p , '_rot0 = lshr i64 ' , oop , ', 3';
+		add: '  %' , p , '_nz = icmp ugt i64 %' , p , '_rot0, 1';
+		add: '  %' , p , '_adj = add i64 %' , p , '_rot0, 8070450532247928832';
+		add: '  %' , p , '_rot1 = select i1 %' , p , '_nz, i64 %' , p , '_adj, i64 %' , p , '_rot0';
+		add: '  %' , p , '_lo = lshr i64 %' , p , '_rot1, 1';
+		add: '  %' , p , '_hi = shl i64 %' , p , '_rot1, 63';
+		add: '  %' , p , '_bits = or i64 %' , p , '_lo, %' , p , '_hi';
+		add: '  %' , p , '_dsf = bitcast i64 %' , p , '_bits to double'
+]
+
 { #category : 'emitting' }
 LLVMPass2CmpAndReturnStencils class >> emitEqColdStencilNamed: stencilName callingConvention: ccStr target: target inTos: inTos mode: mode negate: negateBoolean [
 	"Cold companion for send_eq/ne and fused eq/ne + jfalse/jtrue:
 	 1. Character == / ~= Character (Reflectivity-safe vm->charEqIsIdent bit 0 / bit 1)
-	 2. SmallFloat64 == / ~= SmallFloat64
+	 2. SmallFloat64 == / ~= SmallFloat64, and SmallFloat64 with a SmallInteger of up to 54 bits
 	 3. For =: verified eqIdentClasses[rtag & 255] == rtag & ByteSymbol == ByteSymbol
 	 4. Direct hardware-RSB mega_send_1 (#= or #~=) for all other non-Float pointer classes
 	 5. Otherwise -> @__vm_hole_thunk_arith_mixed_s{in_tos}"
@@ -73,7 +127,7 @@ LLVMPass2CmpAndReturnStencils class >> emitEqColdStencilNamed: stencilName calli
 		add: '  %r_sf = icmp eq i64 %rt, 4';
 		add: '  %a_sf = icmp eq i64 %at, 4';
 		add: '  %both_sf = and i1 %r_sf, %a_sf';
-		add: '  br i1 %both_sf, label %do_sf, label %chk_tbl';
+		add: '  br i1 %both_sf, label %do_sf, label %chk_mix';
 		add: 'do_sf:';
 		add: '  %r_rot0 = lshr i64 %r, 3';
 		add: '  %r_nz = icmp ugt i64 %r_rot0, 1';
@@ -92,6 +146,20 @@ LLVMPass2CmpAndReturnStencils class >> emitEqColdStencilNamed: stencilName calli
 		add: '  %a_bits = or i64 %a_lo, %a_hi';
 		add: '  %yd = bitcast i64 %a_bits to double';
 		add: '  %sf_eq = fcmp ' , sfPred , ' double %xd, %yd';
+		add: '  br label %finish_bool';
+		add: 'chk_mix:';
+		add: '  ; One tag is 1 (SmallInteger) and the other 4 (SmallFloat64); the order does not matter for equality';
+		add: '  %mx_or = or i64 %rt, %at';
+		add: '  %is_mx = icmp eq i64 %mx_or, 5';
+		add: '  br i1 %is_mx, label %do_mix, label %chk_tbl';
+		add: 'do_mix:';
+		add: '  %mx_ri = icmp eq i64 %rt, 1';
+		add: '  %mx_i = select i1 %mx_ri, i64 %r, i64 ' , aV;
+		add: '  %mx_f = select i1 %mx_ri, i64 ' , aV , ', i64 %r'.
+	self emitExactDoubleFromSmallInteger: '%mx_i' prefix: 'mx' failLabel: 'fb' into: bLines.
+	self emitDecodeSmallFloat: '%mx_f' prefix: 'mx' into: bLines.
+	bLines
+		add: '  %mx_eq = fcmp ' , sfPred , ' double %mx_dsi, %mx_dsf';
 		add: '  br label %finish_bool';
 		add: 'chk_tbl:';
 		add: '  ; Extract rtag (1..7 for imm, header & 0x3FFFFF for ptr); reject forwarded r (rtag==0 || rtag==8)';
@@ -266,7 +334,7 @@ LLVMPass2CmpAndReturnStencils class >> emitEqColdStencilNamed: stencilName calli
 		add: '  %id_eq = icmp ' , idPred , ' i64 %r, ' , aV;
 		add: '  br label %finish_bool';
 		add: 'finish_bool:';
-		add: '  %eq_res = phi i1 [ %sf_eq, %do_sf ], [ %id_eq, %ret_ident ]';
+		add: '  %eq_res = phi i1 [ %sf_eq, %do_sf ], [ %mx_eq, %mx_cvt ], [ %id_eq, %ret_ident ]';
 		add: '  %nsp = getelementptr inbounds i64, ptr %sp, i64 ' , dropN printString.
 
 	mode = 'push'
@@ -310,6 +378,20 @@ LLVMPass2CmpAndReturnStencils class >> emitEqColdStencilNamed: stencilName calli
 		method: '%method'.
 	bLines add: '}'.
 	^ String lf join: bLines
+]
+
+{ #category : 'private' }
+LLVMPass2CmpAndReturnStencils class >> emitExactDoubleFromSmallInteger: oop prefix: p failLabel: failLabel into: bLines [
+	"Convert the SmallInteger oop into the double %<p>_dsi, in the block %<p>_cvt, when it is at
+	 least -2^53 and less than 2^53, where the conversion is always exact. Otherwise go to failLabel."
+
+	bLines
+		add: '  %' , p , '_iv = ashr i64 ' , oop , ', 3';
+		add: '  %' , p , '_bias = add i64 %' , p , '_iv, ' , (1 << 53) printString;
+		add: '  %' , p , '_exact = icmp ult i64 %' , p , '_bias, ' , (1 << 54) printString;
+		add: '  br i1 %' , p , '_exact, label %' , p , '_cvt, label %' , failLabel , ', !prof !0';
+		add: p , '_cvt:';
+		add: '  %' , p , '_dsi = sitofp i64 %' , p , '_iv to double'
 ]
 
 { #category : 'emitting' }
@@ -441,6 +523,196 @@ LLVMPass2CmpAndReturnStencils class >> emitFastOrdCmpStencilNamed: stencilName c
 		add: '  ret i64 %rc';
 		add: '}'.
 	^ String lf join: bLines
+]
+
+{ #category : 'emitting' }
+LLVMPass2CmpAndReturnStencils class >> emitFastOrdPushStencilNamed: stencilName callingConvention: ccStr inTos: inTos icmpPred: icmpPred [
+	"Ultra-lean SmallInt-only hot stencil for <, >, <=, >= that pushes the Boolean."
+
+	| bLines aV dropN coldTos |
+	bLines := OrderedCollection new: 25.
+	bLines add:
+		'define dso_local ' , ccStr , 'i64 @stencil_' , stencilName
+		, '(ptr %vm, ptr %ip, ptr %sp, ptr %fp, i64 %tos, i64 %method) nounwind {'.
+	inTos = 1
+		ifTrue: [
+			bLines add: '  %r = load i64, ptr %sp, align 8'.
+			aV := '%tos'.
+			dropN := 1.
+			coldTos := '%tos' ]
+		ifFalse: [
+			bLines
+				add: '  %a = load i64, ptr %sp, align 8';
+				add: '  %p_r = getelementptr inbounds i64, ptr %sp, i64 1';
+				add: '  %r = load i64, ptr %p_r, align 8'.
+			aV := '%a'.
+			dropN := 2.
+			coldTos := 'poison' ].
+	bLines
+		add: '  %both = and i64 %r, ' , aV;
+		add: '  %smi = and i64 %both, 1';
+		add: '  %ok = icmp ne i64 %smi, 0';
+		add: '  br i1 %ok, label %fast, label %cold, !prof !0';
+		add: 'fast:';
+		add: '  %res = icmp ' , icmpPred , ' i64 %r, ' , aV;
+		add: '  %nsp = getelementptr inbounds i64, ptr %sp, i64 ' , dropN printString.
+	self emitPushBoolean: '%res' callingConvention: ccStr into: bLines.
+	bLines
+		add: 'cold:';
+		add: '  %rc = musttail call ' , ccStr
+			, 'i64 @__vm_hole_cold(ptr %vm, ptr %ip, ptr %sp, ptr %fp, i64 '
+			, coldTos , ', i64 %method)';
+		add: '  ret i64 %rc';
+		add: '}'.
+	^ String lf join: bLines
+]
+
+{ #category : 'emitting' }
+LLVMPass2CmpAndReturnStencils class >> emitNumericOrdColdStencilNamed: stencilName callingConvention: ccStr target: target op: op mode: mode argument: argKind inTos: inTos [
+	"Cold companion of the SmallInteger-only <, >, <=, >= stencils. Compares SmallInteger, SmallFloat64
+	 and BoxedFloat64 operands in any combination without leaving JIT code.
+	 mode: 'push' the Boolean, or 'jfalse' / 'jtrue' to the target.
+	 argKind: 'stack' (both operands on the stack), 'imm' (constant SmallInteger imm0) or 'temp' (temporary
+	 at frame offset imm0). For 'imm' and 'temp' the argument was never pushed and imm1 is the offset of the
+	 comparison bytecode in the method.
+	 Everything else (other classes, SmallIntegers of more than 54 bits) goes to the arith_mixed thunk at the
+	 comparison bytecode; the JIT records a resume address for that bytecode, so it comes back here."
+
+	| tg bLines rV aV dropN xd yd off pA fbSp cip |
+	tg := LLVMTempNameGenerator prefix: 'noc_' , stencilName , '_'.
+	bLines := OrderedCollection new: 100.
+	bLines add:
+		'define dso_local ' , ccStr , 'i64 @stencil_' , stencilName
+		, '(ptr %vm, ptr %ip, ptr %sp, ptr %fp, i64 %tos, i64 %method) nounwind {'.
+	rV := '%r'.
+	argKind = 'stack'
+		ifTrue: [
+			inTos = 1
+				ifTrue: [
+					bLines add: '  %r = load i64, ptr %sp, align 8'.
+					aV := '%tos'.
+					dropN := 1 ]
+				ifFalse: [
+					bLines
+						add: '  %a = load i64, ptr %sp, align 8';
+						add: '  %p_r = getelementptr inbounds i64, ptr %sp, i64 1';
+						add: '  %r = load i64, ptr %p_r, align 8'.
+					aV := '%a'.
+					dropN := 2 ] ]
+		ifFalse: [
+			inTos = 1
+				ifTrue: [
+					rV := '%tos'.
+					dropN := 0 ]
+				ifFalse: [
+					bLines add: '  %r = load i64, ptr %sp, align 8'.
+					dropN := 1 ].
+			off := LLVMPass2HoleHelpers
+				       emitImm64SignedInto: bLines
+				       tg: tg
+				       target: target
+				       name: 'imm0'.
+			argKind = 'imm'
+				ifTrue: [ aV := off ]
+				ifFalse: [
+					pA := tg next: 'pa'.
+					aV := tg next: 'av'.
+					bLines add: '  ' , pA , ' = getelementptr inbounds i8, ptr %fp, i64 ' , off.
+					bLines add: '  ' , aV , ' = load i64, ptr ' , pA , ', align 8' ] ].
+	bLines add: '  %rt = and i64 ' , rV , ', 7'.
+	xd := self
+		      emitDecodeNumber: rV
+		      tag: '%rt'
+		      prefix: 'x'
+		      failLabel: 'fb'
+		      nextLabel: 'dec_a'
+		      into: bLines.
+	argKind = 'imm'
+		ifTrue: [ "A 32-bit constant is always exact"
+			yd := '%y_d'.
+			bLines
+				add: '  %y_iv = ashr i64 ' , aV , ', 3';
+				add: '  %y_d = sitofp i64 %y_iv to double' ]
+		ifFalse: [
+			bLines add: '  %at = and i64 ' , aV , ', 7'.
+			yd := self
+				      emitDecodeNumber: aV
+				      tag: '%at'
+				      prefix: 'y'
+				      failLabel: 'fb'
+				      nextLabel: 'do_cmp'
+				      into: bLines ].
+	bLines
+		add: '  %res = fcmp ' , (self orderedFcmpPredicateFor: op) , ' double ' , xd , ', ' , yd;
+		add: '  %nsp = getelementptr inbounds i64, ptr %sp, i64 ' , dropN printString.
+	mode = 'push'
+		ifTrue: [ self emitPushBoolean: '%res' callingConvention: ccStr into: bLines ]
+		ifFalse: [
+			mode = 'jfalse'
+				ifTrue: [ bLines add: '  br i1 %res, label %do_fall, label %do_jmp' ]
+				ifFalse: [ bLines add: '  br i1 %res, label %do_jmp, label %do_fall' ].
+			bLines
+				add: 'do_jmp:';
+				add: '  %rjt = musttail call ' , ccStr
+					, 'i64 @__vm_hole_target(ptr %vm, ptr %ip, ptr %nsp, ptr %fp, i64 poison, i64 %method)';
+				add: '  ret i64 %rjt';
+				add: 'do_fall:';
+				add: '  %rft = musttail call ' , ccStr
+					, 'i64 @__vm_hole_fallthrough(ptr %vm, ptr %ip, ptr %nsp, ptr %fp, i64 poison, i64 %method)';
+				add: '  ret i64 %rft' ].
+	bLines add: 'fb:'.
+	argKind = 'stack'
+		ifTrue: [
+			fbSp := '%sp'.
+			cip := LLVMPass2HoleHelpers emitCurIpInto: bLines tg: tg target: target ]
+		ifFalse: [
+			fbSp := '%sp_a'.
+			inTos = 1 ifTrue: [
+				bLines
+					add: '  %sp_r = getelementptr inbounds i64, ptr %sp, i64 -1';
+					add: '  store i64 ' , rV , ', ptr %sp_r, align 8' ].
+			bLines
+				add: '  %sp_a = getelementptr inbounds i64, ptr %sp, i64 '
+					, (inTos + 1) negated printString;
+				add: '  store i64 ' , aV , ', ptr %sp_a, align 8'.
+			cip := LLVMPass2HoleHelpers
+				       emitCurIpInto: bLines
+				       tg: tg
+				       target: target
+				       holeName: 'imm1' ].
+	LLVMPass2HoleHelpers
+		emitIndirectTailThunkInto: bLines
+		tg: tg
+		cc: ccStr
+		thunkHole: ((argKind = 'stack' and: [ inTos = 1 ])
+				 ifTrue: [ '@__vm_hole_thunk_arith_mixed_s1' ]
+				 ifFalse: [ '@__vm_hole_thunk_arith_mixed_s0' ])
+		ip: cip
+		sp: fbSp
+		fp: '%fp'
+		tos: ((argKind = 'stack' and: [ inTos = 1 ])
+				 ifTrue: [ '%tos' ]
+				 ifFalse: [ '0' ])
+		method: '%method'.
+	bLines add: '}'.
+	^ String lf join: bLines
+]
+
+{ #category : 'private' }
+LLVMPass2CmpAndReturnStencils class >> emitPushBoolean: i1Name callingConvention: ccStr into: bLines [
+	"Continue at the next bytecode with true or false in TOS and %nsp as the stack pointer."
+
+	bLines
+		add: '  %p_t = getelementptr inbounds i8, ptr %vm, i64 '
+			, LLVMHotStateOffsets offTrue printString;
+		add: '  %tv = load i64, ptr %p_t, align 8';
+		add: '  %p_f = getelementptr inbounds i8, ptr %vm, i64 '
+			, LLVMHotStateOffsets offFalse printString;
+		add: '  %fv = load i64, ptr %p_f, align 8';
+		add: '  %bv = select i1 ' , i1Name , ', i64 %tv, i64 %fv';
+		add: '  %rft = musttail call ' , ccStr
+			, 'i64 @__vm_hole_fallthrough(ptr %vm, ptr %ip, ptr %nsp, ptr %fp, i64 %bv, i64 %method)';
+		add: '  ret i64 %rft'
 ]
 
 { #category : 'emitting' }
@@ -811,4 +1083,15 @@ LLVMPass2CmpAndReturnStencils class >> emitReturnSlowStencilNamed: stencilName c
 		into: bLines.
 	bLines add: '}'.
 	^ String lf join: bLines
+]
+
+{ #category : 'private' }
+LLVMPass2CmpAndReturnStencils class >> orderedFcmpPredicateFor: op [
+	"Ordered predicates: any comparison with NaN is false."
+
+	op = 'lt' ifTrue: [ ^ 'olt' ].
+	op = 'gt' ifTrue: [ ^ 'ogt' ].
+	op = 'le' ifTrue: [ ^ 'ole' ].
+	op = 'ge' ifTrue: [ ^ 'oge' ].
+	self error: 'Unknown comparison: ' , op printString
 ]

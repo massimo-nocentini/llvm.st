@@ -7,7 +7,7 @@ SUnit test suite for `LLVMPass2StencilCompiler` and `LLVMPass2CanonicalLowerer`:
 - All returning, void, and terminating `@vm_*` canonical intrinsics;
 - Strict Copy-and-Patch W^X and stack invariants (zero raw heap oops and zero non-RSB C ABI calls inside every `@stencil_*` function);
 - Incremental UTF-8 LF file emission (`compileCanonicalFile:target:to:`);
-- Full `canonical.ll` compilation across all 425 canonical stencil specs for both `x86_64` and `aarch64` when `PHARO_VM_REPO_ROOT` points to a `pharo-vm` checkout containing `canonical.ll`.
+- Full `canonical.ll` compilation across all 403 canonical stencil specs for both `x86_64` and `aarch64` when `PHARO_VM_REPO_ROOT` points to a `pharo-vm` checkout containing `canonical.ll`.
 "
 Class {
 	#name : 'LLVMPass2StencilCompilerTest',
@@ -522,13 +522,18 @@ LLVMPass2StencilCompilerTest >> testBuildStencilSpecsCountAndStructure [
 
 	| specs names byName |
 	specs := LLVMPass2StencilCompiler buildStencilSpecs.
-	self assert: specs size equals: 425.
+	self assert: specs size equals: 403.
 
 	names := specs collect: [ :sp | sp at: #name ].
-	self assert: names asSet size equals: 425.
+	self assert: names asSet size equals: 403.
 
-	byName := Dictionary new: 425.
+	byName := Dictionary new: 403.
 	specs do: [ :sp | byName at: (sp at: #name) put: sp ].
+
+	"Resume points of a fused compare+jump take the Boolean in State 1 only"
+	#( 'jump_true_cold_s1' 'jump_false_cold_s1' ) do: [ :name | self assert: (byName includesKey: name) ].
+	#( 'jump_true_cold_s0' 'jump_false_cold_s0' 'send_lt_s1' 'fused_lt_jfalse_cold_s1' ) do: [ :name |
+		self deny: (byName includesKey: name) ].
 
 	self assert: ((byName at: 'push_ivar_0_s0') at: #fixedSlot) equals: 0.
 	self assert: ((byName at: 'push_ivar_15_s1') at: #fixedSlot) equals: 15.
@@ -715,8 +720,8 @@ LLVMPass2StencilCompilerTest >> testFullCanonicalLlCompilationWhenPharoVmRepoPre
 	x64Defs := x64Ir lines count: [ :ln | ln beginsWith: 'define dso_local ghccc i64 @stencil_' ].
 	a64Defs := a64Ir lines count: [ :ln |
 		           ln beginsWith: 'define dso_local preserve_nonecc i64 @stencil_' ].
-	self assert: x64Defs >= 425.
-	self assert: a64Defs >= 425.
+	self assert: x64Defs >= 403.
+	self assert: a64Defs >= 403.
 	self assert: x64Defs equals: a64Defs.
 
 	self assertZeroRawHeapOopsAndZeroNonRsbCCallsIn: x64Ir target: 'x86_64'.

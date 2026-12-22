@@ -751,11 +751,10 @@ LLVMPass2ArithAndCollectionStencils class >> emitFastSizeStencilNamed: stencilNa
 
 { #category : 'emitting' }
 LLVMPass2ArithAndCollectionStencils class >> emitFusedTempFloatColdStencilNamed: stencilName callingConvention: ccStr target: target kind: kind [
-	"Cold companion for fused_{add,sub}_temp_s1, fused_{le,lt}_temp_jfalse_s1, and
-	 fused_add_temps_store_s0: handles SmallFloat64 inline before falling back to
+	"Cold companion for fused_{add,sub}_temp_s1 and fused_add_temps_store_s0: handles SmallFloat64 inline before falling back to
 	 @__vm_hole_thunk_generic_s{0,1}."
 
-	| tg bLines o32 off0 o32b off1 pR rV pA aV fbTh fbTos notSfLbl fop spIdx cipM rsb fpred cip |
+	| tg bLines o32 off0 o32b off1 pR rV pA aV fbTh fbTos notSfLbl fop spIdx cipM rsb cip |
 	tg := LLVMTempNameGenerator prefix: 'ftf_' , stencilName , '_'.
 	bLines := OrderedCollection new: 120.
 	bLines add:
@@ -829,116 +828,99 @@ LLVMPass2ArithAndCollectionStencils class >> emitFusedTempFloatColdStencilNamed:
 		add: '  %a_bits = or i64 %a_lo, %a_hi';
 		add: '  %yd = bitcast i64 %a_bits to double'.
 
-	(#( 'add' 'sub' 'add_temps_store' ) includes: kind)
+	fop := kind = 'sub'
+		       ifTrue: [ 'fsub' ]
+		       ifFalse: [ 'fadd' ].
+	bLines
+		add: '  %res_d = ' , fop , ' double %xd, %yd';
+		add: '  %dbits = bitcast double %res_d to i64';
+		add: '  %dlo = shl i64 %dbits, 1';
+		add: '  %dhi = lshr i64 %dbits, 63';
+		add: '  %drot = or i64 %dlo, %dhi';
+		add: '  %disz = icmp ule i64 %drot, 1';
+		add: '  br i1 %disz, label %enc_z, label %enc_nz, !prof !1';
+		add: 'enc_z:';
+		add: '  %ez0 = shl i64 %drot, 3';
+		add: '  %ez = or i64 %ez0, 4';
+		add: '  br label %finish_sf';
+		add: 'enc_nz:';
+		add: '  %drot2 = sub i64 %drot, 8070450532247928832';
+		add: '  %dchk = add i64 %drot2, -2';
+		add: '  %dfits = icmp ult i64 %dchk, 2305843009213693950';
+		add: '  br i1 %dfits, label %enc_f, label %fb, !prof !0';
+		add: 'enc_f:';
+		add: '  %ef0 = shl i64 %drot2, 3';
+		add: '  %ef = or i64 %ef0, 4';
+		add: '  br label %finish_sf';
+		add: 'finish_sf:';
+		add: '  %sf_oop = phi i64 [ %ez, %enc_z ], [ %ef, %enc_f ]'.
+	kind = 'add_temps_store'
 		ifTrue: [
-			fop := kind = 'sub'
-				       ifTrue: [ 'fsub' ]
-				       ifFalse: [ 'fadd' ].
-			bLines
-				add: '  %res_d = ' , fop , ' double %xd, %yd';
-				add: '  %dbits = bitcast double %res_d to i64';
-				add: '  %dlo = shl i64 %dbits, 1';
-				add: '  %dhi = lshr i64 %dbits, 63';
-				add: '  %drot = or i64 %dlo, %dhi';
-				add: '  %disz = icmp ule i64 %drot, 1';
-				add: '  br i1 %disz, label %enc_z, label %enc_nz, !prof !1';
-				add: 'enc_z:';
-				add: '  %ez0 = shl i64 %drot, 3';
-				add: '  %ez = or i64 %ez0, 4';
-				add: '  br label %finish_sf';
-				add: 'enc_nz:';
-				add: '  %drot2 = sub i64 %drot, 8070450532247928832';
-				add: '  %dchk = add i64 %drot2, -2';
-				add: '  %dfits = icmp ult i64 %dchk, 2305843009213693950';
-				add: '  br i1 %dfits, label %enc_f, label %fb, !prof !0';
-				add: 'enc_f:';
-				add: '  %ef0 = shl i64 %drot2, 3';
-				add: '  %ef = or i64 %ef0, 4';
-				add: '  br label %finish_sf';
-				add: 'finish_sf:';
-				add: '  %sf_oop = phi i64 [ %ez, %enc_z ], [ %ef, %enc_f ]'.
-			kind = 'add_temps_store'
-				ifTrue: [
-					bLines add: '  store i64 %sf_oop, ptr ' , pR , ', align 8'.
-					bLines add:
-						'  %rft = musttail call ' , ccStr
-						, 'i64 @__vm_hole_fallthrough(ptr %vm, ptr %ip, ptr %sp, ptr %fp, i64 poison, i64 %method)' ]
-				ifFalse: [
-					bLines add:
-						'  %rft = musttail call ' , ccStr
-						, 'i64 @__vm_hole_fallthrough(ptr %vm, ptr %ip, ptr %sp, ptr %fp, i64 %sf_oop, i64 %method)' ].
-			bLines add: '  ret i64 %rft'.
-			(#( 'add' 'sub' ) includes: kind) ifTrue: [
-				spIdx := kind = 'add'
-					         ifTrue: [ 0 ]
-					         ifFalse: [ 1 ].
-				bLines
-					add: 'chk_ptr:';
-					add: '  %r_ptr = icmp eq i64 %rt, 0';
-					add: '  br i1 %r_ptr, label %ld_hdr, label %fb, !prof !0';
-					add: 'ld_hdr:';
-					add: '  %rp = inttoptr i64 ' , rV , ' to ptr';
-					add: '  %hdr = load i32, ptr %rp, align 4';
-					add: '  %ci = and i32 %hdr, 4194303';
-					add: '  %nf0 = icmp ne i32 %ci, 0';
-					add: '  %nf8 = icmp ne i32 %ci, 8';
-					add: '  %ok_m = and i1 %nf0, %nf8';
-					add: '  br i1 %ok_m, label %do_mega, label %fb, !prof !0';
-					add: 'do_mega:';
-					add: '  %sp_r = getelementptr inbounds i64, ptr %sp, i64 -1';
-					add: '  store i64 ' , rV , ', ptr %sp_r, align 8';
-					add: '  %sp_c = getelementptr inbounds i64, ptr %sp, i64 -2';
-					add: '  store i64 ' , aV , ', ptr %sp_c, align 8';
-					add: '  %p_s0 = getelementptr inbounds i8, ptr %vm, i64 '
-						, LLVMHotStateOffsets offJitScr0 printString;
-					add: '  %ci64 = zext i32 %ci to i64';
-					add: '  store i64 %ci64, ptr %p_s0, align 8';
-					add: '  %p_s1 = getelementptr inbounds i8, ptr %vm, i64 '
-						, LLVMHotStateOffsets offJitScr1 printString;
-					add: '  store ptr null, ptr %p_s1, align 8';
-					add: '  %p_spl = getelementptr inbounds i8, ptr %vm, i64 '
-						, LLVMHotStateOffsets offSplSels printString;
-					add: '  %spls = load i64, ptr %p_spl, align 8';
-					add: '  %splp = inttoptr i64 %spls to ptr';
-					add: '  %p_sel = getelementptr inbounds i8, ptr %splp, i64 '
-						, (8 + (spIdx * 16)) printString;
-					add: '  %sel = load i64, ptr %p_sel, align 8'.
-				cipM := LLVMPass2HoleHelpers
-					        emitCurIpInto: bLines
-					        tg: tg
-					        target: target
-					        holeName: 'caller_ip_off'.
-				rsb := LLVMPass2HoleHelpers
-					       emitRsbCallInto: bLines
-					       tg: tg
-					       target: target
-					       entryPtr: '@__vm_hole_thunk_mega_send_1'
-					       cip: cipM
-					       curSp: '%sp_c'
-					       rcvr: rV
-					       cm: '%sel'
-					       indirectReg: true.
-				bLines add:
-					'  %rmg = musttail call ' , ccStr
-					, 'i64 @__vm_hole_fallthrough(ptr %vm, ptr poison, ptr ' , (rsb at: 1)
-					, ', ptr ' , (rsb at: 2) , ', i64 ' , (rsb at: 3) , ', i64 '
-					, (rsb at: 4) , ')'.
-				bLines add: '  ret i64 %rmg' ] ]
+			bLines add: '  store i64 %sf_oop, ptr ' , pR , ', align 8'.
+			bLines add:
+				'  %rft = musttail call ' , ccStr
+				, 'i64 @__vm_hole_fallthrough(ptr %vm, ptr %ip, ptr %sp, ptr %fp, i64 poison, i64 %method)' ]
 		ifFalse: [
-			fpred := kind = 'le_jfalse'
-				         ifTrue: [ 'ugt' ]
-				         ifFalse: [ 'uge' ].
-			bLines
-				add: '  %take = fcmp ' , fpred , ' double %xd, %yd';
-				add: '  br i1 %take, label %do_jmp, label %do_fall';
-				add: 'do_jmp:';
-				add: '  %rjt = musttail call ' , ccStr
-					, 'i64 @__vm_hole_target(ptr %vm, ptr %ip, ptr %sp, ptr %fp, i64 poison, i64 %method)';
-				add: '  ret i64 %rjt';
-				add: 'do_fall:';
-				add: '  %rft = musttail call ' , ccStr
-					, 'i64 @__vm_hole_fallthrough(ptr %vm, ptr %ip, ptr %sp, ptr %fp, i64 poison, i64 %method)';
-				add: '  ret i64 %rft' ].
+			bLines add:
+				'  %rft = musttail call ' , ccStr
+				, 'i64 @__vm_hole_fallthrough(ptr %vm, ptr %ip, ptr %sp, ptr %fp, i64 %sf_oop, i64 %method)' ].
+	bLines add: '  ret i64 %rft'.
+	(#( 'add' 'sub' ) includes: kind) ifTrue: [
+		spIdx := kind = 'add'
+			         ifTrue: [ 0 ]
+			         ifFalse: [ 1 ].
+		bLines
+			add: 'chk_ptr:';
+			add: '  %r_ptr = icmp eq i64 %rt, 0';
+			add: '  br i1 %r_ptr, label %ld_hdr, label %fb, !prof !0';
+			add: 'ld_hdr:';
+			add: '  %rp = inttoptr i64 ' , rV , ' to ptr';
+			add: '  %hdr = load i32, ptr %rp, align 4';
+			add: '  %ci = and i32 %hdr, 4194303';
+			add: '  %nf0 = icmp ne i32 %ci, 0';
+			add: '  %nf8 = icmp ne i32 %ci, 8';
+			add: '  %ok_m = and i1 %nf0, %nf8';
+			add: '  br i1 %ok_m, label %do_mega, label %fb, !prof !0';
+			add: 'do_mega:';
+			add: '  %sp_r = getelementptr inbounds i64, ptr %sp, i64 -1';
+			add: '  store i64 ' , rV , ', ptr %sp_r, align 8';
+			add: '  %sp_c = getelementptr inbounds i64, ptr %sp, i64 -2';
+			add: '  store i64 ' , aV , ', ptr %sp_c, align 8';
+			add: '  %p_s0 = getelementptr inbounds i8, ptr %vm, i64 '
+				, LLVMHotStateOffsets offJitScr0 printString;
+			add: '  %ci64 = zext i32 %ci to i64';
+			add: '  store i64 %ci64, ptr %p_s0, align 8';
+			add: '  %p_s1 = getelementptr inbounds i8, ptr %vm, i64 '
+				, LLVMHotStateOffsets offJitScr1 printString;
+			add: '  store ptr null, ptr %p_s1, align 8';
+			add: '  %p_spl = getelementptr inbounds i8, ptr %vm, i64 '
+				, LLVMHotStateOffsets offSplSels printString;
+			add: '  %spls = load i64, ptr %p_spl, align 8';
+			add: '  %splp = inttoptr i64 %spls to ptr';
+			add: '  %p_sel = getelementptr inbounds i8, ptr %splp, i64 '
+				, (8 + (spIdx * 16)) printString;
+			add: '  %sel = load i64, ptr %p_sel, align 8'.
+		cipM := LLVMPass2HoleHelpers
+			        emitCurIpInto: bLines
+			        tg: tg
+			        target: target
+			        holeName: 'caller_ip_off'.
+		rsb := LLVMPass2HoleHelpers
+			       emitRsbCallInto: bLines
+			       tg: tg
+			       target: target
+			       entryPtr: '@__vm_hole_thunk_mega_send_1'
+			       cip: cipM
+			       curSp: '%sp_c'
+			       rcvr: rV
+			       cm: '%sel'
+			       indirectReg: true.
+		bLines add:
+			'  %rmg = musttail call ' , ccStr
+			, 'i64 @__vm_hole_fallthrough(ptr %vm, ptr poison, ptr ' , (rsb at: 1)
+			, ', ptr ' , (rsb at: 2) , ', i64 ' , (rsb at: 3) , ', i64 '
+			, (rsb at: 4) , ')'.
+		bLines add: '  ret i64 %rmg' ].
 
 	bLines add: 'fb:'.
 	cip := LLVMPass2HoleHelpers emitCurIpInto: bLines tg: tg target: target.

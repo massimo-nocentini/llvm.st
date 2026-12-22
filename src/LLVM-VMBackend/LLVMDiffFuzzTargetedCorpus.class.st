@@ -1,6 +1,6 @@
 "
 Pure-Smalltalk targeted Spur64 SistaV1 cross-tier differential fuzzing corpus,
-porting all 74 high-bug-yield edge-case tests and the Smalltalk batch setup
+porting all 76 high-bug-yield edge-case tests and the Smalltalk batch setup
 prelude from `src/llvmir/tools/diff_fuzz.py`.
 
 Covers read-only/immutability/OOB fast paths, subclasses overriding AOT-compiled
@@ -638,6 +638,120 @@ LLVMDiffFuzzTargetedCorpus >> addFloatMixedCasesTo: cases [
                 out add: (c1 + c2 + c3 + c4) ] ].
         ^ out asArray'
 		iters: 25
+		to: cases.
+	self
+		addCaseId: 't18b_mixed_smi_float_all_compare_shapes'
+		category: 'float_mixed'
+		body: '
+        | vals out |
+        vals := { 0. 1. -1. 2. 100. SmallInteger maxVal. SmallInteger minVal. (1 bitShift: 53) - 1. (1 bitShift: 53) negated.
+            0.0. -0.0. 1.0. 1.5. -1.0. 99.5. 1.0e300. -1.0e300. Float fminDenormalized. Float nan. Float infinity. Float negativeInfinity. 1/2 }.
+        out := OrderedCollection new.
+        vals do: [ :a |
+            | bits |
+            bits := 0.
+            a < 0 ifTrue: [ bits := bits + 1 ].
+            a <= 0 ifTrue: [ bits := bits + 2 ].
+            a > 0 ifTrue: [ bits := bits + 4 ].
+            a >= 0 ifTrue: [ bits := bits + 8 ].
+            a = 0 ifTrue: [ bits := bits + 16 ].
+            a ~= 0 ifTrue: [ bits := bits + 32 ].
+            a < 1 ifTrue: [ bits := bits + 64 ].
+            a <= 1 ifTrue: [ bits := bits + 128 ].
+            a > 1 ifTrue: [ bits := bits + 256 ].
+            a >= 1 ifTrue: [ bits := bits + 512 ].
+            a = 1 ifTrue: [ bits := bits + 1024 ].
+            a ~= 1 ifTrue: [ bits := bits + 2048 ].
+            a < -1 ifTrue: [ bits := bits + 4096 ].
+            a <= -1 ifTrue: [ bits := bits + 8192 ].
+            a > -1 ifTrue: [ bits := bits + 16384 ].
+            a >= -1 ifTrue: [ bits := bits + 32768 ].
+            a = -1 ifTrue: [ bits := bits + 65536 ].
+            a ~= -1 ifTrue: [ bits := bits + 131072 ].
+            a < 100 ifTrue: [ bits := bits + 262144 ].
+            a <= 100 ifTrue: [ bits := bits + 524288 ].
+            a > 100 ifTrue: [ bits := bits + 1048576 ].
+            a >= 100 ifTrue: [ bits := bits + 2097152 ].
+            a = 100 ifTrue: [ bits := bits + 4194304 ].
+            a ~= 100 ifTrue: [ bits := bits + 8388608 ].
+            out add: bits.
+            vals do: [ :b |
+                | t v |
+                t := b.
+                v := 0.
+                a < b ifTrue: [ v := v + 1 ].
+                a <= b ifTrue: [ v := v + 2 ].
+                a > b ifTrue: [ v := v + 4 ].
+                a >= b ifTrue: [ v := v + 8 ].
+                a = b ifTrue: [ v := v + 16 ].
+                a ~= b ifTrue: [ v := v + 32 ].
+                a < t ifFalse: [ v := v + 64 ].
+                a <= t ifFalse: [ v := v + 128 ].
+                a > t ifFalse: [ v := v + 256 ].
+                a >= t ifFalse: [ v := v + 512 ].
+                a = t ifFalse: [ v := v + 1024 ].
+                a ~= t ifFalse: [ v := v + 2048 ].
+                (a < b) == true ifTrue: [ v := v + 4096 ].
+                (a <= b) == true ifTrue: [ v := v + 8192 ].
+                (a > b) == true ifTrue: [ v := v + 16384 ].
+                (a >= b) == true ifTrue: [ v := v + 32768 ].
+                (a = b) == true ifTrue: [ v := v + 65536 ].
+                (a ~= b) == true ifTrue: [ v := v + 131072 ].
+                out add: v ] ].
+        ^ out asArray'
+		iters: 20
+		to: cases.
+	self
+		addCaseId: 't18c_mixed_compare_beyond_exact_doubles'
+		category: 'float_mixed'
+		body: '
+        | vals out |
+        vals := { (1 bitShift: 53) - 1. 1 bitShift: 53. (1 bitShift: 53) + 1. ((1 bitShift: 53) + 1) negated. (1 bitShift: 54) + 1.
+            SmallInteger maxVal. SmallInteger minVal. SmallInteger maxVal - 1. 1 bitShift: 60.
+            (1 bitShift: 53) asFloat. (1 bitShift: 53) asFloat negated. (1 bitShift: 54) asFloat. 2.0 raisedTo: 60. (2.0 raisedTo: 60) negated. 9007199254740994.0. Float nan }.
+        out := OrderedCollection new.
+        vals do: [ :a |
+            | bits |
+            bits := 0.
+            a < 9007199254740993 ifTrue: [ bits := bits + 1 ].
+            a <= 9007199254740993 ifTrue: [ bits := bits + 2 ].
+            a > 9007199254740993 ifTrue: [ bits := bits + 4 ].
+            a >= 9007199254740993 ifTrue: [ bits := bits + 8 ].
+            a = 9007199254740993 ifTrue: [ bits := bits + 16 ].
+            a ~= 9007199254740993 ifTrue: [ bits := bits + 32 ].
+            a < -9007199254740993 ifTrue: [ bits := bits + 64 ].
+            a <= -9007199254740993 ifTrue: [ bits := bits + 128 ].
+            a > -9007199254740993 ifTrue: [ bits := bits + 256 ].
+            a >= -9007199254740993 ifTrue: [ bits := bits + 512 ].
+            a = -9007199254740993 ifTrue: [ bits := bits + 1024 ].
+            a ~= -9007199254740993 ifTrue: [ bits := bits + 2048 ].
+            out add: bits.
+            vals do: [ :b |
+                | t v |
+                t := b.
+                v := 0.
+                a < b ifTrue: [ v := v + 1 ].
+                a <= b ifTrue: [ v := v + 2 ].
+                a > b ifTrue: [ v := v + 4 ].
+                a >= b ifTrue: [ v := v + 8 ].
+                a = b ifTrue: [ v := v + 16 ].
+                a ~= b ifTrue: [ v := v + 32 ].
+                a < t ifFalse: [ v := v + 64 ].
+                a <= t ifFalse: [ v := v + 128 ].
+                a > t ifFalse: [ v := v + 256 ].
+                a >= t ifFalse: [ v := v + 512 ].
+                a = t ifFalse: [ v := v + 1024 ].
+                a ~= t ifFalse: [ v := v + 2048 ].
+                (a < b) == true ifTrue: [ v := v + 4096 ].
+                (a <= b) == true ifTrue: [ v := v + 8192 ].
+                (a > b) == true ifTrue: [ v := v + 16384 ].
+                (a >= b) == true ifTrue: [ v := v + 32768 ].
+                (a = b) == true ifTrue: [ v := v + 65536 ].
+                (a ~= b) == true ifTrue: [ v := v + 131072 ].
+                out add: v ] ].
+        ^ out asArray'
+		iters: 20
+		stackOracleOnly: true
 		to: cases.
 	self
 		addCaseId: 't19_non_boolean_eq_mustBeBoolean'
@@ -1682,7 +1796,7 @@ LLVMDiffFuzzTargetedCorpus >> bodyForT35LongForwardBackwardJumps [
 LLVMDiffFuzzTargetedCorpus >> buildTargetedCases [
 
 	| cases |
-	cases := OrderedCollection new: 74.
+	cases := OrderedCollection new: 76.
 	self
 		addReadonlyFastpathCasesTo: cases;
 		addAotSubclassCasesTo: cases;

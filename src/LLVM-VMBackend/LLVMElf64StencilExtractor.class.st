@@ -338,10 +338,6 @@ LLVMElf64StencilExtractor class >> coldFallbackFusedNames [
 		  'stencil_fused_sub_two_s1'
 		  'stencil_fused_add_imm_s0'
 		  'stencil_fused_add_imm_s1'
-		  'stencil_fused_lt_imm_jfalse_s0'
-		  'stencil_fused_lt_imm_jfalse_s1'
-		  'stencil_fused_le_imm_jfalse_s0'
-		  'stencil_fused_le_imm_jfalse_s1'
 		  'stencil_fused_add1_temp_store_s0'
 		  'stencil_fused_sub1_temp_store_s0'
 		  'stencil_fused_is_nil_jfalse_s0'
@@ -576,6 +572,10 @@ LLVMElf64StencilExtractor class >> inlineColdFusedNames [
 		  'stencil_fused_sub_temp_s1'
 		  'stencil_fused_le_temp_jfalse_s1'
 		  'stencil_fused_lt_temp_jfalse_s1'
+		  'stencil_fused_le_imm_jfalse_s0'
+		  'stencil_fused_le_imm_jfalse_s1'
+		  'stencil_fused_lt_imm_jfalse_s0'
+		  'stencil_fused_lt_imm_jfalse_s1'
 		  'stencil_fused_add_temps_store_s0'
 	  )
 ]

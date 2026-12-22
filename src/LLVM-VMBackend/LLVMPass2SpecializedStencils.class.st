@@ -228,7 +228,7 @@ LLVMPass2SpecializedStencils class >> emitAllForTarget: targetString callingConv
 					 valKind: vkind
 					 inTos: s) ] ].
 
-	"10. SmallFloat64 cold companions for fused FP-temp arithmetic & comparisons"
+	"10. SmallFloat64 cold companions for fused FP-temp arithmetic"
 	partsOrderedCollection
 		add: (LLVMPass2ArithAndCollectionStencils
 				 emitFusedTempFloatColdStencilNamed: 'fused_add_temp_cold_s1'
@@ -241,22 +241,13 @@ LLVMPass2SpecializedStencils class >> emitAllForTarget: targetString callingConv
 				 target: targetString
 				 kind: 'sub');
 		add: (LLVMPass2ArithAndCollectionStencils
-				 emitFusedTempFloatColdStencilNamed: 'fused_le_temp_jfalse_cold_s1'
-				 callingConvention: ccStr
-				 target: targetString
-				 kind: 'le_jfalse');
-		add: (LLVMPass2ArithAndCollectionStencils
-				 emitFusedTempFloatColdStencilNamed: 'fused_lt_temp_jfalse_cold_s1'
-				 callingConvention: ccStr
-				 target: targetString
-				 kind: 'lt_jfalse');
-		add: (LLVMPass2ArithAndCollectionStencils
 				 emitFusedTempFloatColdStencilNamed: 'fused_add_temps_store_cold_s0'
 				 callingConvention: ccStr
 				 target: targetString
 				 kind: 'add_temps_store').
 
-	"11. Fast SmallInt-only split stencils for fused <, >, <=, >= + jfalse/jtrue"
+	"11. Fast SmallInt-only split stencils for <, >, <=, >= (pushed, + jfalse, + jtrue) and their
+	 cold companions, which compare SmallIntegers with Floats"
 	#(
 		#( 'lt' 'sge' 'slt' )
 		#( 'gt' 'sle' 'sgt' )
@@ -280,7 +271,51 @@ LLVMPass2SpecializedStencils class >> emitAllForTarget: targetString callingConv
 							 'fused_' , op , '_jtrue_fast_s' , s printString
 						 callingConvention: ccStr
 						 inTos: s
-						 icmpPred: jtPred) ] ].
+						 icmpPred: jtPred);
+				add: (LLVMPass2CmpAndReturnStencils
+						 emitFastOrdPushStencilNamed:
+							 'send_' , op , '_fast_s' , s printString
+						 callingConvention: ccStr
+						 inTos: s
+						 icmpPred: jtPred).
+			#(
+				#( 'send_' '' 'push' )
+				#( 'fused_' '_jfalse' 'jfalse' )
+				#( 'fused_' '_jtrue' 'jtrue' )
+			) do: [ :form |
+				partsOrderedCollection add:
+					(LLVMPass2CmpAndReturnStencils
+						 emitNumericOrdColdStencilNamed:
+							 form first , op , form second , '_cold_s' , s printString
+						 callingConvention: ccStr
+						 target: targetString
+						 op: op
+						 mode: form third
+						 argument: 'stack'
+						 inTos: s) ] ] ].
+
+	"11b. The same cold companions for a constant or temporary argument (`x < 1 ifTrue:`, `x <= size ifTrue:`)"
+	#( 'lt' 'le' ) do: [ :op |
+		#( 0 1 ) do: [ :s |
+			partsOrderedCollection add:
+				(LLVMPass2CmpAndReturnStencils
+					 emitNumericOrdColdStencilNamed:
+						 'fused_' , op , '_imm_jfalse_cold_s' , s printString
+					 callingConvention: ccStr
+					 target: targetString
+					 op: op
+					 mode: 'jfalse'
+					 argument: 'imm'
+					 inTos: s) ].
+		partsOrderedCollection add:
+			(LLVMPass2CmpAndReturnStencils
+				 emitNumericOrdColdStencilNamed: 'fused_' , op , '_temp_jfalse_cold_s1'
+				 callingConvention: ccStr
+				 target: targetString
+				 op: op
+				 mode: 'jfalse'
+				 argument: 'temp'
+				 inTos: 1) ].
 
 	"12. Fused pushIvar(0..15) + 0-arg PIC send (`self ivar msg`)"
 	#( 0 1 ) do: [ :s |
