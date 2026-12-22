@@ -82,7 +82,9 @@ LLVMOrcEngine class >> default [
 { #category : 'class initialization' }
 LLVMOrcEngine class >> initialize [
 
-	SessionManager default registerSystemClassNamed: self name
+	SessionManager default registerSystemClassNamed: self name.
+	"The default engine of an image that loaded an older version still holds the old default of autoPromoteAdaptive (true)."
+	Default ifNotNil: [ :eng | eng disableAutoPromoteAdaptive ]
 ]
 
 { #category : 'accessing' }
@@ -368,16 +370,20 @@ LLVMOrcEngine >> adaptiveTelemetryReportTop: maxCount minScore: minScore [
 
 { #category : 'accessing' }
 LLVMOrcEngine >> autoPromoteAdaptive [
-	"Answer whether zero-pragma adaptive Tier-3 promotion from Pass 2 telemetry is enabled (default true; opt-out via #autoPromoteAdaptive: false or PHARO_LLVM_ORC_ADAPTIVE=0)."
+	"Answer whether the idle worker may promote hot methods without a pragma from Pass 2 telemetry. The default is false, because this makes many workloads slower: opt in via #enableAutoPromoteAdaptive or PHARO_LLVM_ORC_ADAPTIVE=1. PHARO_LLVM_ORC_ADAPTIVE, when set to a recognised value, wins over the setter in both directions."
 
 	self isAdaptiveDisabledByEnvironment ifTrue: [ ^ false ].
-	^ autoPromoteAdaptive ifNil: [ true ]
+	self isAdaptiveEnabledByEnvironment ifTrue: [ ^ true ].
+	^ autoPromoteAdaptive == true
 ]
 
 { #category : 'accessing' }
 LLVMOrcEngine >> autoPromoteAdaptive: aBoolean [
+	"Set whether the idle worker runs the adaptive promotion poll. Wake a worker that is already running: while this is off it sleeps until a method is queued, so it would not notice the change."
 
-	autoPromoteAdaptive := aBoolean == true
+	autoPromoteAdaptive := aBoolean == true.
+	autoPromoteAdaptive ifTrue: [
+		(self lock critical: [ tierUpWakeSemaphore ]) ifNotNil: [ :sem | sem signal ] ]
 ]
 
 { #category : 'controlling' }
@@ -388,6 +394,7 @@ LLVMOrcEngine >> disableAutoPromoteAdaptive [
 
 { #category : 'controlling' }
 LLVMOrcEngine >> enableAutoPromoteAdaptive [
+	"Opt in to adaptive promotion. It runs in the idle worker, so it also needs #enable and #enableAutoCompileOnIdle (interactive Batteries sessions do both at startup). Explicit calls such as #promoteAdaptiveHotMethods do not depend on this setting."
 
 	self autoPromoteAdaptive: true
 ]
@@ -1469,7 +1476,7 @@ LLVMOrcEngine >> initialize [
 	installsInFlight := 0.
 	cachedTelemetrySupported := nil.
 	cachedTelemetrySession := nil.
-	autoPromoteAdaptive := true.
+	autoPromoteAdaptive := false.
 	adaptiveMinScore := 32.
 	adaptiveBatchSize := 8.
 	adaptiveOptLevel := 2.
@@ -1649,6 +1656,13 @@ LLVMOrcEngine >> environmentVariableNamed: aNameString [
 LLVMOrcEngine >> isAdaptiveDisabledByEnvironment [
 
 	^ #( '0' 'false' 'off' 'no' ) includes:
+		  (self environmentVariableNamed: 'PHARO_LLVM_ORC_ADAPTIVE') asLowercase
+]
+
+{ #category : 'private' }
+LLVMOrcEngine >> isAdaptiveEnabledByEnvironment [
+
+	^ #( '1' 'true' 'on' 'yes' ) includes:
 		  (self environmentVariableNamed: 'PHARO_LLVM_ORC_ADAPTIVE') asLowercase
 ]
 

@@ -208,11 +208,16 @@ LLVMOrcAdaptiveTierUpTest >> testAdaptiveEnvOptOut [
 	eng := self newMockTelemetryEngine.
 	eng mockHotTuples: { (self tupleForMethod: hotCm score: 120 osr: 4 sites: 2 mono: 2 poly: 0) }.
 
-	"Default is true"
+	"Default is false: the idle worker promotes nothing"
+	self deny: eng autoPromoteAdaptive.
+	self assert: (eng statusReport includesSubstring: 'autoPromoteAdaptive: false').
+	eng idleWorkerStep.
+	self assert: eng mockCompileLog isEmpty.
+
+	"Explicit setter opt-in, then opt-out"
+	eng autoPromoteAdaptive: true.
 	self assert: eng autoPromoteAdaptive.
 	self assert: (eng statusReport includesSubstring: 'autoPromoteAdaptive: true').
-
-	"Explicit setter opt-out"
 	eng autoPromoteAdaptive: false.
 	self deny: eng autoPromoteAdaptive.
 	self assert: (eng statusReport includesSubstring: 'autoPromoteAdaptive: false').
@@ -231,10 +236,61 @@ LLVMOrcAdaptiveTierUpTest >> testAdaptiveEnvOptOut [
 		eng idleWorkerStep.
 		self assert: eng mockCompileLog isEmpty ].
 
-	"Clearing env var restores default true and allows idleWorkerStep to promote"
+	"Clearing env var restores the explicit opt-in and allows idleWorkerStep to promote"
 	self removeEnvVar: 'PHARO_LLVM_ORC_ADAPTIVE'.
 	self assert: eng autoPromoteAdaptive.
 	eng idleWorkerStep.
+	self assert: (eng mockCompileLog includes: hotCm)
+]
+
+{ #category : 'tests - unit' }
+LLVMOrcAdaptiveTierUpTest >> testAdaptiveEnvOptIn [
+	"PHARO_LLVM_ORC_ADAPTIVE=1 (and true/on/yes) turns adaptive promotion on over the default and over the setter; an unknown value changes nothing."
+
+	| eng cls hotCm |
+	cls := self newTempClassNamed: #LLVMOrcAdaptiveEnvOptInFixture.
+	cls compile: 'twice: n ^ n + n'.
+	hotCm := cls >> #twice:.
+	eng := self newMockTelemetryEngine.
+	eng mockHotTuples: { (self tupleForMethod: hotCm score: 120 osr: 4 sites: 2 mono: 2 poly: 0) }.
+
+	#( '1' ' 1 ' 'true' 'TRUE' 'on' 'yes' ) do: [ :val |
+		self setEnvVar: 'PHARO_LLVM_ORC_ADAPTIVE' to: val.
+		self assert: eng autoPromoteAdaptive ].
+	eng disableAutoPromoteAdaptive.
+	self assert: eng autoPromoteAdaptive.
+
+	self setEnvVar: 'PHARO_LLVM_ORC_ADAPTIVE' to: 'maybe'.
+	self deny: eng autoPromoteAdaptive.
+	eng idleWorkerStep.
+	self assert: eng mockCompileLog isEmpty.
+
+	self setEnvVar: 'PHARO_LLVM_ORC_ADAPTIVE' to: '1'.
+	eng idleWorkerStep.
+	self assert: (eng mockCompileLog includes: hotCm)
+]
+
+{ #category : 'tests - unit' }
+LLVMOrcAdaptiveTierUpTest >> testEnablingAdaptiveWakesRunningIdleWorker [
+	"With adaptive promotion off, the idle worker sleeps until a method is queued. Opting in must wake it."
+
+	| eng cls hotCm deadline |
+	cls := self newTempClassNamed: #LLVMOrcAdaptiveWakeFixture.
+	cls compile: 'thrice: n ^ n + n + n'.
+	hotCm := cls >> #thrice:.
+	eng := self newMockTelemetryEngine.
+	eng mockHotTuples: { (self tupleForMethod: hotCm score: 120 osr: 4 sites: 2 mono: 2 poly: 0) }.
+
+	eng enableAutoCompileOnIdleWithBudget: 2 delayMs: 5.
+	(Delay forMilliseconds: 100) wait.
+	self assert: eng mockHotCalls equals: 0.
+	self assert: eng mockCompileLog isEmpty.
+
+	eng enableAutoPromoteAdaptive.
+	deadline := Time millisecondClockValue + 5000.
+	[ (eng mockCompileLog includes: hotCm) or: [ Time millisecondClockValue > deadline ] ]
+		whileFalse: [ (Delay forMilliseconds: 10) wait ].
+	eng disableAutoCompileOnIdle.
 	self assert: (eng mockCompileLog includes: hotCm)
 ]
 
@@ -313,6 +369,8 @@ LLVMOrcAdaptiveTierUpTest >> testAdaptiveHotMethodSelectionFiltersIneligibleAndB
 		(self tupleForMethod: mFailing score: 140 osr: 0 sites: 1 mono: 1 poly: 0).
 		(self tupleForMethod: mAnon score: 130 osr: 0 sites: 0 mono: 0 poly: 0) }.
 
+	"Explicit promotion works with the default (adaptive promotion off)"
+	self deny: eng autoPromoteAdaptive.
 	summary1 := eng promoteAdaptiveHotMethods.
 	self assert: (summary1 at: #considered) equals: 6.
 	self assert: (summary1 at: #resolved) equals: 5.
@@ -331,7 +389,7 @@ LLVMOrcAdaptiveTierUpTest >> testAdaptiveHotMethodSelectionFiltersIneligibleAndB
 	"statusReport exposes telemetry & adaptive fields"
 	report := eng statusReport.
 	self assert: (report includesSubstring: 'telemetrySupported: true').
-	self assert: (report includesSubstring: 'autoPromoteAdaptive: true').
+	self assert: (report includesSubstring: 'autoPromoteAdaptive: false').
 	self assert: (report includesSubstring: 'adaptivePromotedCount: 1').
 	self assert: (report includesSubstring: 'adaptiveFailedCount: 3').
 
@@ -448,6 +506,7 @@ LLVMOrcAdaptiveTierUpTest >> testIdleWorkerDrainsExplicitQueueBeforeAdaptivePoll
 	eng := self newMockTelemetryEngine.
 	eng mockHotTuples: { (self tupleForMethod: mHot score: 90 osr: 1 sites: 1 mono: 1 poly: 0) }.
 	eng instVarNamed: #autoCompileOnIdle put: true.
+	eng enableAutoPromoteAdaptive.
 	eng enqueueForTierUp: mPragma.
 
 	"Step 1 drains explicit queue first and does NOT run adaptive poll yet"

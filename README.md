@@ -202,6 +202,19 @@ LLVMCompiler aotEligibilityFor: SmallInteger >> #+.
   - Sound Spur64 metadata (`!tbaa`, `!prof`, `!invariant.load`, `!range`, entry `@llvm.assume` alignment/nonnull, fine-grained `memory(...)` helper attributes).
 - **Wave 2B ORC latency & calling conventions (`LLVM-Orc`, `LLVM-AOT`, `LLVM-VMBackend`)**:
   - Custom trimmed `'spur64'` `PassBuilder` pipeline (1.16×–1.29× lower cold `-O3` compile latency), `HotColdSplitting`, Disk `ObjectCache` v3, `preserve_mostcc` on the 7 AOT-only cold helpers (`@llvmir_aot_abi_preserve_most_v1` handshake), and explicit widenable speculative guards (`@llvm.experimental.widenable.condition()` feeding `GuardWidening` + `LoopPredication`).
+- **Adaptive promotion is off by default (`LLVMOrcEngine`)**: the idle worker can also compile hot methods that carry no pragma, chosen from Pass 2 telemetry. It made 7 of 12 benchmarks slower, so it has to be turned on:
+
+```smalltalk
+LLVMOrcEngine default
+	enable;                     "activate the plugin"
+	enableAutoPromoteAdaptive;  "opt in; disableAutoPromoteAdaptive opts out again"
+	enableAutoCompileOnIdle.    "start the background worker that does the promotion"
+```
+
+  - Interactive Batteries sessions already enable the plugin and start the idle worker, so there `LLVMOrcEngine default enableAutoPromoteAdaptive` is enough. The choice is saved with the image.
+  - `PHARO_LLVM_ORC_ADAPTIVE=1` (`true`, `on`, `yes`) or `=0` (`false`, `off`, `no`) in the environment overrides the image setting for one session. It does not start the idle worker.
+  - The same setting covers the other steps of that background poll: the automatic `-O1`/`-O2` to `-O3` upgrade of installed methods, and the automatic compilation of FFI callouts.
+  - Not affected: `enable`, `compileAndInstall:` and its variants, `<llvmAot>` methods queued for the idle worker or compiled on load, and the explicit `promoteAdaptiveHotMethods` and `upgradeHotInstalledMethods`.
 - **`LLVM-Spec` X-Ray Tool (`Spec` / `SpecTests` groups)**:
   - `CompiledMethod` Inspector tabs (**`SistaV1 <-> LLVM IR`** split view + **`LLVM / ORC & PICs`** diagnostics with one-click Promote/Retire).
   - `LLVMWorkbenchPresenter` (**Hot Methods & PICs**, **Disk ObjectCache & Installed**, and **Pass 2 vs Live ORC A/B Benchmark**).
