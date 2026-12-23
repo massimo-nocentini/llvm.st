@@ -4,7 +4,7 @@ Adversarial runtime hardening stress suite for Pharo's Unified LLVM-IR VM
 Stage 3 SIMD primitives), replacing `src/llvmir/tools/stress_runtime.py`
 with zero Python dependency.
 
-Covers all 12 release-VM adversarial stress cases (`s1`..`s12`):
+Covers all 13 release-VM adversarial stress cases (`s1`..`s13`):
   1. `s1_fork_memfd_atfork_isolation`: real OS `fork()` from inside a hot
      JIT-compiled method + grandchild fork-of-fork + concurrent parent/child
      arena flush and dynamic recompilation.
@@ -35,6 +35,8 @@ Covers all 12 release-VM adversarial stress cases (`s1`..`s12`):
      dictionary (`run:with:in:`), sent from JIT code.
  12. `s12_aot_recursion_limit_jit_resume`: Pass 3 code at its recursion limit ends in a
      runtime operation that resumes in Pass 2 code.
+ 13. `s13_bitblt_count_of_empty_rectangle`: rule 32 of BitBlt on an empty rectangle, after a
+     count and a 32-bit copy that the VM does without the plugin.
 
 `LLVMIR_JIT_ARENA_KB` (see docs/LLVMIRInstructionRepresentation.md) makes the arena smaller,
 so that every case flushes it many times.
@@ -693,6 +695,35 @@ big := 2 raisedTo: 62.
 				self error: ''depth '' , depth printString , '' '' , op , '' '' , answer printString ] ] ] ].'
 ]
 
+{ #category : 'specs - cases' }
+LLVMRuntimeStressSuite >> caseS13BitBltCountOfEmptyRectangleSpec [
+	"Rule 32 answers the number of pixels that differ. The plugin did not reset the count for an
+	 empty rectangle, and the 32-bit copies of the VM do not reach the plugin."
+
+	^ self
+		  buildExactSpecNamed: 's13_bitblt_count_of_empty_rectangle'
+		  passToken: 'PASS_S13_BITBLT_EMPTY_COUNT'
+		  body: '| black count copy |
+black := (Form extent: 5 @ 1 depth: 1) fillBlack; yourself.
+count := [ :width |
+	(BitBlt toForm: black)
+		fillColor: (Bitmap with: 0);
+		destRect: (0 @ 0 extent: width @ 1);
+		combinationRule: 32;
+		copyBits ].
+copy := [
+	(BitBlt toForm: (Form extent: 9 @ 9 depth: 32))
+		sourceForm: (Form extent: 9 @ 9 depth: 32);
+		combinationRule: Form over;
+		destRect: (0 @ 0 extent: 9 @ 9);
+		copyBits ].
+1 to: 100 do: [ :i |
+	(count value: 5) = 5 ifFalse: [ self error: ''full '' , i printString ].
+	i even ifTrue: [ copy value ].
+	(count value: 0) = 0 ifFalse: [ self error: ''empty '' , i printString ].
+	(count value: 3) = 3 ifFalse: [ self error: ''part '' , i printString ] ].'
+]
+
 { #category : 'accessing' }
 LLVMRuntimeStressSuite >> caseSpecNamed: aString [
 
@@ -717,7 +748,8 @@ LLVMRuntimeStressSuite >> caseSpecs [
 			  nextPut: self caseS9BulkBecomeMethodAndClassSpec;
 			  nextPut: self caseS10ArenaFlushWithAotEntriesSpec;
 			  nextPut: self caseS11ObjectAsMethodSpec;
-			  nextPut: self caseS12AotRecursionLimitWithJitResumeSpec ]
+			  nextPut: self caseS12AotRecursionLimitWithJitResumeSpec;
+			  nextPut: self caseS13BitBltCountOfEmptyRectangleSpec ]
 ]
 
 { #category : 'private - specs' }
