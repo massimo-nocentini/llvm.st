@@ -101,7 +101,8 @@ LLVMModule >> addBranchWeightsLikely: trueWeight unlikely: falseWeight [
 
 { #category : 'metadata' }
 LLVMModule >> addLoopMetadataUnroll: unrollCountOrNil vectorize: vectorizeBool [
-	"Register an LLVM 23 distinct self-referencing loop metadata node `!N = distinct !{!N, ...}` and return N."
+	"Register an LLVM 23 distinct self-referencing loop metadata node `!N = distinct !{!N, ...}` and return N.
+	The vectorize hint is its name alone: LLVM 24 (the clang of Emscripten) refuses the form with `i1 true`."
 
 	| childIds |
 	childIds := OrderedCollection new.
@@ -111,7 +112,7 @@ LLVMModule >> addLoopMetadataUnroll: unrollCountOrNil vectorize: vectorizeBool [
 				 '!{!"llvm.loop.unroll.count", i32 ' , k asString , '}') ] ].
 	vectorizeBool == true ifTrue: [
 		childIds add: (self addMetadataNode:
-			 '!{!"llvm.loop.vectorize.enable", i1 true}') ].
+			 '!{!"llvm.loop.vectorize.enable"}') ].
 	^ context addMetadataNodeWithIdBlock: [ :loopId |
 		  String streamContents: [ :s |
 			  s

@@ -1465,7 +1465,7 @@ LLVMOrcLiveTest >> verifyM5ScaleF32On: obj inst: scaleInst [
 	self assert: scaleInst flags equals: 15.
 	scaleIr := scaleInst artifact irString.
 	self assert: (scaleIr includesSubstring: '!llvm.loop').
-	self assert: (scaleIr includesSubstring: '"llvm.loop.vectorize.enable", i1 true').
+	self assert: (scaleIr includesSubstring: '"llvm.loop.vectorize.enable"}').
 
 	#( 0 1 4 17 300 ) do: [ :n |
 		| xs out exp |
@@ -1507,7 +1507,7 @@ LLVMOrcLiveTest >> verifyM5SumBytesOn: obj inst: bytesInst [
 	self assert: bytesInst flags equals: 15.
 	bytesIr := bytesInst artifact irString.
 	self assert: (bytesIr includesSubstring: '!llvm.loop').
-	self assert: (bytesIr includesSubstring: '"llvm.loop.vectorize.enable", i1 true').
+	self assert: (bytesIr includesSubstring: '"llvm.loop.vectorize.enable"}').
 
 	#( 0 1 3 16 17 256 300 ) do: [ :n |
 		| ba refSum |
@@ -1718,7 +1718,7 @@ LLVMOrcLiveTest >> verifyM5SwapAndPinExclusionOn: cls obj: obj [
 	swapInst := self installMethod: (cls >> #swapF64:with:).
 	sendInst := self installMethod: (cls >> #sendHeavyLoop:).
 	self assert: swapInst flags equals: 15.
-	self assert: (swapInst artifact irString includesSubstring: '"llvm.loop.vectorize.enable", i1 true').
+	self assert: (swapInst artifact irString includesSubstring: '"llvm.loop.vectorize.enable"}').
 	self assert: (swapInst artifact irString includesSubstring: '_olatch').
 	self assert: (sendInst flags bitAnd: 8) equals: 0.
 

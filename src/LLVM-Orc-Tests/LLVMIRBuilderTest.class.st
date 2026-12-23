@@ -826,7 +826,7 @@ LLVMIRBuilderTest >> testBuilderVectorTypedMemoryIntrinsicsMetadataAndIndirectCa
 	self assert: (ir includesSubstring: ', !llvm.loop !3').
 	self assert: (ir includesSubstring: '!0 = !{!"branch_weights", i32 2000, i32 1}').
 	self assert: (ir includesSubstring: '!1 = !{!"llvm.loop.unroll.count", i32 4}').
-	self assert: (ir includesSubstring: '!2 = !{!"llvm.loop.vectorize.enable", i1 true}').
+	self assert: (ir includesSubstring: '!2 = !{!"llvm.loop.vectorize.enable"}').
 	self assert: (ir includesSubstring: '!3 = distinct !{!3, !1, !2}').
 
 	"Verify default IEEE -0.0 identity on vectorReduceFAdd:start: (float & double)"

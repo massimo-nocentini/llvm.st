@@ -1745,7 +1745,7 @@ LLVMAOTOfflineParityTest >> testM4IRGoldenAllTargetsLatchMetadataAndAliasGuards 
 		self assert: outerLatches isEmpty.
 		self assert: (ir includesSubstring: '!{!"llvm.loop.unroll.count", i32 1}').
 		self assert: (ir includesSubstring: '!{!"llvm.loop.unroll.count", i32 4}').
-		self assert: (ir includesSubstring: '!{!"llvm.loop.vectorize.enable", i1 true}').
+		self assert: (ir includesSubstring: '!{!"llvm.loop.vectorize.enable"}').
 
 		"C1 stack-alias & temp-alias post-safepoint / OSR re-guards"
 		fnC1s := funcs at: 'llvmir_aot_fn_m005_Bench_c1StackAlias'.
