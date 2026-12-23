@@ -181,7 +181,8 @@ LLVMIRVerifierSelfTests class >> buildMutationsForMode: mode options: opts irTex
 						'drop_pic_miss_out_entry_clear'.
 						'jit'.
 						(self dropPicMissOutEntryClearIn: jtxt).
-						'llvmir_rt_jit_pic_miss` missing `st->jitOutEntry = NULL;`' } ] ].
+						"(another clear follows, for multiple dispatch: the first one is what the returns need)"
+						'llvmir_rt_jit_pic_miss` executes `return` before clearing `st->jitOutEntry = NULL;`' } ] ].
 		^ mutations ].
 
 	mode = 'pass3-aot' ifTrue: [
