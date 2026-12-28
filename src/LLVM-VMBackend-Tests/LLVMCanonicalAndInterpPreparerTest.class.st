@@ -659,8 +659,7 @@ LLVMCanonicalAndInterpPreparerTest >> testPrepareSyntheticInterpJitAndAot [
 				 in: out)
 		equals: 2.
 	self assert: (out includesSubstring: (self joinLines: #(
-				 'llvmir_jit_flush_mega_cache();'
-				 '	llvmir_aot_clear_ksel();'
+				 'llvmir_aot_clear_ksel();'
 				 '	if (_theBecomeEffectsFlags != 0) {'
 				 '		llvmir_clean_closure_invalidate(1);'
 				 '		llvmir_jit_flush_all();' ))).
@@ -686,7 +685,10 @@ LLVMCanonicalAndInterpPreparerTest >> testPrepareSyntheticInterpJitOnly [
 	self assert: (out includesSubstring: 'llvmir_jit_on_scavenge();').
 	self assert: (out includesSubstring: 'llvmir_jit_flush_method(_oldMethod);').
 	self assert: (out includesSubstring: 'llvmir_jit_flush_selector(_selector);').
-	self assert: (out includesSubstring: 'llvmir_jit_flush_mega_cache();').
+	self assert: (out includesSubstring: (self joinLines: #(
+				 'if (_theBecomeEffectsFlags != 0) {'
+				 '		llvmir_clean_closure_invalidate(1);'
+				 '		llvmir_jit_flush_all();' ))).
 	self
 		assert: (LLVMInterpPreparer
 				 countOccurrencesOf: 'llvmir_jit_flush_method_on_write(_rcvr);'

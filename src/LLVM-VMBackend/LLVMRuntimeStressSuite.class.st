@@ -26,7 +26,7 @@ Covers all 13 release-VM adversarial stress cases (`s1`..`s13`):
   7. `s7_rsb_self_mutating_method_inval`: hot JIT method mutating its own next
      SistaV1 bytecode via primitive 61 (`CompiledMethod>>at:put:`) mid-frame.
   8. `s8_bytesymbol_pin_and_mega_cache`: `ByteSymbol>>pinInMemory`
-     (`postBecomeAction(0)`) + megamorphic cache invalidation without arena flush.
+     (`BecameSymbolFlag`) flushes the megamorphic cache; pinning plain data does not.
   9. `s9_bulk_become_method_and_class`: bulk `elementsForwardIdentityTo:copyHash:`
      on live class and `CompiledMethod` verified immediately before and after GC.
  10. `s10_arena_flush_with_aot_entries`: fills and flushes the Pass 2 code arena while

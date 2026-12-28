@@ -300,12 +300,13 @@ LLVMInterpPreparer class >> hookJitInvalidationInTail: tailString andBody: bodyS
 		        statement: String lf , String tab , 'llvmir_jit_flush_selector(_selector);'
 		        in: tail
 		        missingMessage: 'primitiveFlushCacheBySelector not found'.
-	becomeNew := 'llvmir_jit_flush_mega_cache();' , String lf
-	             , (aotBool
-			              ifTrue: [ String tab , 'llvmir_aot_clear_ksel();' , String lf ]
+	"Without flags the object was plain data, not a symbol, class, method or pointer object: the JIT caches
+	 do not refer to it. Every pinInMemory of a byte array comes here, so flush nothing for it."
+	becomeNew := (aotBool
+			              ifTrue: [ 'llvmir_aot_clear_ksel();' , String lf , String tab ]
 			              ifFalse: [ '' ])
 	             , (self joinLines: #(
-			                '	if (_theBecomeEffectsFlags != 0) {'
+			                'if (_theBecomeEffectsFlags != 0) {'
 			                '		llvmir_clean_closure_invalidate(1);'
 			                '		llvmir_jit_flush_all();' )).
 	tail := self
