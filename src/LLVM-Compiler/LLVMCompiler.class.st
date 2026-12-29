@@ -10,6 +10,7 @@ LLVMCompiler aotEligibilityFor: Integer >> #gcd:.
 LLVMCompiler aotAnnotatedMethods.
 LLVMCompiler jitAnnotatedMethods.
 LLVMCompiler inlineSelfAnnotatedMethods.
+LLVMCompiler callCCAnnotatedMethods.
 LLVMCompiler tailRecursiveAnnotatedMethods.
 LLVMCompiler recompileInlineSelfMethods.
 LLVMCompiler recompileInlineSelfMethodsInPackage: 'MyPackage'.
@@ -115,6 +116,22 @@ LLVMCompiler class >> exportAOTProfileTo: aFilePath [
 ]
 
 { #category : 'analysis' }
+LLVMCompiler class >> callCCAnnotatedMethods [
+	"Answer all installed local methods on registered classes and traits carrying a valid <llvmCallCC> pragma"
+
+	| result |
+	result := OrderedCollection new.
+	Smalltalk globals allClassesAndTraits do: [ :classOrTrait |
+		{ classOrTrait. classOrTrait classSide } do: [ :behavior |
+			behavior localMethods do: [ :method |
+				(LLVMCallCCPlugin isCallCCMethod: method) ifTrue: [
+					result add: method ] ] ] ].
+	^ result sorted: [ :a :b |
+		  (LLVMAOTProfileExporter methodDisplayNameFor: a)
+		  <= (LLVMAOTProfileExporter methodDisplayNameFor: b) ]
+]
+
+{ #category : 'analysis' }
 LLVMCompiler class >> coBootstrapSummary [
 	"Answer a Dictionary summarizing LLVMCompiler installation state and counts of installed <llvm*>-annotated local methods in the image."
 
@@ -123,6 +140,7 @@ LLVMCompiler class >> coBootstrapSummary [
 		  at: #aotMethodCount put: self aotAnnotatedMethods size;
 		  at: #jitMethodCount put: self jitAnnotatedMethods size;
 		  at: #inlineSelfMethodCount put: self inlineSelfAnnotatedMethods size;
+		  at: #callCCMethodCount put: self callCCAnnotatedMethods size;
 		  at: #tailRecursiveMethodCount put: self tailRecursiveAnnotatedMethods size;
 		  yourself
 ]
@@ -227,7 +245,7 @@ LLVMCompiler class >> jitHintsFor: aCompiledMethod [
 LLVMCompiler class >> plugins [
 	"Ordered list of all OpalCompiler AST plugins managed by llvm.st"
 
-	^ { LLVMInlineSelfPlugin. LLVMTailRecursionPlugin. LLVMGeneratorPlugin. LLVMAOTPragmaPlugin. LLVMJitPragmaPlugin }
+	^ { LLVMInlineSelfPlugin. LLVMCallCCPlugin. LLVMTailRecursionPlugin. LLVMGeneratorPlugin. LLVMAOTPragmaPlugin. LLVMJitPragmaPlugin }
 ]
 
 { #category : 'compiling' }
@@ -236,6 +254,9 @@ LLVMCompiler class >> recompileAnnotatedMethods [
 
 	| recompiled |
 	recompiled := OrderedCollection withAll: LLVMInlineSelfPlugin recompileInlineSelfMethods.
+	self
+		recompileRemainingTailRecursiveMethods: self callCCAnnotatedMethods
+		appendingTo: recompiled.
 	^ self
 		  recompileRemainingTailRecursiveMethods: self tailRecursiveAnnotatedMethods
 		  appendingTo: recompiled
@@ -255,7 +276,8 @@ LLVMCompiler class >> recompileAnnotatedMethodsInClass: aBehavior [
 	tailMethods := OrderedCollection new.
 	behaviors do: [ :behavior |
 		behavior localMethods do: [ :method |
-			((LLVMTailRecursionPlugin tailRecursiveModeForMethod: method) notNil
+			(((LLVMTailRecursionPlugin tailRecursiveModeForMethod: method) notNil
+				or: [ LLVMCallCCPlugin isCallCCMethod: method ])
 				and: [ method hasSourceCode ]) ifTrue: [
 				tailMethods add: method ] ] ].
 	^ self
@@ -279,7 +301,8 @@ LLVMCompiler class >> recompileAnnotatedMethodsInPackage: aPackageName [
 			 method hasSourceCode and: [
 				 method methodClass notNil and: [
 					 method origin == method methodClass and: [
-						 (LLVMTailRecursionPlugin tailRecursiveModeForMethod: method) notNil ] ] ] ])
+						 (LLVMTailRecursionPlugin tailRecursiveModeForMethod: method) notNil
+							 or: [ LLVMCallCCPlugin isCallCCMethod: method ] ] ] ] ])
 			ifTrue: [ tailMethods add: method ] ].
 	^ self
 		  recompileRemainingTailRecursiveMethods: (tailMethods sorted: [ :a :b |
