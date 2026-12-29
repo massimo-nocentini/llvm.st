@@ -91,6 +91,13 @@ LLVMCallCCPluginTest >> newNamedSubclassOf: aSuperclass named: aSymbol instVarNa
 	^ cls
 ]
 
+{ #category : 'helpers' }
+LLVMCallCCPluginTest >> skipUnlessCallCCRuns [
+	"The compiler plugin needs no delimcc.st, but a #callcc that it leaves alone does when it runs. The checks of the compiled code before this one have been made."
+
+	(BlockClosure canUnderstand: #callcc) ifFalse: [ self skip: '#callcc is from delimcc.st, which is not loaded' ]
+]
+
 { #category : 'running' }
 LLVMCallCCPluginTest >> setUp [
 
@@ -366,6 +373,7 @@ LLVMCallCCPluginTest >> testEscapingContinuationFallsBackToRuntimeDelimcc [
 		                   code literals includes: #callcc ].
 	self assert: callccSendCount equals: 1.
 
+	self skipUnlessCallCCRuns.
 	obj := cls new.
 	self assert: obj reentrantCounter equals: 3.
 	self assert: obj returnK equals: 70.
@@ -417,6 +425,7 @@ LLVMCallCCPluginTest >> testGlobalInstallUninstallAndDiscoveryAPIs [
 	LLVMCallCCPlugin uninstall.
 	self deny: LLVMCallCCPlugin isInstalled.
 	self assert: ((cls >> #early:) messages includes: #callcc).
+	self skipUnlessCallCCRuns.
 	self assert: (cls new early: -3) equals: -1
 ]
 
@@ -599,6 +608,7 @@ LLVMCallCCPluginTest >> testNonOptInMethodLeavesCallCCSendUntouched [
 	dec := LLVMSistaDecoder decodeMethod: cm.
 	self assert: dec usesClosures.
 	self assert: (cm messages includes: #callcc).
+	self skipUnlessCallCCRuns.
 	self assert: (cls new plainCallCC: -5) equals: -1.
 	self assert: (cls new plainCallCC: 5) equals: 6
 ]
@@ -774,6 +784,7 @@ LLVMCallCCPluginTest >> testThisContextInsideCallCCBodyPreservesRuntimeCallCC [
 	"First callcc uses thisContext so its #callcc send is preserved; second callcc is lowered"
 	self assert: (cm messages includes: #callcc).
 	self assert: (self compiledBlocksIn: cm) size equals: 1.
+	self skipUnlessCallCCRuns.
 	obj := cls new.
 	self assert: (obj mixedThisContext: -5) equals: 30.
 	self assert: (obj mixedThisContext: 7) equals: 17

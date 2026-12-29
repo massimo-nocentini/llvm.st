@@ -671,6 +671,10 @@ LLVMUFFIStubCompilerTest >> testSpeculativeCollectionHashAndEqualityIntrinsicsLi
 		engine enable.
 
 		inst := cls basicNew.
+		"The first compilation in a VM gets no call-site feedback, so that one is thrown away"
+		inst probeIdHash: cls.
+		engine compileAndInstall: cls >> #probeIdHash:.
+		engine retireAll.
 		freshObj := Object new.
 		freshObj identityHash.
 		longA := String new: 300 withAll: $x.
