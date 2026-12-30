@@ -524,12 +524,14 @@ LLVMFrontendPerformancePackTest >> testWorkstreamASharedHelpersAcrossAllSixEmitt
 		         compile.
 	wordAtCm := cls compiler
 		            source: 'wordAtFast: wa index: i
+	<llvmAot>
 	<llvmAotType: #wa as: #WordArray>
 	<llvmAotType: #i as: #SmallInteger>
 	^ wa at: i';
 		            compile.
 	ksCm := cls compiler
 		        source: 'knownByteAndBasic: ba words: wa idx: i
+	<llvmAot>
 	<llvmAotType: #ba as: #ByteArray>
 	<llvmAotType: #wa as: #WordArray>
 	<llvmAotType: #i as: #SmallInteger>
@@ -776,6 +778,7 @@ LLVMFrontendPerformancePackTest >> testWorkstreamB1LazyMethodLiteralTbaaAcrossAl
 		           compile.
 	ksCm := subCls compiler
 		        source: 'knownSendSelLoad: ba
+	<llvmAot>
 	<llvmAotType: #ba as: #ByteArray>
 	^ ba byteAt: 1';
 		        compile.
@@ -1853,9 +1856,10 @@ LLVMFrontendPerformancePackTest >> testTurn2ReviewL2LiveUpgradeNilIsUffiStubFall
 { #category : 'tests - turn 2 review hardening' }
 LLVMFrontendPerformancePackTest >> testTurn2ReviewL3NormalizeKnownSendOverrideNumericSymbolAndInvalidKeys [
 
-	| cls cm lowering pass norm ir |
+	| cls cm byteAtIdx byteAtKeySym lowering pass norm ir |
 	cls := self newTempClassNamed: #LLVMPack3L3KnownSendFixture slots: #(  ).
 	cls compile: 'manyLiterals: ba idx: i
+	<llvmAot>
 	<llvmAotType: #ba as: #ByteArray>
 	<llvmAotType: #i as: #SmallInteger>
 	| a b c d |
@@ -1866,12 +1870,15 @@ LLVMFrontendPerformancePackTest >> testTurn2ReviewL3NormalizeKnownSendOverrideNu
 	^ { a. b. c. d }'.
 	cm := cls >> #manyLiterals:idx:.
 	self assert: cm numLiterals - 2 >= 4.
+	byteAtIdx := (cm literals indexOf: #byteAt:) - 1.
+	self assert: byteAtIdx >= 3.
+	byteAtKeySym := byteAtIdx asString asSymbol.
 
 	lowering := LLVMAOTSliceLowering new.
 	lowering instVarNamed: #method put: cm.
 	pass := LLVMAOTSpecializationAndVectorPass on: lowering.
 	norm := pass normalizeKnownSendOverride: (Dictionary new
-			         at: #'3' put: #byteAt:;
+			         at: byteAtKeySym put: #byteAt:;
 			         at: '1' put: #basicAt:;
 			         at: 2 put: #min:;
 			         at: 'bad' put: #max:;
@@ -1880,8 +1887,8 @@ LLVMFrontendPerformancePackTest >> testTurn2ReviewL3NormalizeKnownSendOverrideNu
 			         at: '' put: #asFloat;
 			         at: true put: #bitXor:;
 			         yourself).
-	self assert: (norm includesKey: 3) description: 'Numeric Symbol #''3'' must normalize to index 3'.
-	self assert: (norm at: 3) equals: { #byteAt:. 0. 1 }.
+	self assert: (norm includesKey: byteAtIdx) description: 'Numeric Symbol key must normalize to its 0-based literal index'.
+	self assert: (norm at: byteAtIdx) equals: { #byteAt:. 0. 1 }.
 	self assert: (norm includesKey: 1) description: 'Numeric String ''1'' must normalize to index 1'.
 	self assert: (norm at: 1) equals: { #basicAt:. 1. 1 }.
 	self assert: (norm includesKey: 2) description: 'Integer 2 must normalize to index 2'.
@@ -1891,7 +1898,7 @@ LLVMFrontendPerformancePackTest >> testTurn2ReviewL3NormalizeKnownSendOverrideNu
 	"End-to-end lowering with numeric Symbol and non-digit Symbol override keys"
 	ir := (LLVMAOTSliceLowering new
 		       knownSendMapOverride: (Dictionary new
-				        at: #'3' put: #byteAt:;
+				        at: byteAtKeySym put: #byteAt:;
 				        at: #'at:' put: #sqrt;
 				        at: 'bad' put: #max:;
 				        yourself);
