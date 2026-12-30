@@ -12,7 +12,8 @@ Class {
 		'optLevel',
 		'session',
 		'isRetired',
-		'installedMethods'
+		'installedMethods',
+		'isUffiStub'
 	],
 	#category : 'LLVM-Orc',
 	#package : 'LLVM-Orc'
@@ -48,6 +49,13 @@ LLVMOrcCodeUnit >> handle [
 ]
 
 { #category : 'initialization' }
+LLVMOrcCodeUnit >> initialize [
+
+	super initialize.
+	isUffiStub := false
+]
+
+{ #category : 'initialization' }
 LLVMOrcCodeUnit >> initializeEngine: anEngine handle: handleInteger name: aNameString optLevel: optInteger [
 
 	engine := anEngine.
@@ -56,7 +64,26 @@ LLVMOrcCodeUnit >> initializeEngine: anEngine handle: handleInteger name: aNameS
 	optLevel := optInteger.
 	session := Smalltalk session.
 	isRetired := false.
+	isUffiStub := false.
 	installedMethods := OrderedCollection new
+]
+
+{ #category : 'testing' }
+LLVMOrcCodeUnit >> isUffiStub [
+
+	^ isUffiStub == true
+]
+
+{ #category : 'testing' }
+LLVMOrcCodeUnit >> isUffiStubOrNil [
+
+	^ isUffiStub
+]
+
+{ #category : 'accessing' }
+LLVMOrcCodeUnit >> isUffiStub: aBoolean [
+
+	isUffiStub := aBoolean == true
 ]
 
 { #category : 'accessing' }

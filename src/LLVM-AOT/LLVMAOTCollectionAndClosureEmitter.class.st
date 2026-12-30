@@ -357,15 +357,11 @@ LLVMAOTCollectionAndClosureEmitter >> emitCheckSmiValue: oopVal knownType: typeS
 { #category : 'private - collections' }
 LLVMAOTCollectionAndClosureEmitter >> emitCollectionLengthForType: typeStr header64: hdr64 numSlots: ns [
 
-	| b fsh odd |
-	(typeStr = 'Array' or: [ typeStr = 'Float64Array' ]) ifTrue: [ ^ ns ].
-	b := self builder.
-	fsh := b lshr: hdr64 by: (LLVMValue i64: LLVMAOTFrameModel spurFormatShift).
-	(typeStr = 'Float32Array' or: [ typeStr = 'WordArray' ]) ifTrue: [
-		odd := b and: fsh and: (LLVMValue i64: 1).
-		^ b sub: (b shl: ns by: (LLVMValue i64: 1)) and: odd ].
-	odd := b and: fsh and: (LLVMValue i64: 7).
-	^ b sub: (b shl: ns by: (LLVMValue i64: 3)) and: odd
+	^ LLVMAOTRuntimeABI
+		  emitSpurCollectionLengthForType: typeStr
+		  header64: hdr64
+		  numSlots: ns
+		  on: self builder
 ]
 
 { #category : 'private - heap' }
@@ -399,26 +395,26 @@ LLVMAOTCollectionAndClosureEmitter >> emitElementReadForType: typeStr objPtr: rP
 	b := self builder.
 	tbaaPay := self module tbaaSpurPayloadId.
 	typeStr = 'Array' ifTrue: [
-		ep := self emitScaledElementPtr: rPtr index0: idx0 shift: 3.
+		ep := LLVMAOTRuntimeABI emitSpurPayloadElementPtr: rPtr elementType: LLVMType i64 index0: idx0 on: b.
 		^ b load: LLVMType i64 from: ep align: 8 tbaa: tbaaPay ].
 	typeStr = 'ByteArray' ifTrue: [
 		| b8 |
-		ep := self emitScaledElementPtr: rPtr index0: idx0 shift: 0.
+		ep := LLVMAOTRuntimeABI emitSpurPayloadElementPtr: rPtr elementType: LLVMType i8 index0: idx0 on: b.
 		b8 := b load: LLVMType i8 from: ep align: 1 tbaa: tbaaPay.
 		^ self emitTaggedSmiFromRawI64: (b zext: b8 to: LLVMType i64) ].
 	typeStr = 'ByteString' ifTrue: [
 		| b8 |
-		ep := self emitScaledElementPtr: rPtr index0: idx0 shift: 0.
+		ep := LLVMAOTRuntimeABI emitSpurPayloadElementPtr: rPtr elementType: LLVMType i8 index0: idx0 on: b.
 		b8 := b load: LLVMType i8 from: ep align: 1 tbaa: tbaaPay.
 		^ self emitTaggedCharFromRawI64: (b zext: b8 to: LLVMType i64) ].
 	typeStr = 'WordArray' ifTrue: [
 		| w32 |
-		ep := self emitScaledElementPtr: rPtr index0: idx0 shift: 2.
+		ep := LLVMAOTRuntimeABI emitSpurPayloadElementPtr: rPtr elementType: LLVMType i32 index0: idx0 on: b.
 		w32 := b load: LLVMType i32 from: ep align: 4 tbaa: tbaaPay.
 		^ self emitTaggedSmiFromRawI64: (b zext: w32 to: LLVMType i64) ].
 	typeStr = 'Float32Array' ifTrue: [
 		| f32 f64 |
-		ep := self emitScaledElementPtr: rPtr index0: idx0 shift: 2.
+		ep := LLVMAOTRuntimeABI emitSpurPayloadElementPtr: rPtr elementType: LLVMType float index0: idx0 on: b.
 		f32 := b load: LLVMType float from: ep align: 4 tbaa: tbaaPay.
 		f64 := b fpext: f32 to: LLVMType double.
 		^ LLVMAOTRuntimeABI
@@ -427,7 +423,7 @@ LLVMAOTCollectionAndClosureEmitter >> emitElementReadForType: typeStr objPtr: rP
 			  value: f64
 			  zeroOkBranchHint: nil
 			  failBlock: failBlk ].
-	ep := self emitScaledElementPtr: rPtr index0: idx0 shift: 3.
+	ep := LLVMAOTRuntimeABI emitSpurPayloadElementPtr: rPtr elementType: LLVMType double index0: idx0 on: b.
 	^ LLVMAOTRuntimeABI
 		  emitEncodeSmallFloat64On: b
 		  function: self function
@@ -452,7 +448,7 @@ LLVMAOTCollectionAndClosureEmitter >> emitElementWriteArrayOop: rcvrOop ptr: rPt
 	stBlk := self function appendBlock: 'ap_arr_st'.
 	b condBrUnlikely: wbNeeded trueBlock: failBlk falseBlock: stBlk.
 	b positionAtEnd: stBlk.
-	ep := self emitScaledElementPtr: rPtr index0: idx0 shift: 3.
+	ep := LLVMAOTRuntimeABI emitSpurPayloadElementPtr: rPtr elementType: LLVMType i64 index0: idx0 on: b.
 	b store: valVal to: ep align: 8 tbaa: self module tbaaSpurPayloadId
 ]
 
@@ -468,7 +464,7 @@ LLVMAOTCollectionAndClosureEmitter >> emitElementWriteByteArrayPtr: rPtr index0:
 	b condBrLikely: ok trueBlock: stBlk falseBlock: failBlk.
 	b positionAtEnd: stBlk.
 	vb := b trunc: vn to: LLVMType i8.
-	ep := self emitScaledElementPtr: rPtr index0: idx0 shift: 0.
+	ep := LLVMAOTRuntimeABI emitSpurPayloadElementPtr: rPtr elementType: LLVMType i8 index0: idx0 on: b.
 	b store: vb to: ep align: 1 tbaa: self module tbaaSpurPayloadId
 ]
 
@@ -490,7 +486,7 @@ LLVMAOTCollectionAndClosureEmitter >> emitElementWriteByteStringPtr: rPtr index0
 
 	b positionAtEnd: stBlk.
 	vb := b trunc: cp to: LLVMType i8.
-	ep := self emitScaledElementPtr: rPtr index0: idx0 shift: 0.
+	ep := LLVMAOTRuntimeABI emitSpurPayloadElementPtr: rPtr elementType: LLVMType i8 index0: idx0 on: b.
 	b store: vb to: ep align: 1 tbaa: self module tbaaSpurPayloadId
 ]
 
@@ -501,7 +497,7 @@ LLVMAOTCollectionAndClosureEmitter >> emitElementWriteFloat32Ptr: rPtr index0: i
 	b := self builder.
 	dbl := self emitUnboxFloatInput: valVal knownType: valTypeOrNil allowSmi: true failBlock: failBlk.
 	f32 := b fptrunc: dbl to: LLVMType float.
-	ep := self emitScaledElementPtr: rPtr index0: idx0 shift: 2.
+	ep := LLVMAOTRuntimeABI emitSpurPayloadElementPtr: rPtr elementType: LLVMType float index0: idx0 on: b.
 	b store: f32 to: ep align: 4 tbaa: self module tbaaSpurPayloadId
 ]
 
@@ -514,7 +510,7 @@ LLVMAOTCollectionAndClosureEmitter >> emitElementWriteFloat64Ptr: rPtr index0: i
 		b br: failBlk.
 		^ false ].
 	dbl := self emitUnboxFloatInput: valVal knownType: valTypeOrNil allowSmi: false failBlock: failBlk.
-	ep := self emitScaledElementPtr: rPtr index0: idx0 shift: 3.
+	ep := LLVMAOTRuntimeABI emitSpurPayloadElementPtr: rPtr elementType: LLVMType double index0: idx0 on: b.
 	b store: dbl to: ep align: 8 tbaa: self module tbaaSpurPayloadId.
 	^ true
 ]
@@ -553,7 +549,7 @@ LLVMAOTCollectionAndClosureEmitter >> emitElementWriteWordArrayPtr: rPtr index0:
 	b condBrLikely: ok trueBlock: stBlk falseBlock: failBlk.
 	b positionAtEnd: stBlk.
 	vw := b trunc: vn to: LLVMType i32.
-	ep := self emitScaledElementPtr: rPtr index0: idx0 shift: 2.
+	ep := LLVMAOTRuntimeABI emitSpurPayloadElementPtr: rPtr elementType: LLVMType i32 index0: idx0 on: b.
 	b store: vw to: ep align: 4 tbaa: self module tbaaSpurPayloadId
 ]
 
@@ -702,7 +698,7 @@ LLVMAOTCollectionAndClosureEmitter >> emitPopulateClosureAt: fs context: ctxVal 
 	cbOop := b ptrToInt: cbPtr type: LLVMType i64.
 	b store: cbOop to: (b gepI8: objPtr offset: 16) align: 8 tbaa: tbaaPay.
 
-	cbHd := b load: LLVMType i64 from: (b gepI8: cbPtr offset: 8) align: 8 tbaa: tbaaPay.
+	cbHd := b load: LLVMType i64 from: (b gepI8: cbPtr offset: 8) align: 8 tbaa: self module tbaaSpurMethodLiteralId.
 	naShift := b lshr: cbHd by: (LLVMValue i64: LLVMAOTFrameModel spurMethodArgShift).
 	na := b and: naShift and: (LLVMValue i64: 15).
 	numArgsSmi := self emitTaggedSmiFromRawI64: na.
@@ -725,13 +721,18 @@ LLVMAOTCollectionAndClosureEmitter >> emitPopulateClosureAt: fs context: ctxVal 
 { #category : 'private - collections' }
 LLVMAOTCollectionAndClosureEmitter >> emitScaledElementPtr: rPtr index0: idx0 shift: shiftInt [
 
-	| b scaled off |
-	b := self builder.
-	scaled := shiftInt = 0
-		          ifTrue: [ idx0 ]
-		          ifFalse: [ b shl: idx0 by: (LLVMValue i64: shiftInt) ].
-	off := b add: scaled and: (LLVMValue i64: 8).
-	^ b gepI8: rPtr offset: off
+	| elemTy |
+	elemTy := shiftInt = 0
+		          ifTrue: [ LLVMType i8 ]
+		          ifFalse: [
+			          shiftInt = 2
+				          ifTrue: [ LLVMType i32 ]
+				          ifFalse: [ LLVMType i64 ] ].
+	^ LLVMAOTRuntimeABI
+		  emitSpurPayloadElementPtr: rPtr
+		  elementType: elemTy
+		  index0: idx0
+		  on: self builder
 ]
 
 { #category : 'private - heap' }
@@ -747,19 +748,13 @@ LLVMAOTCollectionAndClosureEmitter >> emitSpurNumSlotsForPtr: objPtr header64: h
 { #category : 'private - heap' }
 LLVMAOTCollectionAndClosureEmitter >> emitTaggedCharFromRawI64: rawI64 [
 
-	| b sh |
-	b := self builder.
-	sh := b shl: rawI64 by: (LLVMValue i64: 3).
-	^ b or: sh and: (LLVMValue i64: LLVMAOTFrameModel spurCharTag)
+	^ LLVMAOTRuntimeABI emitTaggedCharFromRawI64: rawI64 on: self builder
 ]
 
 { #category : 'private - heap' }
 LLVMAOTCollectionAndClosureEmitter >> emitTaggedSmiFromRawI64: rawI64 [
 
-	| b sh |
-	b := self builder.
-	sh := b shl: rawI64 by: (LLVMValue i64: 3).
-	^ b or: sh and: (LLVMValue i64: LLVMAOTFrameModel spurSmiTag)
+	^ LLVMAOTRuntimeABI emitTaggedNonNegSmiFromRawI64: rawI64 on: self builder
 ]
 
 { #category : 'private - collections' }
@@ -790,7 +785,7 @@ LLVMAOTCollectionAndClosureEmitter >> emitVerifiedLiteralPtrAt: litIdx prefix: p
 	curMethod := self loadMethod.
 	mPtr := b intToPtr: curMethod type: LLVMType ptr.
 	litPtr := b gepI8: mPtr offset: (LLVMAOTFrameModel literalByteOffset: litIdx).
-	litVal := b load: LLVMType i64 from: litPtr align: 8 tbaa: self module tbaaSpurPayloadId.
+	litVal := b load: LLVMType i64 from: litPtr align: 8 tbaa: self module tbaaSpurMethodLiteralId.
 
 	hdrBlk := self function appendBlock: prefixString , '_hdr'.
 	self emitBranchIfPointer: litVal then: hdrBlk else: failBlk.
@@ -842,10 +837,7 @@ LLVMAOTCollectionAndClosureEmitter >> emitWordArrayAdoptIn: wordMissBlk wordCi: 
 { #category : 'private - collections' }
 LLVMAOTCollectionAndClosureEmitter >> emitZeroBasedIndexFromSmi: smiVal [
 
-	| b ixn |
-	b := self builder.
-	ixn := b ashr: smiVal by: (LLVMValue i64: 3).
-	^ b sub: ixn and: (LLVMValue i64: 1)
+	^ LLVMAOTRuntimeABI emitOneBasedSmiToZeroBasedIndex0: smiVal on: self builder
 ]
 
 { #category : 'private - collections' }

@@ -948,12 +948,15 @@ LLVMAOTClusterCompiler >> isCanonicalMinMaxForClassIdx: rcvrCi selector: sel [
 LLVMAOTClusterCompiler >> isCanonicalAbsForClassIdx: rcvrCi [
 
 	| smiM fltM |
+	(#( 0 1 4 ) includes: rcvrCi) ifFalse: [ ^ false ].
 	smiM := [ SmallInteger lookupSelector: #abs ] on: Error do: [ nil ].
 	fltM := [ SmallFloat64 lookupSelector: #abs ] on: Error do: [ nil ].
-	rcvrCi = 1 ifTrue: [ ^ LLVMAOTSpeculativeInliner isCanonicalSmallIntegerAbs: smiM ].
-	rcvrCi = 4 ifTrue: [ ^ LLVMAOTSpeculativeInliner isCanonicalFloatAbs: fltM ].
-	^ (LLVMAOTSpeculativeInliner isCanonicalSmallIntegerAbs: smiM) and: [
-		  LLVMAOTSpeculativeInliner isCanonicalFloatAbs: fltM ]
+	rcvrCi = 1 ifTrue: [ ^ smiM notNil and: [ LLVMAOTSpeculativeInliner isCanonicalNumberAbs: smiM ] ].
+	rcvrCi = 4 ifTrue: [ ^ fltM notNil and: [ LLVMAOTSpeculativeInliner isCanonicalFloatAbs: fltM ] ].
+	^ smiM notNil and: [
+		  fltM notNil and: [
+			  (LLVMAOTSpeculativeInliner isCanonicalNumberAbs: smiM) and: [
+				  LLVMAOTSpeculativeInliner isCanonicalFloatAbs: fltM ] ] ]
 ]
 
 { #category : 'private - analysis' }
@@ -1861,7 +1864,7 @@ LLVMAOTClusterCompiler >> emitResolveCalleeMethodForCallee: calleeMethod selecto
 		           icmp: #uge
 		           lhs: (b and: (b lshr: cmHdr32 by: (LLVMValue i32: 24)) and: (LLVMValue i32: 31))
 		           rhs: (LLVMValue i32: 24).
-	cmHdrOop := b load: LLVMType i64 from: (b gepI8: cmPtr offset: 8) align: 8 tbaa: tbaaPay.
+	cmHdrOop := b load: LLVMType i64 from: (b gepI8: cmPtr offset: 8) align: 8 tbaa: self module tbaaSpurMethodLiteralId.
 	cmOk := b
 		        and: (b and: cmNotFwd and: cmFmtOk)
 		        and: (b icmp: #eq lhs: cmHdrOop rhs: (LLVMValue i64: expHeaderOop)).
@@ -1928,7 +1931,7 @@ LLVMAOTClusterCompiler >> emitMethodCacheLookupSelector: selOop classTag: ctagVa
 		calleeM := b load: LLVMType i64 from: (b gepI8: ent offset: 24) align: 8 tbaa: tbaaVm.
 		mPtr := b intToPtr: calleeM type: LLVMType ptr.
 		b assumeSpurObjectPtr: mPtr.
-		hd := b load: LLVMType i64 from: (b gepI8: mPtr offset: 8) align: 8 tbaa: self module tbaaSpurPayloadId.
+		hd := b load: LLVMType i64 from: (b gepI8: mPtr offset: 8) align: 8 tbaa: self module tbaaSpurMethodLiteralId.
 		hdEq := b icmp: #eq lhs: hd rhs: (LLVMValue i64: expHeaderOop).
 		curBlk := b currentBlock.
 		mCandidates add: calleeM -> curBlk.
@@ -2412,7 +2415,7 @@ LLVMAOTClusterCompiler >> emitClusterPushLitVar: ins inDepth: inDepth nextBlock:
 		         load: LLVMType i64
 		         from: (cb gepI8: cmPtr offset: (LLVMAOTFrameModel literalByteOffset: litIdx))
 		         align: 8
-		         tbaa: self module tbaaSpurPayloadId.
+		         tbaa: self module tbaaSpurMethodLiteralId.
 	tag := cb and: assoc and: (LLVMValue i64: 7).
 	ptrBlk := fn appendBlock: 'clv_p_' , ins pc asString.
 	okBlk := fn appendBlock: 'clv_ok_' , ins pc asString.
@@ -2515,10 +2518,12 @@ LLVMAOTClusterCompiler >> emitClusterReturn: ins inDepth: inDepth context: ctx [
 { #category : 'private - transactional callee' }
 LLVMAOTClusterCompiler >> llvmValueForLiteral: aLiteral context: ctx [
 
+	| immOop |
 	aLiteral isNil ifTrue: [ ^ ctx at: #nil ].
 	aLiteral == true ifTrue: [ ^ ctx at: #true ].
 	aLiteral == false ifTrue: [ ^ ctx at: #false ].
-	^ LLVMValue i64: (LLVMAOTRuntimeABI immediateOopFor: aLiteral)
+	immOop := LLVMAOTRuntimeABI immediateOopFor: aLiteral.
+	^ LLVMValue i64: (LLVMAOTSpeculativeInliner signedI64ForUnsignedOop: immOop)
 ]
 
 { #category : 'private - transactional callee' }
@@ -2910,7 +2915,7 @@ LLVMAOTClusterCompiler >> emitClusterSmiBitOrDivOp: op lhs: lv rhs: rv dstSlot: 
 		divVal := op = 109
 			          ifTrue: [ cb udiv: lraw and: rraw ]
 			          ifFalse: [ cb urem: lraw and: rraw ].
-		res := cb or: (cb shl: divVal by: (LLVMValue i64: 3)) and: (LLVMValue i64: 1).
+		res := LLVMAOTRuntimeABI emitTaggedNonNegSmiFromRawI64: divVal on: cb.
 		cb store: res to: dstSlot align: 8.
 		^ cb br: nextBlk ].
 	op = 108 ifTrue: [
@@ -2933,7 +2938,7 @@ LLVMAOTClusterCompiler >> emitClusterSmiBitOrDivOp: op lhs: lv rhs: rv dstSlot: 
 			      select: (cb icmp: #sle lhs: nraw rhs: (LLVMValue i64: 0))
 			      then: (cb ashr: lraw by: (cb sub: (LLVMValue i64: 0) and: nraw))
 			      else: (cb shl: lraw by: nraw).
-		res := cb or: (cb shl: sh by: (LLVMValue i64: 3)) and: (LLVMValue i64: 1).
+		res := LLVMAOTRuntimeABI emitTaggedSmiFromSignedRawI64: sh on: cb.
 		cb store: res to: dstSlot align: 8.
 		^ cb br: nextBlk ].
 	cb br: failBlk
@@ -2986,7 +2991,7 @@ LLVMAOTClusterCompiler >> emitClusterSizeAtPc: curPc inDepth: inDepth nextBlock:
 	cb condBr: isArr then: arrBlk else: chkBa.
 
 	cb positionAtEnd: arrBlk.
-	res := cb or: (cb shl: ns by: (LLVMValue i64: 3)) and: (LLVMValue i64: 1).
+	res := LLVMAOTRuntimeABI emitTaggedNonNegSmiFromRawI64: ns on: cb.
 	cb store: res to: (stack at: inDepth) align: 8.
 	cb br: nextBlk.
 
@@ -2997,16 +3002,13 @@ LLVMAOTClusterCompiler >> emitClusterSizeAtPc: curPc inDepth: inDepth nextBlock:
 	cb condBrLikely: isBa trueBlock: baBlk falseBlock: failBlk.
 
 	cb positionAtEnd: baBlk.
-	res := cb
-		       select: (cb icmp: #eq lhs: ns rhs: (LLVMValue i64: 0))
-		       then: (LLVMValue i64: 1)
-		       else: (cb
-				        or: (cb
-						         shl: (cb
-								          sub: (cb shl: ns by: (LLVMValue i64: 3))
-								          and: (cb and: (cb lshr: hdr64 by: (LLVMValue i64: 24)) and: (LLVMValue i64: 7)))
-						         by: (LLVMValue i64: 3))
-				        and: (LLVMValue i64: 1)).
+	res := LLVMAOTRuntimeABI
+		       emitTaggedNonNegSmiFromRawI64: (LLVMAOTRuntimeABI
+				        emitSpurCollectionLengthForType: 'ByteArray'
+				        header64: hdr64
+				        numSlots: ns
+				        on: cb)
+		       on: cb.
 	cb store: res to: (stack at: inDepth) align: 8.
 	cb br: nextBlk
 ]
@@ -3014,7 +3016,7 @@ LLVMAOTClusterCompiler >> emitClusterSizeAtPc: curPc inDepth: inDepth nextBlock:
 { #category : 'private - transactional callee' }
 LLVMAOTClusterCompiler >> emitClusterAtAtPc: curPc inDepth: inDepth nextBlock: nextBlk context: ctx [
 
-	| cb fn stack failBlk rv ixv isSmi isPtr hdrBlk rPtr hdr64 ns ci idx0 arrCi baCi isArr arrBlk chkBa isBa baBlk arrInb baInb elem |
+	| cb fn stack failBlk rv ixv isSmi isPtr hdrBlk rPtr hdr64 ns ci idx0 arrCi baCi isArr arrBlk chkBa isBa baBlk arrInb baInb baLen elem |
 	cb := ctx at: #cb.
 	fn := ctx at: #fn.
 	stack := ctx at: #stack.
@@ -3032,7 +3034,7 @@ LLVMAOTClusterCompiler >> emitClusterAtAtPc: curPc inDepth: inDepth nextBlock: n
 	hdr64 := cb load: LLVMType i64 from: rPtr align: 8 tbaa: self module tbaaSpurHeaderId.
 	ns := LLVMAOTRuntimeABI emitSpurNumSlotsOn: cb function: fn objectPtr: rPtr header64: hdr64.
 	ci := cb and: (cb trunc: hdr64 to: LLVMType i32) and: (LLVMValue i32: LLVMAOTFrameModel spurClassIndexMask).
-	idx0 := cb sub: (cb ashr: ixv by: (LLVMValue i64: 3)) and: (LLVMValue i64: 1).
+	idx0 := LLVMAOTRuntimeABI emitOneBasedSmiToZeroBasedIndex0: ixv on: cb.
 	arrCi := cb load: LLVMType i32 from: (cb gepI8: (ctx at: #vm) offset: self targetLayout offAotArrayClassIdx) align: 4 tbaa: self module tbaaVmHotStateId.
 	baCi := cb load: LLVMType i32 from: (cb gepI8: (ctx at: #vm) offset: self targetLayout offAotByteArrayClassIdx) align: 4 tbaa: self module tbaaVmHotStateId.
 	isArr := cb and: (cb icmp: #ne lhs: arrCi rhs: (LLVMValue i32: -1)) and: (cb icmp: #eq lhs: ci rhs: arrCi).
@@ -3047,7 +3049,11 @@ LLVMAOTClusterCompiler >> emitClusterAtAtPc: curPc inDepth: inDepth nextBlock: n
 	cb positionAtEnd: arrInb.
 	elem := cb
 		        load: LLVMType i64
-		        from: (cb gepI8: rPtr offset: (cb add: (cb shl: idx0 by: (LLVMValue i64: 3)) and: (LLVMValue i64: 8)))
+		        from: (LLVMAOTRuntimeABI
+				         emitSpurPayloadElementPtr: rPtr
+				         elementType: LLVMType i64
+				         index0: idx0
+				         on: cb)
 		        align: 8
 		        tbaa: self module tbaaSpurPayloadId.
 	cb store: elem to: (stack at: inDepth - 1) align: 8.
@@ -3059,29 +3065,29 @@ LLVMAOTClusterCompiler >> emitClusterAtAtPc: curPc inDepth: inDepth nextBlock: n
 
 	cb positionAtEnd: baBlk.
 	baInb := fn appendBlock: 'cat_binb_' , curPc asString.
+	baLen := LLVMAOTRuntimeABI
+		         emitSpurCollectionLengthForType: 'ByteArray'
+		         header64: hdr64
+		         numSlots: ns
+		         on: cb.
 	cb
-		condBrLikely: (cb
-				 and: (cb icmp: #ne lhs: ns rhs: (LLVMValue i64: 0))
-				 and: (cb
-						  icmp: #ult
-						  lhs: idx0
-						  rhs: (cb
-								   sub: (cb shl: ns by: (LLVMValue i64: 3))
-								   and: (cb and: (cb lshr: hdr64 by: (LLVMValue i64: 24)) and: (LLVMValue i64: 7)))))
+		condBrLikely: (cb icmp: #ult lhs: idx0 rhs: baLen)
 		trueBlock: baInb
 		falseBlock: failBlk.
 	cb positionAtEnd: baInb.
-	elem := cb
-		        or: (cb
-				         shl: (cb
-						          zext: (cb
-								           load: LLVMType i8
-								           from: (cb gepI8: rPtr offset: (cb add: idx0 and: (LLVMValue i64: 8)))
-								           align: 1
-								           tbaa: self module tbaaSpurPayloadId)
-						          to: LLVMType i64)
-				         by: (LLVMValue i64: 3))
-		        and: (LLVMValue i64: 1).
+	elem := LLVMAOTRuntimeABI
+		        emitTaggedNonNegSmiFromRawI64: (cb
+				         zext: (cb
+						          load: LLVMType i8
+						          from: (LLVMAOTRuntimeABI
+								           emitSpurPayloadElementPtr: rPtr
+								           elementType: LLVMType i8
+								           index0: idx0
+								           on: cb)
+						          align: 1
+						          tbaa: self module tbaaSpurPayloadId)
+				         to: LLVMType i64)
+		        on: cb.
 	cb store: elem to: (stack at: inDepth - 1) align: 8.
 	cb br: nextBlk
 ]
@@ -3269,7 +3275,10 @@ LLVMAOTClusterCompiler >> emitClusterAbs: ins surviving: surviving nextBlock: ne
 	cb condBrUnlikely: (cb icmp: #eq lhs: v rhs: (LLVMValue i64: (-1 bitShift: 60))) trueBlock: failBlk falseBlock: okBlk.
 	cb positionAtEnd: okBlk.
 	absV := cb smax: v and: (cb sub: (LLVMValue i64: 0) and: v).
-	cb store: (cb or: (cb shl: absV by: (LLVMValue i64: 3)) and: (LLVMValue i64: 1)) to: (stack at: surviving + 1) align: 8.
+	cb
+		store: (LLVMAOTRuntimeABI emitTaggedNonNegSmiFromRawI64: absV on: cb)
+		to: (stack at: surviving + 1)
+		align: 8.
 	cb br: nextBlk.
 	cb positionAtEnd: sfChkBlk.
 	cb condBrLikely: (cb icmp: #eq lhs: (cb and: rv and: (LLVMValue i64: 7)) rhs: (LLVMValue i64: 4)) trueBlock: sfBlk falseBlock: failBlk.

@@ -1176,3 +1176,72 @@ LLVMAOTRuntimeABI class >> emitSpurNumSlotsOn: builder function: fn objectPtr: o
 				  nsRaw -> curBlock.
 				  nsOvf -> ovfBlk }
 ]
+
+{ #category : 'lowering helpers' }
+LLVMAOTRuntimeABI class >> emitSpurCollectionLengthForType: typeStr header64: hdr64 numSlots: ns on: builder [
+	"Compute the exact non-negative Spur64 indexable element count from `hdr64` and `ns` (`[0, 2^56 - 1]`):
+	 - 64-bit (`Array`, `Float64Array`): `ns`;
+	 - 32-bit (`Float32Array`, `WordArray`, `Int32Array`): `sub nuw nsw (umax(shl nuw nsw ns, 1, odd), odd)` (canonicalized by LLVM 23 InstCombine to `@llvm.usub.sat.i64` with exact `[0, 2^57 - 1)` range while passing `LLVMOrcPlugin` pre-opt intrinsic validation);
+	 - 8-bit (`ByteArray`, `ByteString`, `ByteSymbol`): `sub nuw nsw (umax(shl nuw nsw ns, 3, odd), odd)` (`[0, 2^59 - 7)`, saturating malformed `ns = 0, odd > 0` headers to `0` without unsigned wrap)."
+
+	| ty fsh odd scaled clamped |
+	ty := typeStr asString.
+	(ty = 'Array' or: [ ty = 'Float64Array' ]) ifTrue: [ ^ ns ].
+	fsh := builder lshr: hdr64 by: (LLVMValue i64: LLVMAOTFrameModel spurFormatShift).
+	(ty = 'Float32Array' or: [ ty = 'WordArray' or: [ ty = 'Int32Array' ] ]) ifTrue: [
+		odd := builder and: fsh and: (LLVMValue i64: 1).
+		scaled := builder shlNuwNsw: ns by: (LLVMValue i64: 1).
+		clamped := builder umax: scaled and: odd.
+		^ builder subNuwNsw: clamped and: odd ].
+	(ty = 'ByteArray' or: [ ty = 'ByteString' or: [ ty = 'ByteSymbol' ] ]) ifTrue: [
+		odd := builder and: fsh and: (LLVMValue i64: 7).
+		scaled := builder shlNuwNsw: ns by: (LLVMValue i64: 3).
+		clamped := builder umax: scaled and: odd.
+		^ builder subNuwNsw: clamped and: odd ].
+	self error: 'Unsupported Spur64 indexable collection type: ' , ty
+]
+
+{ #category : 'lowering helpers' }
+LLVMAOTRuntimeABI class >> emitSpurPayloadElementPtr: objPtr elementType: elemLLVMType index0: idx0 on: builder [
+	"Emit typed `getelementptr inbounds nuw` payload addressing for a verified non-forwarded Spur64 heap object after unsigned `icmp ult idx0, len` bounds check."
+
+	| pay |
+	pay := builder gepI8InboundsNuw: objPtr offset: 8.
+	^ builder gepTypedInboundsNuw: elemLLVMType ptr: pay index: idx0
+]
+
+{ #category : 'lowering helpers' }
+LLVMAOTRuntimeABI class >> emitOneBasedSmiToZeroBasedIndex0: idxSmiVal on: builder [
+	"Unbox a verified 1-based Spur64 SmallInteger Oop to a 0-based `i64` index (`[-2^60 - 1, 2^60 - 2]`, unconditionally `nsw`-safe)."
+
+	| raw1 |
+	raw1 := builder ashr: idxSmiVal by: (LLVMValue i64: 3).
+	^ builder subNsw: raw1 and: (LLVMValue i64: 1)
+]
+
+{ #category : 'lowering helpers' }
+LLVMAOTRuntimeABI class >> emitTaggedSmiFromSignedRawI64: rawI64 on: builder [
+	"Tag a signed 61-bit raw `i64` (`[-2^60, 2^60 - 1]`) as a Spur64 SmallInteger Oop (`shl nsw` + `or disjoint`)."
+
+	| sh |
+	sh := builder shlNsw: rawI64 by: (LLVMValue i64: 3).
+	^ builder orDisjoint: sh and: (LLVMValue i64: LLVMAOTFrameModel spurSmiTag)
+]
+
+{ #category : 'lowering helpers' }
+LLVMAOTRuntimeABI class >> emitTaggedNonNegSmiFromRawI64: rawI64 on: builder [
+	"Tag a verified non-negative 60-bit raw `i64` (`[0, 2^60 - 1]`) as a Spur64 SmallInteger Oop (`shl nuw nsw` + `or disjoint`)."
+
+	| sh |
+	sh := builder shlNuwNsw: rawI64 by: (LLVMValue i64: 3).
+	^ builder orDisjoint: sh and: (LLVMValue i64: LLVMAOTFrameModel spurSmiTag)
+]
+
+{ #category : 'lowering helpers' }
+LLVMAOTRuntimeABI class >> emitTaggedCharFromRawI64: rawI64 on: builder [
+	"Tag a verified non-negative codepoint `i64` (`[0, 2^30 - 1]`) as a Spur64 Character Oop (`shl nuw nsw` + `or disjoint`)."
+
+	| sh |
+	sh := builder shlNuwNsw: rawI64 by: (LLVMValue i64: 3).
+	^ builder orDisjoint: sh and: (LLVMValue i64: LLVMAOTFrameModel spurCharTag)
+]

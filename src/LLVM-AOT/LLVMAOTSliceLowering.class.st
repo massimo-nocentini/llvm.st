@@ -27,6 +27,8 @@ Class {
 		'picFeedback',
 		'speculativeEpoch',
 		'usedSpeculation',
+		'foldImmediateLiterals',
+		'usedLiteralKeying',
 		'decoder',
 		'headerOop',
 		'headerOopHex',
@@ -425,6 +427,28 @@ LLVMAOTSliceLowering >> markUsedSpeculation [
 	usedSpeculation := true
 ]
 
+{ #category : 'accessing - options' }
+LLVMAOTSliceLowering >> foldImmediateLiterals [
+	"Answer whether lowering folds Spur64 immediate literals (`SmallInteger`, `Character`, `SmallFloat64`) directly into inline 64-bit constants (opt-in, default false).
+	Non-speculative folded methods carry `LLVMIR_AOT_FLAG_LIT_KEYED` (`32`), so an image-wide `become:` bumps `g_become_epoch` and deactivates the slot (`isMethodInstalled:` answers `false` while execution continues cleanly in Pass 1/Pass 2; calling `compileAndInstall:` again reinstalls it)."
+
+	^ foldImmediateLiterals == true
+]
+
+{ #category : 'accessing - options' }
+LLVMAOTSliceLowering >> foldImmediateLiterals: aBoolean [
+	"Set whether lowering folds Spur64 immediate literals directly into inline 64-bit constants (opt-in, default false).
+	Non-speculative folded methods carry `LLVMIR_AOT_FLAG_LIT_KEYED` (`32`), so an image-wide `become:` bumps `g_become_epoch` and deactivates the slot (`isMethodInstalled:` answers `false` while execution continues cleanly in Pass 1/Pass 2; calling `compileAndInstall:` again reinstalls it)."
+
+	foldImmediateLiterals := aBoolean == true
+]
+
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> usedLiteralKeying [
+
+	^ usedLiteralKeying == true
+]
+
 { #category : 'accessing - state' }
 LLVMAOTSliceLowering >> usedSpeculation [
 
@@ -565,7 +589,9 @@ LLVMAOTSliceLowering >> initialize [
 	knownSendMapOverride := nil.
 	picFeedback := nil.
 	speculativeEpoch := nil.
-	usedSpeculation := false
+	usedSpeculation := false.
+	foldImmediateLiterals := false.
+	usedLiteralKeying := false
 ]
 
 { #category : 'helpers - emitters' }
@@ -732,6 +758,7 @@ LLVMAOTSliceLowering >> computeEntryFlags [
 		flags := flags bitOr: 2 ].
 	(hasFast or: [ specializationPass shouldPinInHybridAutoWithBytecodeSize: bytecodes size ]) ifTrue: [
 		flags := flags bitOr: 8 ].
+	self usedLiteralKeying ifTrue: [ flags := flags bitOr: 32 ].
 	^ flags
 ]
 
@@ -1386,9 +1413,21 @@ LLVMAOTSliceLowering >> lowerInstruction: ins inDepth: inDepth [
 { #category : 'lowering' }
 LLVMAOTSliceLowering >> lowerMethod: aCompiledMethod [
 
-	| fnName flags variantMaps artifact |
+	^ self lowerMethod: aCompiledMethod allowLiteralHashRetry: true
+]
+
+{ #category : 'private' }
+LLVMAOTSliceLowering >> lowerMethod: aCompiledMethod allowLiteralHashRetry: allowRetryBoolean [
+
+	| preLitHash fnName flags variantMaps artifact |
+	preLitHash := (foldImmediateLiterals == true and: [
+		               aCompiledMethod notNil and: [ aCompiledMethod isCompiledMethod ] ])
+		              ifTrue: [ LLVMAOTRuntimeABI literalHashForMethod: aCompiledMethod ]
+		              ifFalse: [ nil ].
 	method := aCompiledMethod.
 	usedSpeculation := false.
+	usedLiteralKeying := false.
+	forceBailGlobal := nil.
 	self validateMethod.
 
 	fnName := functionNameOverride ifNil: [
@@ -1458,6 +1497,16 @@ LLVMAOTSliceLowering >> lowerMethod: aCompiledMethod [
 	variantMaps := self emitEntryAndOSRProlog.
 	self emitVariantBodies: variantMaps.
 
+	(usedLiteralKeying == true and: [ method isCompiledMethod ]) ifTrue: [
+		(LLVMAOTRuntimeABI literalHashForMethod: method) = preLitHash ifFalse: [
+			allowRetryBoolean ifTrue: [
+				^ self lowerMethod: aCompiledMethod allowLiteralHashRetry: false ].
+			LLVMOrcError
+				signalPrimitive: 'lowerMethod:'
+				errorCode: #'stale literal hash'
+				pluginMessage:
+					'Method literal hash changed concurrently during lowering (stale folded immediate literal)' ] ].
+
 	module
 		addAotEntryNamed: fnName
 		headerOopHex: headerOopHex
@@ -1483,6 +1532,10 @@ LLVMAOTSliceLowering >> lowerMethod: aCompiledMethod [
 		            usedSpeculation: self usedSpeculation;
 		            speculativeEpoch: (self usedSpeculation
 				             ifTrue: [ speculativeEpoch ]
+				             ifFalse: [ nil ]);
+		            usedLiteralKeying: self usedLiteralKeying;
+		            expectedLiteralHash: (self usedLiteralKeying
+				             ifTrue: [ preLitHash ]
 				             ifFalse: [ nil ]);
 		            yourself.
 	^ artifact
@@ -1522,14 +1575,38 @@ LLVMAOTSliceLowering >> lowerPushIvar: ins index: ivarIdx inDepth: inDepth [
 ]
 
 { #category : 'private' }
+LLVMAOTSliceLowering >> canFoldImmediateLiterals [
+
+	^ self foldImmediateLiterals
+		  and: [ self staticBatchMode not
+		  and: [ method notNil
+		  and: [ method isCompiledMethod
+		  and: [ self forceBailSupport ~= true
+		  and: [ forceBailAtPC isNil
+		  and: [ targetLayout isNil or: [ targetLayout isWasm not ] ] ] ] ] ] ]
+]
+
+{ #category : 'private' }
 LLVMAOTSliceLowering >> lowerPushLiteral: ins index: litIdx inDepth: inDepth [
 
 	| curMethod mPtr litPtr val |
+	(self canFoldImmediateLiterals and: [
+		 litIdx >= 0 and: [ litIdx < method numLiterals ] ]) ifTrue: [
+		| immOop |
+		immOop := LLVMAOTRuntimeABI immediateOopFor: (method literalAt: litIdx + 1).
+		immOop ifNotNil: [
+			| signedImm |
+			signedImm := immOop >= 16r8000000000000000
+				             ifTrue: [ immOop - 16r10000000000000000 ]
+				             ifFalse: [ immOop ].
+			usedLiteralKeying := true.
+			builder store: (LLVMValue i64: signedImm) to: (stackSlots at: inDepth + 1) align: 8.
+			^ builder br: (pcEntryBlocks at: ins nextPc) ] ].
 	curMethod := builder load: LLVMType i64 from: methodSlot align: 8.
 	mPtr := builder intToPtr: curMethod type: LLVMType ptr.
 	builder assumeSpurObjectPtr: mPtr.
 	litPtr := builder gepI8: mPtr offset: (LLVMAOTFrameModel literalByteOffset: litIdx).
-	val := builder load: LLVMType i64 from: litPtr align: 8 tbaa: module tbaaSpurPayloadId.
+	val := builder load: LLVMType i64 from: litPtr align: 8 tbaa: module tbaaSpurMethodLiteralId.
 	builder store: val to: (stackSlots at: inDepth + 1) align: 8.
 	builder br: (pcEntryBlocks at: ins nextPc)
 ]

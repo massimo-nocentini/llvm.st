@@ -18,7 +18,10 @@ Class {
 		'osrPCs',
 		'reachablePCs',
 		'usedSpeculation',
-		'speculativeEpoch'
+		'speculativeEpoch',
+		'isUffiStub',
+		'usedLiteralKeying',
+		'expectedLiteralHash'
 	],
 	#category : 'LLVM-AOT',
 	#package : 'LLVM-AOT'
@@ -192,6 +195,51 @@ LLVMAOTCompiledArtifact >> speculativeEpoch [
 LLVMAOTCompiledArtifact >> speculativeEpoch: anIntegerOrNil [
 
 	speculativeEpoch := anIntegerOrNil
+]
+
+{ #category : 'initialization' }
+LLVMAOTCompiledArtifact >> initialize [
+
+	super initialize.
+	isUffiStub := false.
+	usedLiteralKeying := false.
+	expectedLiteralHash := nil
+]
+
+{ #category : 'accessing' }
+LLVMAOTCompiledArtifact >> expectedLiteralHash [
+
+	^ expectedLiteralHash
+]
+
+{ #category : 'accessing' }
+LLVMAOTCompiledArtifact >> expectedLiteralHash: anIntegerOrNil [
+
+	expectedLiteralHash := anIntegerOrNil
+]
+
+{ #category : 'accessing' }
+LLVMAOTCompiledArtifact >> isUffiStub [
+
+	^ isUffiStub == true
+]
+
+{ #category : 'accessing' }
+LLVMAOTCompiledArtifact >> isUffiStub: aBoolean [
+
+	isUffiStub := aBoolean == true
+]
+
+{ #category : 'accessing' }
+LLVMAOTCompiledArtifact >> usedLiteralKeying [
+
+	^ usedLiteralKeying == true
+]
+
+{ #category : 'accessing' }
+LLVMAOTCompiledArtifact >> usedLiteralKeying: aBoolean [
+
+	usedLiteralKeying := aBoolean == true
 ]
 
 { #category : 'accessing' }

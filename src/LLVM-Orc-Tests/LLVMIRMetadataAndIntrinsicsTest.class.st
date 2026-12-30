@@ -56,7 +56,7 @@ LLVMIRMetadataAndIntrinsicsTest >> assertSoundInvariantLoadsInIr: irString expec
 	| typeIdsByName tagIdsByName invCount vmHotIds forbiddenIds |
 	typeIdsByName := Dictionary new.
 	tagIdsByName := Dictionary new.
-	#( 'vm_hot_state' 'stack_frame' 'spur_header' 'spur_payload' ) do: [ :leaf |
+	#( 'vm_hot_state' 'stack_frame' 'spur_header' 'spur_payload' 'spur_method_literal' ) do: [ :leaf |
 		typeIdsByName at: leaf put: Set new.
 		tagIdsByName at: leaf put: Set new ].
 
@@ -92,7 +92,8 @@ LLVMIRMetadataAndIntrinsicsTest >> assertSoundInvariantLoadsInIr: irString expec
 	vmHotIds := tagIdsByName at: 'vm_hot_state'.
 	forbiddenIds := (tagIdsByName at: 'stack_frame')
 		                union: ((tagIdsByName at: 'spur_header')
-				                 union: (tagIdsByName at: 'spur_payload')).
+				                 union: ((tagIdsByName at: 'spur_payload')
+						                  union: (tagIdsByName at: 'spur_method_literal'))).
 	self assert: vmHotIds isNotEmpty description: 'Expected vm_hot_state TBAA access tag'.
 
 	invCount := 0.

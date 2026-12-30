@@ -705,8 +705,9 @@ LLVMAOTSpecializationAndVectorPass >> normalizeKnownSendOverride: rawOverride [
 		idx := ((litIdx isKindOf: Boolean) not and: [ litIdx isInteger ])
 			       ifTrue: [ litIdx ]
 			       ifFalse: [
-				       litIdx isString
-					       ifTrue: [ [ litIdx asInteger ] on: Error do: [ -1 ] ]
+				       (litIdx isString and: [
+					        litIdx isNotEmpty and: [ litIdx allSatisfy: [ :ch | ch isDigit ] ] ])
+					       ifTrue: [ litIdx asString asInteger ]
 					       ifFalse: [ -1 ] ].
 		(idx >= 0 and: [ idx < maxIdx ]) ifTrue: [
 			(entry isArray and: [ entry size >= 3 ])
@@ -2706,22 +2707,16 @@ LLVMAOTSpecializationAndVectorPass >> emitVecBitXorGuardsIn: ctx [
 { #category : 'vector codegen' }
 LLVMAOTSpecializationAndVectorPass >> emitVecCollectionLenForPtr: oa type: atype [
 
-	| b hdr64 hdr32 ns fsh odd len |
+	| b hdr64 hdr32 ns len |
 	b := self builder.
 	hdr64 := b load: LLVMType i64 from: oa align: 8.
 	hdr32 := b trunc: hdr64 to: LLVMType i32.
 	ns := LLVMAOTRuntimeABI emitSpurNumSlotsOn: b function: self function objectPtr: oa header64: hdr64.
-	(atype = 'Array' or: [ atype = 'Float64Array' ])
-		ifTrue: [ len := ns ]
-		ifFalse: [
-			fsh := b lshr: hdr64 by: (LLVMValue i64: LLVMAOTFrameModel spurFormatShift).
-			(atype = 'Float32Array' or: [ atype = 'WordArray' ])
-				ifTrue: [
-					odd := b and: fsh and: (LLVMValue i64: 1).
-					len := b sub: (b shl: ns by: (LLVMValue i64: 1)) and: odd ]
-				ifFalse: [
-					odd := b and: fsh and: (LLVMValue i64: 7).
-					len := b sub: (b shl: ns by: (LLVMValue i64: 3)) and: odd ] ].
+	len := LLVMAOTRuntimeABI
+		       emitSpurCollectionLengthForType: atype
+		       header64: hdr64
+		       numSlots: ns
+		       on: b.
 	^ { len. hdr32 }
 ]
 
@@ -2841,7 +2836,7 @@ LLVMAOTSpecializationAndVectorPass >> emitVecExprLoad: expr state: bodyCtx [
 	info := self vecElementTypeAndAlignFor: atype.
 	ety := info first.
 	eal := info second.
-	ep := b gepTyped: ety ptr: ((bodyCtx at: #chunkBase) at: aref) index: (bodyCtx at: #vk).
+	ep := b gepTypedInboundsNuw: ety ptr: ((bodyCtx at: #chunkBase) at: aref) index: (bodyCtx at: #vk).
 	raw := b load: ety from: ep align: eal.
 	self
 		appendSuffix: ((bodyCtx at: #asSuf) at: aref ifAbsent: [ '' ])
@@ -2905,7 +2900,7 @@ LLVMAOTSpecializationAndVectorPass >> emitVecInnerLoopBodyAndStoresIn: ctx bodyC
 		info := self vecElementTypeAndAlignFor: atype.
 		ety := info first.
 		eal := info second.
-		ep := b gepTyped: ety ptr: ((bodyCtx at: #chunkBase) at: aref) index: vk.
+		ep := b gepTypedInboundsNuw: ety ptr: ((bodyCtx at: #chunkBase) at: aref) index: vk.
 		atype = 'Float32Array' ifTrue: [ sv := b fptrunc: vv to: LLVMType float ].
 		atype = 'Float64Array' ifTrue: [ sv := vv ].
 		atype = 'WordArray' ifTrue: [ sv := b trunc: vv to: LLVMType i32 ].
@@ -3057,7 +3052,7 @@ LLVMAOTSpecializationAndVectorPass >> emitVecLoadArrayMetaIn: ctx [
 		arrLen at: aref put: info first.
 		arrHdr32 at: aref put: info second.
 		((plan at: #indexedArrays) includes: aref) ifTrue: [
-			arrDataPtr at: aref put: (b gepI8: oa offset: 8) ] ].
+			arrDataPtr at: aref put: (b gepI8InboundsNuw: oa offset: 8) ] ].
 
 	^ Dictionary new
 		  at: #sortedIndexed put: sortedIdx;
@@ -3106,7 +3101,7 @@ LLVMAOTSpecializationAndVectorPass >> emitVecLoopBodyIn: ctx [
 	((ctx at: #arrMeta) at: #sortedIndexed) do: [ :aref |
 		| ety |
 		ety := (self vecElementTypeAndAlignFor: ((plan at: #allArrays) at: aref)) first.
-		chunkBase at: aref put: (b gepTyped: ety ptr: (((ctx at: #arrMeta) at: #arrDataPtr) at: aref) index: voff0) ].
+		chunkBase at: aref put: (b gepTypedInboundsNuw: ety ptr: (((ctx at: #arrMeta) at: #arrDataPtr) at: aref) index: voff0) ].
 	b br: innerBlk.
 
 	b positionAtEnd: innerBlk.
@@ -3301,7 +3296,9 @@ LLVMAOTSpecializationAndVectorPass >> emitVecLoopBoundIn: ctx i0: i0Val arrMeta:
 	nVal := (plan at: #isLe)
 		        ifTrue: [ limVal ]
 		        ifFalse: [ b sub: limVal and: (LLVMValue i64: 1) ].
-	nonEmpty := b icmp: #sle lhs: i0Val rhs: nVal.
+	nonEmpty := b
+		            and: (b icmp: #sle lhs: i0Val rhs: nVal)
+		            and: (b icmp: #slt lhs: nVal rhs: (LLVMValue i64: self class smi61Max)).
 	nonEmptyBlk := fn appendBlock: 'vne'.
 	b condBr: nonEmpty then: nonEmptyBlk else: scalarHdr.
 	b positionAtEnd: nonEmptyBlk.
@@ -3415,9 +3412,9 @@ LLVMAOTSpecializationAndVectorPass >> emitVecStoreTaggedStateForPlan: plan iv: i
 					       zeroOkBranchHint: true
 					       failBlock: failBlkOrNil ]
 			       ifFalse: [
-				       b or: (b shl: aVal by: (LLVMValue i64: 3)) and: (LLVMValue i64: 1) ].
+				       LLVMAOTRuntimeABI emitTaggedSmiFromSignedRawI64: aVal on: b ].
 		encodedAccs add: enc ].
-	iSmi := b or: (b shl: ivVal by: (LLVMValue i64: 3)) and: (LLVMValue i64: 1).
+	iSmi := LLVMAOTRuntimeABI emitTaggedNonNegSmiFromRawI64: ivVal on: b.
 	self store: iSmi toTempAt: (plan at: #ivTemp).
 	(plan at: #reductions) withIndexDo: [ :red :rIdx |
 		self store: (encodedAccs at: rIdx) toTempAt: red first ]
@@ -3440,7 +3437,7 @@ LLVMAOTSpecializationAndVectorPass >> loadVecSlotOop: refStr [
 			  load: LLVMType i64
 			  from: (b gepI8: mPtr offset: (LLVMAOTFrameModel literalByteOffset: li))
 			  align: 8
-			  tbaa: self module tbaaSpurPayloadId ].
+			  tbaa: self module tbaaSpurMethodLiteralId ].
 	self error: 'Unknown invariant slot ref: ' , refStr
 ]
 

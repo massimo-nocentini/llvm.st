@@ -25,6 +25,7 @@ Class {
 		'tbaaStackFrameId',
 		'tbaaSpurHeaderId',
 		'tbaaSpurPayloadId',
+		'tbaaSpurMethodLiteralId',
 		'unpredictableMetadataId',
 		'invariantLoadMetadataId',
 		'preserveMostColdHelpers'
@@ -276,6 +277,19 @@ LLVMModule >> tbaaSpurHeaderId [
 
 	self ensureSpur64TbaaTree.
 	^ tbaaSpurHeaderId
+]
+
+{ #category : 'metadata' }
+LLVMModule >> tbaaSpurMethodLiteralId [
+	"Lazily register the 5th disjoint Spur64 TBAA leaf `spur_method_literal` under `tbaaRootId` (`!""Spur64 TBAA""`) only when requested, preserving deterministic baseline metadata node numbering when unused."
+
+	| rootId litType |
+	tbaaSpurMethodLiteralId ifNotNil: [ ^ tbaaSpurMethodLiteralId ].
+	rootId := self tbaaRootId.
+	litType := self ensureMetadataNode: '!{!"spur_method_literal", !' , rootId asString , ', i64 0}'.
+	tbaaSpurMethodLiteralId := self ensureMetadataNode:
+		                           '!{!' , litType asString , ', !' , litType asString , ', i64 0}'.
+	^ tbaaSpurMethodLiteralId
 ]
 
 { #category : 'metadata' }

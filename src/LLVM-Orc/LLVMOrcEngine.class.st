@@ -64,7 +64,8 @@ Class {
 		'upgradingMethods',
 		'reprofilingHotMethods',
 		'reprofiledOnceMethods',
-		'upgradeFailedMethods'
+		'upgradeFailedMethods',
+		'foldImmediateLiterals'
 	],
 	#classVars : [
 		'Default'
@@ -572,46 +573,27 @@ LLVMOrcEngine >> compileAndInstall: aCompiledMethod optLevel: optLevel forceBail
 
 { #category : 'compiling' }
 LLVMOrcEngine >> compileAndInstall: aCompiledMethod optLevel: optLevel forceBailSupport: aBoolean forceBailAtPC: aPcOrNil [
-	"Lower aCompiledMethod to LLVM IR using the live VM layout (and optional Pass 2 speculative PIC feedback), compile via LLVMOrcPlugin, and register entry 0. Falls back cleanly to non-speculative lowering if the speculative epoch goes stale before registration."
+	"Lower aCompiledMethod to LLVM IR using the live VM layout (and optional Pass 2 speculative PIC feedback), compile via LLVMOrcPlugin, and register entry 0. Falls back cleanly to non-speculative lowering if the speculative epoch goes stale before registration, and re-lowers once if an immediate literal is mutated in place via objectAt:put: between lowering and registration."
 
-	| layout picInputs |
+	| layout allowSpec litRetries |
 	layout := self vmLayout.
-	picInputs := self speculativePicInputsFor: aCompiledMethod.
+	allowSpec := true.
+	litRetries := 0.
 	^ self lock critical: [
-		  | artifact unit installed needFallback |
+		  | installed done |
 		  installsInFlight := (installsInFlight ifNil: [ 0 ]) + 1.
 		  [
-			  needFallback := false.
-			  artifact := self
-				              lowerMethod: aCompiledMethod
-				              withPicFeedback: (picInputs ifNotNil: [ picInputs first ])
-				              speculativeEpoch: (picInputs ifNotNil: [ picInputs second ])
-				              layout: layout
-				              forceBailSupport: aBoolean
-				              forceBailAtPC: aPcOrNil
-				              optLevel: optLevel.
-			  unit := self
-				          compileIR: artifact irString
-				          name: artifact functionName
-				          optLevel: optLevel.
-			  [
-				  installed := self
-					               registerUnit: unit
-					               entry: 0
-					               method: aCompiledMethod
-					               flags: artifact flags
-					               artifact: artifact ]
-				  on: Error
-				  do: [ :ex |
-					  [ self retireCodeUnit: unit ] on: Error do: [ :ignore | ].
-					  (artifact usedSpeculation and: [ self isStaleSpeculativeEpochError: ex ])
-						  ifTrue: [ needFallback := true ]
-						  ifFalse: [ ex pass ] ].
-			  needFallback ifTrue: [
+			  installed := nil.
+			  done := false.
+			  [ done ] whileFalse: [
+				  | picInputs artifact unit |
+				  picInputs := allowSpec
+					               ifTrue: [ self speculativePicInputsFor: aCompiledMethod ]
+					               ifFalse: [ nil ].
 				  artifact := self
 					              lowerMethod: aCompiledMethod
-					              withPicFeedback: nil
-					              speculativeEpoch: nil
+					              withPicFeedback: (picInputs ifNotNil: [ picInputs first ])
+					              speculativeEpoch: (picInputs ifNotNil: [ picInputs second ])
 					              layout: layout
 					              forceBailSupport: aBoolean
 					              forceBailAtPC: aPcOrNil
@@ -626,11 +608,19 @@ LLVMOrcEngine >> compileAndInstall: aCompiledMethod optLevel: optLevel forceBail
 						               entry: 0
 						               method: aCompiledMethod
 						               flags: artifact flags
-						               artifact: artifact ]
+						               artifact: artifact.
+					  done := true ]
 					  on: Error
 					  do: [ :ex |
 						  [ self retireCodeUnit: unit ] on: Error do: [ :ignore | ].
-						  ex pass ] ].
+						  (allowSpec and: [
+							   artifact usedSpeculation and: [ self isStaleSpeculativeEpochError: ex ] ])
+							  ifTrue: [ allowSpec := false ]
+							  ifFalse: [
+								  (litRetries < 1 and: [
+									   artifact usedLiteralKeying and: [ self isStaleLiteralHashError: ex ] ])
+									  ifTrue: [ litRetries := litRetries + 1 ]
+									  ifFalse: [ ex pass ] ] ] ].
 			  installed ]
 			  ensure: [ installsInFlight := installsInFlight - 1 ] ]
 ]
@@ -701,7 +691,22 @@ LLVMOrcEngine >> compileAndInstallAsync: aCompiledMethod optLevel: optLevel forc
 { #category : 'private' }
 LLVMOrcEngine >> compileAndInstallAsync: aCompiledMethod optLevel: optLevel forceBailSupport: aBoolean forceBailAtPC: aPcOrNil picFeedback: picFeedbackDictOrNil speculativeEpoch: epochOrNil allowSpeculativeFallback: allowFallbackBoolean requireInstalled: requireInstalledBoolean [
 
-	| origClass origSelector layout artifact unit committed staleRetry |
+	^ self
+		  compileAndInstallAsync: aCompiledMethod
+		  optLevel: optLevel
+		  forceBailSupport: aBoolean
+		  forceBailAtPC: aPcOrNil
+		  picFeedback: picFeedbackDictOrNil
+		  speculativeEpoch: epochOrNil
+		  allowSpeculativeFallback: allowFallbackBoolean
+		  requireInstalled: requireInstalledBoolean
+		  allowLiteralHashRetry: true
+]
+
+{ #category : 'private' }
+LLVMOrcEngine >> compileAndInstallAsync: aCompiledMethod optLevel: optLevel forceBailSupport: aBoolean forceBailAtPC: aPcOrNil picFeedback: picFeedbackDictOrNil speculativeEpoch: epochOrNil allowSpeculativeFallback: allowFallbackBoolean requireInstalled: requireInstalledBoolean allowLiteralHashRetry: allowLitRetryBoolean [
+
+	| origClass origSelector layout artifact unit committed staleEpochRetry staleLitRetry |
 	origClass := aCompiledMethod methodClass.
 	origSelector := aCompiledMethod selector.
 	layout := self vmLayout.
@@ -718,7 +723,8 @@ LLVMOrcEngine >> compileAndInstallAsync: aCompiledMethod optLevel: optLevel forc
 		        name: artifact functionName
 		        optLevel: optLevel.
 	committed := false.
-	staleRetry := false.
+	staleEpochRetry := false.
+	staleLitRetry := false.
 	[
 		| result |
 		result := self lock critical: [
@@ -737,31 +743,67 @@ LLVMOrcEngine >> compileAndInstallAsync: aCompiledMethod optLevel: optLevel forc
 						          committed := true.
 						          installed := nil ]
 					          ifTrue: [
-						          [
-							          installed := self
-								                       registerUnit: unit
-								                       entry: 0
-								                       method: aCompiledMethod
-								                       flags: artifact flags
-								                       artifact: artifact.
-							          committed := true ]
-							          on: Error
-							          do: [ :ex |
+						          (self
+							           isArtifact: artifact
+							           literalHashCurrentForMethod: aCompiledMethod)
+							          ifFalse: [
 								          [ self retireCodeUnit: unit ] on: Error do: [ :ignore | ].
 								          committed := true.
-								          (allowFallbackBoolean == true and: [
-									           artifact usedSpeculation and: [
-										           self isStaleSpeculativeEpochError: ex ] ])
-									          ifTrue: [
-										          staleRetry := true.
-										          installed := nil ]
-									          ifFalse: [ ex pass ] ] ].
+								          allowLitRetryBoolean == true
+									          ifTrue: [ staleLitRetry := true ]
+									          ifFalse: [
+										          self retireDeadVMExpiredSlotsForMethod: aCompiledMethod ].
+								          installed := nil ]
+							          ifTrue: [
+								          [
+									          installed := self
+										                       registerUnit: unit
+										                       entry: 0
+										                       method: aCompiledMethod
+										                       flags: artifact flags
+										                       artifact: artifact.
+									          committed := true ]
+									          on: Error
+									          do: [ :ex |
+										          [ self retireCodeUnit: unit ] on: Error do: [ :ignore | ].
+										          committed := true.
+										          (allowFallbackBoolean == true and: [
+											           artifact usedSpeculation and: [
+												           self isStaleSpeculativeEpochError: ex ] ])
+											          ifTrue: [
+												          staleEpochRetry := true.
+												          installed := nil ]
+											          ifFalse: [
+												          (artifact usedLiteralKeying and: [
+													           self isStaleLiteralHashError: ex ])
+													          ifTrue: [
+														          allowLitRetryBoolean == true
+															          ifTrue: [ staleLitRetry := true ]
+															          ifFalse: [
+																          self retireDeadVMExpiredSlotsForMethod: aCompiledMethod ].
+														          installed := nil ]
+													          ifFalse: [ ex pass ] ] ] ] ].
 				          installed ]
 				          ensure: [ installsInFlight := installsInFlight - 1 ] ].
-		staleRetry ifFalse: [ ^ result ] ]
+		(staleEpochRetry or: [ staleLitRetry ]) ifFalse: [ ^ result ] ]
 		ifCurtailed: [
 			committed ifFalse: [
 				[ self retireCodeUnit: unit ] on: Error do: [ :ignore | ] ] ].
+	staleLitRetry ifTrue: [
+		| freshPic |
+		freshPic := allowFallbackBoolean == true
+			            ifTrue: [ self speculativePicInputsFor: aCompiledMethod ]
+			            ifFalse: [ nil ].
+		^ self
+			  compileAndInstallAsync: aCompiledMethod
+			  optLevel: optLevel
+			  forceBailSupport: aBoolean
+			  forceBailAtPC: aPcOrNil
+			  picFeedback: (freshPic ifNotNil: [ freshPic first ])
+			  speculativeEpoch: (freshPic ifNotNil: [ freshPic second ])
+			  allowSpeculativeFallback: (allowFallbackBoolean == true and: [ freshPic notNil ])
+			  requireInstalled: requireInstalledBoolean
+			  allowLiteralHashRetry: false ].
 	^ self
 		  compileAndInstallAsync: aCompiledMethod
 		  optLevel: optLevel
@@ -771,6 +813,7 @@ LLVMOrcEngine >> compileAndInstallAsync: aCompiledMethod optLevel: optLevel forc
 		  speculativeEpoch: nil
 		  allowSpeculativeFallback: false
 		  requireInstalled: requireInstalledBoolean
+		  allowLiteralHashRetry: allowLitRetryBoolean
 ]
 
 { #category : 'compiling' }
@@ -920,6 +963,7 @@ LLVMOrcEngine >> compileIR: anIRString name: aNameString optLevel: optLevel [
 			          handle: handle
 			          name: aNameString
 			          optLevel: optLevel.
+		  unit isUffiStub: (anIRString includesSubstring: '!llvmir.orc.uffi').
 		  activeUnits at: handle put: unit.
 		  unit ]
 ]
@@ -1014,6 +1058,7 @@ LLVMOrcEngine >> compileIRAsync: anIRString name: aNameString optLevel: optLevel
 							        handle: unitHandle
 							        name: aNameString
 							        optLevel: optLevel.
+						unit isUffiStub: (anIRString includesSubstring: '!llvmir.orc.uffi').
 						activeUnits at: unitHandle put: unit.
 						completed := true ].
 					status = -1 ifTrue: [
@@ -1505,6 +1550,7 @@ LLVMOrcEngine >> initialize [
 	methodKeyIndexSession := nil.
 	lastMethodIndexRebuildMs := nil.
 	useSpeculativePicFeedback := true.
+	foldImmediateLiterals := false.
 	self installSystemHooks
 ]
 
@@ -1935,6 +1981,7 @@ LLVMOrcEngine >> lowerMethod: aCompiledMethod withPicFeedback: picFeedbackDictOr
 		            targetLayout: aLayout;
 		            forceBailSupport: aBoolean;
 		            forceBailAtPC: aPcOrNil;
+		            foldImmediateLiterals: self foldImmediateLiterals;
 		            picFeedback: picFeedbackDictOrNil;
 		            speculativeEpoch: epochOrNil;
 		            enableClusterInlining: effOpt >= 2;
@@ -1967,11 +2014,32 @@ LLVMOrcEngine >> picMapAtEpoch: expectedEpoch forMethod: aCompiledMethod [
 	^ map
 ]
 
+{ #category : 'private' }
+LLVMOrcEngine >> isArtifact: anArtifactOrNil literalHashCurrentForMethod: aCompiledMethod [
+	"Answer false when `anArtifactOrNil` folded immediate literals (`usedLiteralKeying`) under an `expectedLiteralHash` that no longer matches `aCompiledMethod`'s live literal hash."
+
+	(anArtifactOrNil notNil and: [
+		 anArtifactOrNil usedLiteralKeying and: [
+			 anArtifactOrNil expectedLiteralHash notNil ] ]) ifFalse: [ ^ true ].
+	^ (self literalHashFor: aCompiledMethod) = anArtifactOrNil expectedLiteralHash
+]
+
+{ #category : 'private - adaptive' }
+LLVMOrcEngine >> isStaleLiteralHashError: anError [
+
+	| msg |
+	(anError isKindOf: LLVMOrcError) ifFalse: [ ^ false ].
+	anError errorCode == #'stale literal hash' ifTrue: [ ^ true ].
+	msg := ((anError pluginMessage ifNil: [ anError messageText ]) ifNil: [ '' ]) asLowercase.
+	^ msg includesSubstring: 'literal hash changed'
+]
+
 { #category : 'private - adaptive' }
 LLVMOrcEngine >> isStaleSpeculativeEpochError: anError [
 
 	| code msg |
 	(anError isKindOf: LLVMOrcError) ifFalse: [ ^ false ].
+	(self isStaleLiteralHashError: anError) ifTrue: [ ^ false ].
 	code := anError errorCode.
 	code == #'no modification' ifTrue: [ ^ true ].
 	msg := ((anError pluginMessage ifNil: [ anError messageText ]) ifNil: [ '' ]) asLowercase.
@@ -2640,6 +2708,23 @@ LLVMOrcEngine >> methodHasLiteralSendForPic: aCompiledMethod [
 ]
 
 { #category : 'private - adaptive' }
+LLVMOrcEngine >> retireDeadVMExpiredSlotsForMethod: aCompiledMethod [
+	"Retire any tracked slots for `aCompiledMethod` that are no longer live in the VM hash table (e.g., an `-O1` `LIT_KEYED` slot orphaned by `objectAt:put:` literal mutation)."
+
+	| dead |
+	self isAvailable ifFalse: [ ^ self ].
+	dead := (installedBySlot values select: [ :im |
+		         im isValid and: [
+			         im method == aCompiledMethod and: [
+				         (self isInstalledMethodLiveInVM: im) not ] ] ]) asArray.
+	dead do: [ :im |
+		im isValid ifTrue: [
+			[ self retireInstalledMethod: im ]
+				on: Error
+				do: [ :ignore | ] ] ]
+]
+
+{ #category : 'private - adaptive' }
 LLVMOrcEngine >> upgradingMethods [
 
 	^ upgradingMethods ifNil: [ upgradingMethods := IdentitySet new ]
@@ -2677,18 +2762,14 @@ LLVMOrcEngine >> upgradeHotInstalledMethodsBudget: maxCountInteger minHits: minH
 		              | pairs sorted |
 		              pairs := OrderedCollection new.
 		              installedBySlot values do: [ :im |
-			              | unitOpt effFlags hits m |
+			              | unitOpt hits m |
 			              m := im method.
 			              unitOpt := im unit
 				                         ifNil: [ hotOpt ]
 				                         ifNotNil: [ :u | u optLevel ifNil: [ hotOpt ] ].
-			              effFlags := (im flags ifNil: [ 0 ]) bitOr:
-				                          (im artifact
-					                           ifNil: [ 0 ]
-					                           ifNotNil: [ :a | a flags ifNil: [ 0 ] ]).
 			              (im isValid
 				               and: [ unitOpt < hotOpt
-				               and: [ (effFlags bitAnd: 32) = 0
+				               and: [ im isUffiStub not
 				               and: [ (self isMethodValidForTierUp: m)
 				               and: [ (self upgradingMethods includes: m) not
 				               and: [ (self upgradeFailedMethods includes: m) not
@@ -2788,14 +2869,17 @@ LLVMOrcEngine >> upgradeHotInstalledMethodsBudget: maxCountInteger minHits: minH
 											self reprofilingHotMethods remove: method ifAbsent: [ ].
 											adaptiveUpgradedCount := self adaptiveUpgradedCount + 1 ] ] ] ] ]
 					on: Error
-					do: [ :ignore |
+					do: [ :ex |
 						failed := failed + 1.
 						self lock critical: [
-							(self isMethodValidForTierUp: method) ifTrue: [
+							self retireDeadVMExpiredSlotsForMethod: method.
+							((self isStaleLiteralHashError: ex) not and: [
+								 self isMethodValidForTierUp: method ]) ifTrue: [
 								self upgradeFailedMethods add: method ] ] ] ]
 				ensure: [
 					self lock critical: [
 						self upgradingMethods remove: method ifAbsent: [ ].
+						self retireDeadVMExpiredSlotsForMethod: method.
 						(self hasTrackedValidSlotForMethod: method) ifFalse: [
 							retiredMethods add: method ] ] ] ].
 		Processor yield ].
@@ -3206,17 +3290,12 @@ LLVMOrcEngine >> isUffiMarshallingSupportMethod: aCompiledMethod [
 
 { #category : 'private' }
 LLVMOrcEngine >> retireInstalledUffiMethods [
-	"Retire any installed uFFI C-ABI trampoline slots (flagged with LLVMIR_AOT_FLAG_LIT_KEYED = 32) when #tfPointerAddress or a UnifiedFFI marshalling hook is added, modified, or removed anywhere in the hierarchy."
+	"Retire any installed uFFI C-ABI trampoline slots (`im isUffiStub`) when #tfPointerAddress or a UnifiedFFI marshalling hook is added, modified, or removed anywhere in the hierarchy, without disturbing non-uFFI literal-keyed methods."
 
 	| uffiSlots |
 	self isAvailable ifFalse: [ ^ self ].
 	uffiSlots := (installedBySlot values select: [ :im |
-		              | effFlags |
-		              effFlags := (im flags ifNil: [ 0 ]) bitOr:
-			                          (im artifact
-				                           ifNil: [ 0 ]
-				                           ifNotNil: [ :a | a flags ifNil: [ 0 ] ]).
-		              im isValid and: [ (effFlags bitAnd: 32) ~= 0 ] ]) asArray.
+		              im isValid and: [ im isUffiStub ] ]) asArray.
 	uffiSlots do: [ :im |
 		im isValid ifTrue: [
 			[ self retireInstalledMethod: im ]
@@ -4241,16 +4320,46 @@ LLVMOrcEngine >> registerUnit: aCodeUnit entry: zeroBasedIdx method: aCompiledMe
 
 { #category : 'registration' }
 LLVMOrcEngine >> registerUnit: aCodeUnit entry: zeroBasedIdx method: aCompiledMethod flags: flagsInt artifact: anArtifactOrNil [
+	"Register entry `zeroBasedIdx` of `aCodeUnit` for `aCompiledMethod` with `flagsInt` and optional `anArtifactOrNil`.
+	 When `anArtifactOrNil` has `usedLiteralKeying`, the literal-hash freshness check (`isArtifact:literalHashCurrentForMethod:`) and `primitiveRegister:` run atomically inside `[ ... ] valueUnpreemptively` so higher-priority Smalltalk processes cannot mutate literals via `objectAt:put:` between verification and VM registration.
+	 If `expectedLiteralHash` mismatches `aCompiledMethod` at registration time, `aCodeUnit` is automatically retired if it has no valid installed entries yet (so multi-entry units should not mix folded stale entries before valid sibling entries are registered) and `LLVMOrcError` (`#'stale literal hash'`) is signaled."
 
 	^ self lock critical: [
-		  | slotHandle effFlags displaced installed |
+		  | hashCurrent slotHandle effFlags displaced installed |
 		  installsInFlight := (installsInFlight ifNil: [ 0 ]) + 1.
 		  [
-			  slotHandle := self
-				                primitiveRegister: aCodeUnit handle
-				                entry: zeroBasedIdx
-				                method: aCompiledMethod
-				                flags: flagsInt.
+			  hashCurrent := true.
+			  slotHandle := (anArtifactOrNil notNil and: [ anArtifactOrNil usedLiteralKeying ])
+				                ifTrue: [
+					                [
+						                (self
+							                 isArtifact: anArtifactOrNil
+							                 literalHashCurrentForMethod: aCompiledMethod)
+							                ifTrue: [
+								                self
+									                primitiveRegister: aCodeUnit handle
+									                entry: zeroBasedIdx
+									                method: aCompiledMethod
+									                flags: flagsInt ]
+							                ifFalse: [
+								                hashCurrent := false.
+								                nil ] ] valueUnpreemptively ]
+				                ifFalse: [
+					                self
+						                primitiveRegister: aCodeUnit handle
+						                entry: zeroBasedIdx
+						                method: aCompiledMethod
+						                flags: flagsInt ].
+			  hashCurrent ifFalse: [
+				  (aCodeUnit installedMethods noneSatisfy: [ :each | each isValid ]) ifTrue: [
+					  [ self retireCodeUnit: aCodeUnit ]
+						  on: Error
+						  do: [ :ignore | ] ].
+				  LLVMOrcError
+					  signalPrimitive: 'primitiveRegister'
+					  errorCode: #'stale literal hash'
+					  pluginMessage:
+						  'Method literal hash changed after lowering (stale folded immediate literal)' ].
 			  effFlags := ([ (self slotStats: slotHandle) at: #flags ]
 				               on: Error
 				               do: [ nil ]) ifNil: [ flagsInt ifNil: [ 0 ] ].
@@ -4265,6 +4374,10 @@ LLVMOrcEngine >> registerUnit: aCodeUnit entry: zeroBasedIdx method: aCompiledMe
 				               entryIndex: zeroBasedIdx
 				               flags: effFlags
 				               artifact: anArtifactOrNil.
+			  (anArtifactOrNil isNil and: [
+				   ((flagsInt ifNil: [ 0 ]) bitAnd: 32) = 0 and: [
+					   ((effFlags ifNil: [ 0 ]) bitAnd: 32) ~= 0 ] ]) ifTrue: [
+				  installed isUffiStub: true ].
 			  aCodeUnit addInstalledMethod: installed.
 			  installedBySlot at: slotHandle put: installed.
 			  displaced do: [ :oldIm |
@@ -4718,6 +4831,22 @@ LLVMOrcEngine >> useAsyncCompile [
 LLVMOrcEngine >> useAsyncCompile: aBooleanOrNil [
 
 	useAsyncCompile := aBooleanOrNil ifNotNil: [ aBooleanOrNil == true ]
+]
+
+{ #category : 'accessing' }
+LLVMOrcEngine >> foldImmediateLiterals [
+	"Answer whether live ORC method lowering folds Spur64 immediate literals (`SmallInteger`, `Character`, `SmallFloat64`) directly into inline 64-bit constants (opt-in, default false).
+	Non-speculative folded methods carry `LLVMIR_AOT_FLAG_LIT_KEYED` (`32`), so an image-wide `become:` bumps `g_become_epoch` and deactivates the slot (`isMethodInstalled:` answers `false` while execution continues cleanly in Pass 1/Pass 2; calling `compileAndInstall:` again reinstalls it)."
+
+	^ foldImmediateLiterals == true
+]
+
+{ #category : 'accessing' }
+LLVMOrcEngine >> foldImmediateLiterals: aBoolean [
+	"Set whether live ORC method lowering folds Spur64 immediate literals directly into inline 64-bit constants (opt-in, default false).
+	Non-speculative folded methods carry `LLVMIR_AOT_FLAG_LIT_KEYED` (`32`), so an image-wide `become:` bumps `g_become_epoch` and deactivates the slot (`isMethodInstalled:` answers `false` while execution continues cleanly in Pass 1/Pass 2; calling `compileAndInstall:` again reinstalls it)."
+
+	foldImmediateLiterals := aBoolean == true
 ]
 
 { #category : 'accessing' }

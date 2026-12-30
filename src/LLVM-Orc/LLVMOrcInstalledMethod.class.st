@@ -17,7 +17,8 @@ Class {
 		'artifact',
 		'installedAotEpoch',
 		'session',
-		'isRetired'
+		'isRetired',
+		'isUffiStub'
 	],
 	#category : 'LLVM-Orc',
 	#package : 'LLVM-Orc'
@@ -74,6 +75,13 @@ LLVMOrcInstalledMethod >> hits [
 ]
 
 { #category : 'initialization' }
+LLVMOrcInstalledMethod >> initialize [
+
+	super initialize.
+	isUffiStub := false
+]
+
+{ #category : 'initialization' }
 LLVMOrcInstalledMethod >> initializeEngine: anEngine unit: aCodeUnit slotHandle: slotHandleInt method: aCompiledMethod entryIndex: zeroBasedIdx flags: flagsInt artifact: anArtifactOrNil [
 
 	engine := anEngine.
@@ -88,7 +96,27 @@ LLVMOrcInstalledMethod >> initializeEngine: anEngine unit: aCodeUnit slotHandle:
 	installedAotEpoch := 0.
 	rawSlotIndex := nil.
 	session := Smalltalk session.
-	isRetired := false
+	isRetired := false.
+	self isUffiStub: ((anArtifactOrNil notNil and: [ anArtifactOrNil isUffiStub ])
+			 or: [
+				 aCodeUnit notNil and: [
+					 (aCodeUnit respondsTo: #isUffiStub) and: [ aCodeUnit isUffiStub ] ] ])
+]
+
+{ #category : 'testing' }
+LLVMOrcInstalledMethod >> isUffiStub [
+
+	(isUffiStub == true or: [ isUffiStub == false ]) ifTrue: [ ^ isUffiStub ].
+	(unit notNil and: [
+		 (unit respondsTo: #isUffiStubOrNil) and: [ unit isUffiStubOrNil notNil ] ])
+		ifTrue: [ ^ unit isUffiStubOrNil == true ].
+	^ ((flags ifNil: [ 0 ]) bitAnd: 32) ~= 0
+]
+
+{ #category : 'accessing' }
+LLVMOrcInstalledMethod >> isUffiStub: aBoolean [
+
+	isUffiStub := aBoolean == true
 ]
 
 { #category : 'accessing' }

@@ -257,7 +257,7 @@ LLVMAOTKnownSendEmitter >> loadLiteralSelectorAt: litIdx [
 	curMethod := self loadMethod.
 	methodPtr := b intToPtr: curMethod type: LLVMType ptr.
 	selPtr := b gepI8: methodPtr offset: (LLVMAOTFrameModel literalByteOffset: litIdx).
-	^ b load: LLVMType i64 from: selPtr align: 8
+	^ b load: LLVMType i64 from: selPtr align: 8 tbaa: self module tbaaSpurMethodLiteralId
 ]
 
 { #category : 'private - helpers' }
@@ -336,18 +336,18 @@ LLVMAOTKnownSendEmitter >> emitMatchesWordClassIndex: ciVal [
 { #category : 'private - helpers' }
 LLVMAOTKnownSendEmitter >> emitSpurLengthFromSlots: numSlots header64: hdr64 elementKind: kindSymbol [
 
-	| b nsScaled fsh odd |
-	kindSymbol == #array ifTrue: [ ^ numSlots ].
-	b := self builder.
-	kindSymbol == #bytes ifTrue: [
-		nsScaled := b shl: numSlots by: (LLVMValue i64: 3).
-		fsh := b lshr: hdr64 by: (LLVMValue i64: LLVMAOTFrameModel spurFormatShift).
-		odd := b and: fsh and: (LLVMValue i64: 7).
-		^ b sub: nsScaled and: odd ].
-	nsScaled := b shl: numSlots by: (LLVMValue i64: 1).
-	fsh := b lshr: hdr64 by: (LLVMValue i64: LLVMAOTFrameModel spurFormatShift).
-	odd := b and: fsh and: (LLVMValue i64: 1).
-	^ b sub: nsScaled and: odd
+	| typeName |
+	typeName := kindSymbol == #array
+		            ifTrue: [ 'Array' ]
+		            ifFalse: [
+			            kindSymbol == #bytes
+				            ifTrue: [ 'ByteArray' ]
+				            ifFalse: [ 'WordArray' ] ].
+	^ LLVMAOTRuntimeABI
+		  emitSpurCollectionLengthForType: typeName
+		  header64: hdr64
+		  numSlots: numSlots
+		  on: self builder
 ]
 
 { #category : 'private - helpers' }
@@ -368,11 +368,8 @@ LLVMAOTKnownSendEmitter >> emitSpurLengthObjectPtr: objPtr header64: hdr64OrNil 
 { #category : 'private - helpers' }
 LLVMAOTKnownSendEmitter >> emitZeroBasedIndexFromSmi: ixOop knownType: ixTypeOrNil failBlock: fallbackBlk [
 
-	| b ixn |
 	self emitCheckSmi: ixOop knownType: ixTypeOrNil failBlock: fallbackBlk.
-	b := self builder.
-	ixn := b ashr: ixOop by: (LLVMValue i64: 3).
-	^ b sub: ixn and: (LLVMValue i64: 1)
+	^ LLVMAOTRuntimeABI emitOneBasedSmiToZeroBasedIndex0: ixOop on: self builder
 ]
 
 { #category : 'private - helpers' }
@@ -423,42 +420,38 @@ LLVMAOTKnownSendEmitter >> emitResolveByteReceiver: rv knownType: rType fallback
 { #category : 'private - memory' }
 LLVMAOTKnownSendEmitter >> emitLoadByteElementFrom: ra index: idx [
 
-	| b ep b8 b64 bsh |
+	| b ep b8 b64 |
 	b := self builder.
-	ep := b gepI8: (b gepI8: ra offset: idx) offset: 8.
+	ep := LLVMAOTRuntimeABI emitSpurPayloadElementPtr: ra elementType: LLVMType i8 index0: idx on: b.
 	b8 := b load: LLVMType i8 from: ep align: 1.
 	b64 := b zext: b8 to: LLVMType i64.
-	bsh := b shl: b64 by: (LLVMValue i64: 3).
-	^ b or: bsh and: (LLVMValue i64: LLVMAOTFrameModel spurSmiTag)
+	^ LLVMAOTRuntimeABI emitTaggedNonNegSmiFromRawI64: b64 on: b
 ]
 
 { #category : 'private - memory' }
 LLVMAOTKnownSendEmitter >> emitLoadPointerElementFrom: ra index: idx [
 
-	| b bo ep |
+	| b ep |
 	b := self builder.
-	bo := b shl: idx by: (LLVMValue i64: 3).
-	ep := b gepI8: (b gepI8: ra offset: bo) offset: 8.
+	ep := LLVMAOTRuntimeABI emitSpurPayloadElementPtr: ra elementType: LLVMType i64 index0: idx on: b.
 	^ b load: LLVMType i64 from: ep align: 8
 ]
 
 { #category : 'private - memory' }
 LLVMAOTKnownSendEmitter >> emitLoadWordElementFrom: ra index: idx [
 
-	| b bo ep w32 w64 wsh |
+	| b ep w32 w64 |
 	b := self builder.
-	bo := b shl: idx by: (LLVMValue i64: 2).
-	ep := b gepI8: (b gepI8: ra offset: bo) offset: 8.
+	ep := LLVMAOTRuntimeABI emitSpurPayloadElementPtr: ra elementType: LLVMType i32 index0: idx on: b.
 	w32 := b load: LLVMType i32 from: ep align: 4.
 	w64 := b zext: w32 to: LLVMType i64.
-	wsh := b shl: w64 by: (LLVMValue i64: 3).
-	^ b or: wsh and: (LLVMValue i64: LLVMAOTFrameModel spurSmiTag)
+	^ LLVMAOTRuntimeABI emitTaggedNonNegSmiFromRawI64: w64 on: b
 ]
 
 { #category : 'private - memory' }
 LLVMAOTKnownSendEmitter >> emitStoreArrayElementTo: ra receiverOop: rv header32: hdr32 index: idx value: vv valueType: vType fallbackBlock: fallbackBlk [
 
-	| b wbNeeded stBlk bo ep |
+	| b wbNeeded stBlk ep |
 	b := self builder.
 	(vType = 'SmallInteger' or: [ vType = 'SmallFloat64' ])
 		ifTrue: [
@@ -483,8 +476,7 @@ LLVMAOTKnownSendEmitter >> emitStoreArrayElementTo: ra receiverOop: rv header32:
 			stBlk := self function appendBlock: 'ks_ast'.
 			b condBr: wbNeeded then: fallbackBlk else: stBlk.
 			b positionAtEnd: stBlk ].
-	bo := b shl: idx by: (LLVMValue i64: 3).
-	ep := b gepI8: (b gepI8: ra offset: bo) offset: 8.
+	ep := LLVMAOTRuntimeABI emitSpurPayloadElementPtr: ra elementType: LLVMType i64 index0: idx on: b.
 	b store: vv to: ep align: 8
 ]
 
@@ -500,14 +492,14 @@ LLVMAOTKnownSendEmitter >> emitStoreByteValue: vv valueType: vType to: ra index:
 	b condBr: vok then: stBlk else: fallbackBlk.
 	b positionAtEnd: stBlk.
 	vb := b trunc: vn to: LLVMType i8.
-	ep := b gepI8: (b gepI8: ra offset: idx) offset: 8.
+	ep := LLVMAOTRuntimeABI emitSpurPayloadElementPtr: ra elementType: LLVMType i8 index0: idx on: b.
 	b store: vb to: ep align: 1
 ]
 
 { #category : 'private - memory' }
 LLVMAOTKnownSendEmitter >> emitStoreWordValue: vv valueType: vType to: ra index: idx fallbackBlock: fallbackBlk [
 
-	| b vn vok stBlk vw bo ep |
+	| b vn vok stBlk vw ep |
 	self emitCheckSmi: vv knownType: vType failBlock: fallbackBlk.
 	b := self builder.
 	vn := b ashr: vv by: (LLVMValue i64: 3).
@@ -516,8 +508,7 @@ LLVMAOTKnownSendEmitter >> emitStoreWordValue: vv valueType: vType to: ra index:
 	b condBr: vok then: stBlk else: fallbackBlk.
 	b positionAtEnd: stBlk.
 	vw := b trunc: vn to: LLVMType i32.
-	bo := b shl: idx by: (LLVMValue i64: 2).
-	ep := b gepI8: (b gepI8: ra offset: bo) offset: 8.
+	ep := LLVMAOTRuntimeABI emitSpurPayloadElementPtr: ra elementType: LLVMType i32 index0: idx on: b.
 	b store: vw to: ep align: 4
 ]
 
@@ -836,7 +827,7 @@ LLVMAOTKnownSendEmitter >> emitKnownBitXorInDepth: inDepth surviving: surviving 
 			self emitCheckSmi: rv knownType: rType failBlock: fallbackBlk.
 			self emitCheckSmi: av knownType: aType failBlock: fallbackBlk ].
 	xv := b xor: rv and: av.
-	res := b or: xv and: (LLVMValue i64: LLVMAOTFrameModel spurSmiTag).
+	res := b orDisjoint: xv and: (LLVMValue i64: LLVMAOTFrameModel spurSmiTag).
 	self finishWithResult: res surviving: surviving nextBlock: nextBlk
 ]
 
@@ -1060,7 +1051,7 @@ LLVMAOTKnownSendEmitter >> emitKnownSquaredSmi: rv surviving: surviving nextBloc
 	b condBr: ovBit then: fallbackBlk else: okBlk.
 
 	b positionAtEnd: okBlk.
-	res := b or: prod and: (LLVMValue i64: LLVMAOTFrameModel spurSmiTag).
+	res := b orDisjoint: prod and: (LLVMValue i64: LLVMAOTFrameModel spurSmiTag).
 	self finishWithResult: res surviving: surviving nextBlock: nextBlk
 ]
 

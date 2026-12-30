@@ -1336,8 +1336,8 @@ LLVMAOTSpeculativeInliner >> emitIntrinsicByteStringEquals: rcvr site: picSite s
 		       call: 'llvmir_simd_bytes_equal'
 		       returnType: LLVMType i32
 		       args: {
-				       (b gepI8: rPtr offset: 8).
-				       (b gepI8: aPtr offset: 8).
+				       (b gepI8InboundsNuw: rPtr offset: 8).
+				       (b gepI8InboundsNuw: aPtr offset: 8).
 				       rLen }
 		       name: 'bseq'.
 	eq := b icmp: #ne lhs: cmp rhs: (LLVMValue i32: 0).
@@ -1388,7 +1388,12 @@ LLVMAOTSpeculativeInliner >> emitIntrinsicHeapIdentityHash: rcvr scaledBy256: sc
 	b positionAtEnd: okBlk.
 	h64 := b zext: h22 to: LLVMType i64.
 	shift := scaledBool ifTrue: [ 11 ] ifFalse: [ 3 ].
-	res := b or: (b shl: h64 by: (LLVMValue i64: shift)) and: (LLVMValue i64: LLVMAOTFrameModel spurSmiTag).
+	res := scaledBool
+		       ifTrue: [
+			       b
+				       orDisjoint: (b shlNuwNsw: h64 by: (LLVMValue i64: shift))
+				       and: (LLVMValue i64: LLVMAOTFrameModel spurSmiTag) ]
+		       ifFalse: [ LLVMAOTRuntimeABI emitTaggedNonNegSmiFromRawI64: h64 on: b ].
 	self store: res toStackAt: surviving + 1.
 	b br: fastNextBlk
 ]
@@ -1402,7 +1407,7 @@ LLVMAOTSpeculativeInliner >> emitIntrinsicSmiHashMultiply: rcvr surviving: survi
 	v := b ashr: rcvr by: (LLVMValue i64: 3).
 	prod := b mul: v and: (LLVMValue i64: 1664525).
 	masked := b and: prod and: (LLVMValue i64: 16r0FFFFFFF).
-	res := b or: (b shl: masked by: (LLVMValue i64: 3)) and: (LLVMValue i64: LLVMAOTFrameModel spurSmiTag).
+	res := LLVMAOTRuntimeABI emitTaggedNonNegSmiFromRawI64: masked on: b.
 	self store: res toStackAt: surviving + 1.
 	b br: fastNextBlk
 ]
@@ -1410,7 +1415,7 @@ LLVMAOTSpeculativeInliner >> emitIntrinsicSmiHashMultiply: rcvr surviving: survi
 { #category : 'private - intrinsics' }
 LLVMAOTSpeculativeInliner >> emitSpurByteLengthForPtr: objPtr header64: hdr64 prefix: pfx [
 
-	| b entryBlk ovBlk mergeBlk ns0 is255 ovWord nsOv ns odd raw zeroNs |
+	| b entryBlk ovBlk mergeBlk ns0 is255 ovWord nsOv ns |
 	b := self builder.
 	entryBlk := b currentBlock.
 	ns0 := b lshr: hdr64 by: (LLVMValue i64: 56).
@@ -1426,10 +1431,11 @@ LLVMAOTSpeculativeInliner >> emitSpurByteLengthForPtr: objPtr header64: hdr64 pr
 
 	b positionAtEnd: mergeBlk.
 	ns := b phi: LLVMType i64 incoming: { (ns0 -> entryBlk). (nsOv -> ovBlk) }.
-	odd := b and: (b lshr: hdr64 by: (LLVMValue i64: 24)) and: (LLVMValue i64: 7).
-	raw := b sub: (b shl: ns by: (LLVMValue i64: 3)) and: odd.
-	zeroNs := b icmp: #eq lhs: ns rhs: (LLVMValue i64: 0).
-	^ b select: zeroNs then: (LLVMValue i64: 0) else: raw
+	^ LLVMAOTRuntimeABI
+		  emitSpurCollectionLengthForType: 'ByteString'
+		  header64: hdr64
+		  numSlots: ns
+		  on: b
 ]
 
 { #category : 'private - intrinsics' }
@@ -1446,7 +1452,7 @@ LLVMAOTSpeculativeInliner >> emitIntrinsicSmiAbs: rcvr surviving: surviving fast
 	b positionAtEnd: okBlk.
 	negV := b sub: (LLVMValue i64: 0) and: v.
 	absV := b smax: v and: negV.
-	res := b or: (b shl: absV by: (LLVMValue i64: 3)) and: (LLVMValue i64: LLVMAOTFrameModel spurSmiTag).
+	res := LLVMAOTRuntimeABI emitTaggedNonNegSmiFromRawI64: absV on: b.
 	self store: res toStackAt: surviving + 1.
 	b br: fastNextBlk
 ]
@@ -1482,7 +1488,7 @@ LLVMAOTSpeculativeInliner >> emitIntrinsicSmiBitCount: rcvr surviving: surviving
 
 	b positionAtEnd: okBlk.
 	cnt := b ctpop64: v.
-	res := b or: (b shl: cnt by: (LLVMValue i64: 3)) and: (LLVMValue i64: LLVMAOTFrameModel spurSmiTag).
+	res := LLVMAOTRuntimeABI emitTaggedNonNegSmiFromRawI64: cnt on: b.
 	self store: res toStackAt: surviving + 1.
 	b br: fastNextBlk
 ]
@@ -1501,7 +1507,7 @@ LLVMAOTSpeculativeInliner >> emitIntrinsicSmiHighBit: rcvr surviving: surviving 
 	b positionAtEnd: okBlk.
 	lz := b ctlz64: v isZeroPoison: false.
 	hb := b sub: (LLVMValue i64: 64) and: lz.
-	res := b or: (b shl: hb by: (LLVMValue i64: 3)) and: (LLVMValue i64: LLVMAOTFrameModel spurSmiTag).
+	res := LLVMAOTRuntimeABI emitTaggedNonNegSmiFromRawI64: hb on: b.
 	self store: res toStackAt: surviving + 1.
 	b br: fastNextBlk
 ]
@@ -1525,7 +1531,7 @@ LLVMAOTSpeculativeInliner >> emitIntrinsicSmiLowBit: rcvr surviving: surviving f
 	b positionAtEnd: nzBlk.
 	tz := b cttz64: v isZeroPoison: true.
 	lb := b add: tz and: (LLVMValue i64: 1).
-	res := b or: (b shl: lb by: (LLVMValue i64: 3)) and: (LLVMValue i64: LLVMAOTFrameModel spurSmiTag).
+	res := LLVMAOTRuntimeABI emitTaggedNonNegSmiFromRawI64: lb on: b.
 	self store: res toStackAt: surviving + 1.
 	b br: fastNextBlk
 ]
@@ -1800,7 +1806,7 @@ LLVMAOTSpeculativeInliner >> emitInlinedSpecialOp: op inDepth: cInDepth stackSlo
 		qOrM := op = 106
 			        ifTrue: [ b srem: n and: d ]
 			        ifFalse: [ b sdiv: n and: d ].
-		res := b or: (b shl: qOrM by: (LLVMValue i64: 3)) and: (LLVMValue i64: 1).
+		res := LLVMAOTRuntimeABI emitTaggedNonNegSmiFromRawI64: qOrM on: b.
 		b store: res to: dstSlot align: 8.
 		^ b br: cNextBlk ].
 
@@ -1934,7 +1940,7 @@ LLVMAOTSpeculativeInliner >> emitInlinedBitShift: rv by: av dstSlot: dstSlot nex
 		falseBlock: fallbackBlk.
 	b positionAtEnd: negOkBlk.
 	rs := b ashr: rraw by: (b sub: (LLVMValue i64: 0) and: nraw).
-	rRes := b or: (b shl: rs by: (LLVMValue i64: 3)) and: (LLVMValue i64: 1).
+	rRes := LLVMAOTRuntimeABI emitTaggedSmiFromSignedRawI64: rs on: b.
 	b store: rRes to: dstSlot align: 8.
 	b br: cNextBlk.
 
@@ -1955,7 +1961,7 @@ LLVMAOTSpeculativeInliner >> emitInlinedBitShift: rv by: av dstSlot: dstSlot nex
 		        rhs: (LLVMValue i64: 1).
 	b condBrLikely: (b and: same and: in61) trueBlock: posOk2Blk falseBlock: fallbackBlk.
 	b positionAtEnd: posOk2Blk.
-	lRes := b or: (b shl: ls by: (LLVMValue i64: 3)) and: (LLVMValue i64: 1).
+	lRes := LLVMAOTRuntimeABI emitTaggedSmiFromSignedRawI64: ls on: b.
 	b store: lRes to: dstSlot align: 8.
 	b br: cNextBlk
 ]

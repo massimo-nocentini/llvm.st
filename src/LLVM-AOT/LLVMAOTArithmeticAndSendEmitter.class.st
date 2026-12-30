@@ -187,7 +187,7 @@ LLVMAOTArithmeticAndSendEmitter >> lowerLiteralSend: ins inDepth: inDepth fastNe
 	selPtr := self builder
 		          gepI8: methodPtr
 		          offset: (LLVMAOTFrameModel literalByteOffset: ins sendLiteralIndex).
-	sel := self builder load: LLVMType i64 from: selPtr align: 8 tbaa: self module tbaaSpurPayloadId.
+	sel := self builder load: LLVMType i64 from: selPtr align: 8 tbaa: self module tbaaSpurMethodLiteralId.
 
 	cc := self lowering ifNotNil: [ :l | l clusterCompiler ].
 	rcvr := (cc notNil and: [ cc isActive ])
@@ -397,7 +397,7 @@ LLVMAOTArithmeticAndSendEmitter >> lowerSuperSend: ins inDepth: inDepth nextBloc
 	selPtr := self builder
 		          gepI8: methodPtr
 		          offset: (LLVMAOTFrameModel literalByteOffset: ins sendLiteralIndex).
-	sel := self builder load: LLVMType i64 from: selPtr align: 8 tbaa: self module tbaaSpurPayloadId.
+	sel := self builder load: LLVMType i64 from: selPtr align: 8 tbaa: self module tbaaSpurMethodLiteralId.
 	self
 		emitSendWithSelector: sel
 		classTag: supTag
@@ -705,7 +705,7 @@ LLVMAOTArithmeticAndSendEmitter >> lowerModOrIntDiv: ins isMod: isMod inDepth: i
 	qOrM := isMod
 		        ifTrue: [ b srem: n and: d ]
 		        ifFalse: [ b sdiv: n and: d ].
-	res := b or: (b shl: qOrM by: (LLVMValue i64: 3)) and: (LLVMValue i64: 1).
+	res := LLVMAOTRuntimeABI emitTaggedNonNegSmiFromRawI64: qOrM on: b.
 	self store: res toStackAt: inDepth - 1.
 	b br: nextBlk
 ]
@@ -772,7 +772,7 @@ LLVMAOTArithmeticAndSendEmitter >> emitBitShiftNeg: rraw amount: nraw inDepth: i
 
 	b positionAtEnd: negOkBlk.
 	rs := b ashr: rraw by: (b sub: (LLVMValue i64: 0) and: nraw).
-	rRes := b or: (b shl: rs by: (LLVMValue i64: 3)) and: (LLVMValue i64: 1).
+	rRes := LLVMAOTRuntimeABI emitTaggedSmiFromSignedRawI64: rs on: b.
 	self store: rRes toStackAt: inDepth - 1.
 	b br: nextBlk
 ]
@@ -800,7 +800,7 @@ LLVMAOTArithmeticAndSendEmitter >> emitBitShiftPos: rraw amount: nraw inDepth: i
 	b condBrLikely: (b and: same and: in61) trueBlock: posOk2Blk falseBlock: bailBlk.
 
 	b positionAtEnd: posOk2Blk.
-	lRes := b or: (b shl: ls by: (LLVMValue i64: 3)) and: (LLVMValue i64: 1).
+	lRes := LLVMAOTRuntimeABI emitTaggedSmiFromSignedRawI64: ls on: b.
 	self store: lRes toStackAt: inDepth - 1.
 	b br: nextBlk
 ]
@@ -847,7 +847,7 @@ LLVMAOTArithmeticAndSendEmitter >> emitSmiBinaryOp: op ins: insOrNil lhs: rv rhs
 		okBlk := self function appendBlock: 'mul_ok'.
 		b condBrUnlikely: ovBit trueBlock: bailBlk falseBlock: okBlk.
 		b positionAtEnd: okBlk.
-		res := b or: prod and: (LLVMValue i64: 1).
+		res := b orDisjoint: prod and: (LLVMValue i64: 1).
 		self store: res toStackAt: inDepth - 1.
 		^ b br: nextBlk ].
 
@@ -896,7 +896,7 @@ LLVMAOTArithmeticAndSendEmitter >> emitSmiDivide: rv by: av inDepth: inDepth nex
 
 	b positionAtEnd: okBlk.
 	q := b sdiv: n and: d.
-	res := b or: (b shl: q by: (LLVMValue i64: 3)) and: (LLVMValue i64: 1).
+	res := LLVMAOTRuntimeABI emitTaggedNonNegSmiFromRawI64: q on: b.
 	self store: res toStackAt: inDepth - 1.
 	b br: nextBlk
 ]
@@ -1476,15 +1476,15 @@ LLVMAOTArithmeticAndSendEmitter >> emitSuperclassTagFromMethodPtr: methodPtr bai
 { #category : 'private - sends' }
 LLVMAOTArithmeticAndSendEmitter >> emitLoadMethodClassAssocFrom: methodPtr bailBlock: bailBlk [
 
-	| b tbaaHdr tbaaPay hd litOff lit litPtr litH litNotFwd litFmt litNs litOk okBlk |
+	| b tbaaHdr tbaaLit hd litOff lit litPtr litH litNotFwd litFmt litNs litOk okBlk |
 	b := self builder.
 	tbaaHdr := self module tbaaSpurHeaderId.
-	tbaaPay := self module tbaaSpurPayloadId.
-	hd := b load: LLVMType i64 from: (b gepI8: methodPtr offset: 8) align: 8 tbaa: tbaaPay.
+	tbaaLit := self module tbaaSpurMethodLiteralId.
+	hd := b load: LLVMType i64 from: (b gepI8: methodPtr offset: 8) align: 8 tbaa: tbaaLit.
 	litOff := b
 		          add: (b and: hd and: (LLVMValue i64: LLVMAOTFrameModel foxMethodHeaderMask))
 		          and: (LLVMValue i64: 8).
-	lit := b load: LLVMType i64 from: (b gepI8: methodPtr offset: litOff) align: 8 tbaa: tbaaPay.
+	lit := b load: LLVMType i64 from: (b gepI8: methodPtr offset: litOff) align: 8 tbaa: tbaaLit.
 	litPtr := self emitGuardPointer: lit bailBlock: bailBlk blockName: 'sup_lit'.
 	litH := b load: LLVMType i32 from: litPtr align: 4 tbaa: tbaaHdr.
 	litNotFwd := b

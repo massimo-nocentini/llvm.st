@@ -1140,3 +1140,91 @@ LLVMIRBuilderTest >> testMaskedLoadStoreAndSimdPragmas [
 				in: cls ]
 		raise: Error
 ]
+
+{ #category : 'tests' }
+LLVMIRBuilderTest >> testFrontendPerfPackInboundsNuwDisjointNoWrapAndUsubSat64 [
+
+	| mod fn b p x y i32Val g1 g2 g3 g4 gNeg1 gNeg2 sh1 sh2 sh3 sub1 or1 us1 us2 ir mod32 fn32 b32 p32 |
+	mod := LLVMModule named: 'perf_pack_builder_test'.
+	fn := mod
+		      defineFunction: 'perf_pack_ops'
+		      returnType: LLVMType i64
+		      paramTypes: {
+				      LLVMType ptr.
+				      LLVMType i64.
+				      LLVMType i64.
+				      LLVMType i32 }
+		      paramNames: #( 'p' 'x' 'y' 'w' ).
+	p := fn argumentAt: 1.
+	x := fn argumentAt: 2.
+	y := fn argumentAt: 3.
+	i32Val := fn argumentAt: 4.
+	b := LLVMIRBuilder new.
+	b positionAtEnd: (fn appendBlock: 'entry').
+
+	g1 := b gepI8InboundsNuw: p offset: 8.
+	g2 := b gepI8InboundsNuw: g1 offset: x.
+	g3 := b gepTypedInboundsNuw: LLVMType i32 ptr: g2 index: 0.
+	g4 := b gepTypedInboundsNuw: LLVMType double ptr: g3 index: y.
+	gNeg1 := b gepI8: p offset: -8.
+	gNeg2 := b gepTyped: LLVMType i64 ptr: gNeg1 index: -1.
+
+	sh1 := b shlNuwNsw: x by: (LLVMValue i64: 3).
+	sh2 := b shlNuw: y by: (LLVMValue i64: 1).
+	sh3 := b shlNsw: sh1 by: (LLVMValue i64: 1).
+	sub1 := b subNuwNsw: sh2 and: (LLVMValue i64: 0).
+	or1 := b orDisjoint: sh3 and: (LLVMValue i64: 1).
+	us1 := b usubSat64: or1 and: sub1.
+	us2 := b usubSat64: us1 and: (LLVMValue i64: 7).
+	b store: us2 to: g4 align: 8.
+	b ret: (b ptrToInt: gNeg2 type: LLVMType i64).
+
+	ir := mod printIR.
+	self assert: (ir includesSubstring: '= getelementptr inbounds nuw i8, ptr %p, i64 8').
+	self assert: (ir includesSubstring: '= getelementptr inbounds nuw i8, ptr ' , g1 irOperand , ', i64 %x').
+	self assert: (ir includesSubstring: '= getelementptr inbounds nuw i32, ptr ' , g2 irOperand , ', i64 0').
+	self assert: (ir includesSubstring: '= getelementptr inbounds nuw double, ptr ' , g3 irOperand , ', i64 %y').
+	self assert: (ir includesSubstring: '= getelementptr inbounds i8, ptr %p, i64 -8').
+	self assert: (ir includesSubstring: '= getelementptr inbounds i64, ptr ' , gNeg1 irOperand , ', i64 -1').
+	self assert: (ir includesSubstring: '= shl nuw nsw i64 %x, 3').
+	self assert: (ir includesSubstring: '= shl nuw i64 %y, 1').
+	self assert: (ir includesSubstring: '= shl nsw i64 ').
+	self assert: (ir includesSubstring: '= sub nuw nsw i64 ').
+	self assert: (ir includesSubstring: '= or disjoint i64 ').
+	self assert: (ir includesSubstring: 'declare i64 @llvm.usub.sat.i64(i64, i64)').
+	self assert: (ir includesSubstring: '= call i64 @llvm.usub.sat.i64(i64 ').
+	self assert: (mod declarations select: [ :d | d includesSubstring: '@llvm.usub.sat.i64' ]) size equals: 1.
+
+	"Strict operand & negative-offset validation"
+	self should: [ b gepI8InboundsNuw: nil offset: 8 ] raise: Error.
+	self should: [ b gepI8InboundsNuw: x offset: 8 ] raise: Error.
+	self should: [ b gepI8InboundsNuw: p offset: -1 ] raise: Error.
+	self should: [ b gepI8InboundsNuw: p offset: (LLVMValue i64: -8) ] raise: Error.
+	self should: [ b gepI8InboundsNuw: p offset: (LLVMValue f64: 1.0) ] raise: Error.
+	self should: [ b gepTypedInboundsNuw: nil ptr: p index: 0 ] raise: Error.
+	self should: [ b gepTypedInboundsNuw: LLVMType i32 ptr: x index: 0 ] raise: Error.
+	self should: [ b gepTypedInboundsNuw: LLVMType i32 ptr: p index: -1 ] raise: Error.
+	self should: [ b gepTypedInboundsNuw: LLVMType i32 ptr: p index: (LLVMValue i64: -1) ] raise: Error.
+	self should: [ b orDisjoint: x and: i32Val ] raise: Error.
+	self should: [ b orDisjoint: (LLVMValue f64: 1.0) and: (LLVMValue f64: 2.0) ] raise: Error.
+	self should: [ b orDisjoint: p and: p ] raise: Error.
+	self should: [ b usubSat64: i32Val and: x ] raise: Error.
+	self should: [ b usubSat64: x and: i32Val ] raise: Error.
+	self should: [ b usubSat64: nil and: x ] raise: Error.
+
+	"address32 mode compatibility"
+	mod32 := LLVMModule named: 'perf_pack_addr32'.
+	fn32 := mod32
+		        defineFunction: 'addr32_gep'
+		        returnType: LLVMType ptr
+		        paramTypes: { LLVMType ptr. LLVMType i64 }
+		        paramNames: #( 'p' 'idx' ).
+	p32 := fn32 argumentAt: 1.
+	b32 := LLVMIRBuilder new
+		       address32: true;
+		       yourself.
+	b32 positionAtEnd: (fn32 appendBlock: 'entry').
+	b32 ret: (b32 gepTypedInboundsNuw: LLVMType i32 ptr: (b32 gepI8InboundsNuw: p32 offset: 8) index: (fn32 argumentAt: 2)).
+	self assert: (mod32 printIR includesSubstring: 'getelementptr inbounds nuw i8, ptr %p, i64 8').
+	self should: [ b32 gepI8InboundsNuw: p32 offset: -4 ] raise: Error
+]

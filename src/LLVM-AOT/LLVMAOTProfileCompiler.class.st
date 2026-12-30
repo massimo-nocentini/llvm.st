@@ -1495,7 +1495,8 @@ LLVMAOTProfileCompiler >> seedHeaderDeclsIntoBatch: batch [
 		'declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)'.
 		'declare { i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64)'.
 		'declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)'.
-		'declare double @llvm.sqrt.f64(double)' } do: [ :declLine |
+		'declare double @llvm.sqrt.f64(double)'.
+		'declare i64 @llvm.umax.i64(i64, i64)' } do: [ :declLine |
 		self registerUniqueLine: declLine into: fnDecls seen: seenDecls ].
 
 	self

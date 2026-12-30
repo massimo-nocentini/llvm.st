@@ -972,6 +972,25 @@ LLVMIRBuilder >> fsub: lhsValue and: rhsValue fastMathFlags: flagsOrNil [
 		  fastMath: flagsOrNil
 ]
 
+{ #category : 'private' }
+LLVMIRBuilder >> validateMatchingIntegerOperandsLhs: lhsValue rhs: rhsValue op: opLabel [
+
+	| lhsTy |
+	(lhsValue notNil and: [
+		 rhsValue notNil and: [
+			 (lhsValue isKindOf: LLVMValue) and: [
+				 (rhsValue isKindOf: LLVMValue) and: [ lhsValue type = rhsValue type ] ] ] ])
+		ifFalse: [
+			self error:
+				opLabel , ' requires matching non-nil LLVMValue operand types, got '
+				, (lhsValue ifNil: [ 'nil' ] ifNotNil: [ lhsValue printString ]) , ' and '
+				, (rhsValue ifNil: [ 'nil' ] ifNotNil: [ rhsValue printString ]) ].
+	lhsTy := lhsValue type.
+	(lhsTy isInteger or: [ lhsTy isVector and: [ lhsTy elementType isInteger ] ]) ifFalse: [
+		self error:
+			opLabel , ' requires scalar or vector integer operands, got ' , lhsTy irString ]
+]
+
 { #category : 'memory' }
 LLVMIRBuilder >> gepI8: basePtrValue offset: offsetValueOrInteger [
 
@@ -979,6 +998,15 @@ LLVMIRBuilder >> gepI8: basePtrValue offset: offsetValueOrInteger [
 		  gepTyped: LLVMType i8
 		  ptr: basePtrValue
 		  index: offsetValueOrInteger
+]
+
+{ #category : 'memory' }
+LLVMIRBuilder >> gepI8InboundsNuw: ptrValue offset: nonNegOffsetIntOrValue [
+
+	^ self
+		  gepTypedInboundsNuw: LLVMType i8
+		  ptr: ptrValue
+		  index: nonNegOffsetIntOrValue
 ]
 
 { #category : 'memory' }
@@ -1012,6 +1040,46 @@ LLVMIRBuilder >> gepTyped: elementType ptr: basePtrValue index: indexValueOrInte
 	currentBlock addInstruction:
 		reg irOperand , ' = getelementptr inbounds ' , elementType irString
 		, ', ptr ' , basePtrValue irOperand , ', ' , idxStr.
+	^ reg
+]
+
+{ #category : 'memory' }
+LLVMIRBuilder >> gepTypedInboundsNuw: elementType ptr: ptrValue index: nonNegIdxIntOrValue [
+
+	| idxStr reg |
+	(elementType isKindOf: LLVMType) ifFalse: [
+		self error:
+			'gepTypedInboundsNuw:ptr:index: requires an LLVMType elementType, got '
+			, elementType printString ].
+	(ptrValue notNil and: [ (ptrValue isKindOf: LLVMValue) and: [ ptrValue type = LLVMType ptr ] ])
+		ifFalse: [
+			self error:
+				'gepTypedInboundsNuw:ptr:index: requires a ptr base operand, got '
+				, (ptrValue ifNil: [ 'nil' ] ifNotNil: [ ptrValue printString ]) ].
+	nonNegIdxIntOrValue isInteger
+		ifTrue: [
+			nonNegIdxIntOrValue < 0 ifTrue: [
+				self error:
+					'gepTypedInboundsNuw:ptr:index: requires a non-negative integer index, got '
+					, nonNegIdxIntOrValue asString ].
+			idxStr := 'i64 ' , nonNegIdxIntOrValue asString ]
+		ifFalse: [
+			((nonNegIdxIntOrValue isKindOf: LLVMValue) and: [ nonNegIdxIntOrValue type isInteger ])
+				ifFalse: [
+					self error:
+						'gepTypedInboundsNuw:ptr:index: requires an integer index operand, got '
+						, nonNegIdxIntOrValue printString ].
+			(nonNegIdxIntOrValue isConstant and: [
+				 nonNegIdxIntOrValue constantValue isInteger and: [
+					 nonNegIdxIntOrValue constantValue < 0 ] ]) ifTrue: [
+				self error:
+					'gepTypedInboundsNuw:ptr:index: requires a non-negative constant index, got '
+					, nonNegIdxIntOrValue constantValue asString ].
+			idxStr := nonNegIdxIntOrValue typedOperand ].
+	reg := self newRegisterPrefixed: 'gep' type: LLVMType ptr.
+	currentBlock addInstruction:
+		reg irOperand , ' = getelementptr inbounds nuw ' , elementType irString
+		, ', ptr ' , ptrValue irOperand , ', ' , idxStr.
 	^ reg
 ]
 
@@ -1686,6 +1754,13 @@ LLVMIRBuilder >> or: lhsValue and: rhsValue [
 	^ self binaryOp: 'or' lhs: lhsValue rhs: rhsValue name: 'or'
 ]
 
+{ #category : 'bitwise' }
+LLVMIRBuilder >> orDisjoint: lhsValue and: rhsValue [
+
+	self validateMatchingIntegerOperandsLhs: lhsValue rhs: rhsValue op: 'orDisjoint:and:'.
+	^ self binaryOp: 'or disjoint' lhs: lhsValue rhs: rhsValue name: 'or'
+]
+
 { #category : 'private' }
 LLVMIRBuilder >> overflowIntrinsic: opName lhs: lhsValue rhs: rhsValue [
 
@@ -1807,6 +1882,27 @@ LLVMIRBuilder >> sext: aValue to: targetType [
 LLVMIRBuilder >> shl: lhsValue by: rhsValue [
 
 	^ self binaryOp: 'shl' lhs: lhsValue rhs: rhsValue name: 'shl'
+]
+
+{ #category : 'bitwise' }
+LLVMIRBuilder >> shlNsw: lhsValue by: rhsValue [
+
+	self validateMatchingIntegerOperandsLhs: lhsValue rhs: rhsValue op: 'shlNsw:by:'.
+	^ self binaryOp: 'shl nsw' lhs: lhsValue rhs: rhsValue name: 'shl'
+]
+
+{ #category : 'bitwise' }
+LLVMIRBuilder >> shlNuw: lhsValue by: rhsValue [
+
+	self validateMatchingIntegerOperandsLhs: lhsValue rhs: rhsValue op: 'shlNuw:by:'.
+	^ self binaryOp: 'shl nuw' lhs: lhsValue rhs: rhsValue name: 'shl'
+]
+
+{ #category : 'bitwise' }
+LLVMIRBuilder >> shlNuwNsw: lhsValue by: rhsValue [
+
+	self validateMatchingIntegerOperandsLhs: lhsValue rhs: rhsValue op: 'shlNuwNsw:by:'.
+	^ self binaryOp: 'shl nuw nsw' lhs: lhsValue rhs: rhsValue name: 'shl'
 ]
 
 { #category : 'vector' }
@@ -2072,6 +2168,13 @@ LLVMIRBuilder >> subNsw: lhsValue and: rhsValue [
 	^ self binaryOp: 'sub nsw' lhs: lhsValue rhs: rhsValue name: 'sub'
 ]
 
+{ #category : 'arithmetic' }
+LLVMIRBuilder >> subNuwNsw: lhsValue and: rhsValue [
+
+	self validateMatchingIntegerOperandsLhs: lhsValue rhs: rhsValue op: 'subNuwNsw:and:'.
+	^ self binaryOp: 'sub nuw nsw' lhs: lhsValue rhs: rhsValue name: 'sub'
+]
+
 { #category : 'terminators' }
 LLVMIRBuilder >> switch: aValue default: defaultBlock cases: casePairsArray [
 	"Emit a switch terminator. Each element in casePairsArray is `intOrValue -> targetBlock`."
@@ -2146,6 +2249,31 @@ LLVMIRBuilder >> urem: lhsValue and: rhsValue [
 LLVMIRBuilder >> usubWithOverflow: lhsValue and: rhsValue [
 
 	^ self overflowIntrinsic: 'usub' lhs: lhsValue rhs: rhsValue
+]
+
+{ #category : 'intrinsics' }
+LLVMIRBuilder >> usubSat64: lhsValue and: rhsValue [
+
+	(lhsValue notNil and: [
+		 rhsValue notNil and: [
+			 (lhsValue isKindOf: LLVMValue) and: [
+				 (rhsValue isKindOf: LLVMValue) and: [
+					 lhsValue type = LLVMType i64 and: [ rhsValue type = LLVMType i64 ] ] ] ] ])
+		ifFalse: [
+			self error:
+				'usubSat64:and: requires both operands to have type i64, got '
+				, (lhsValue ifNil: [ 'nil' ] ifNotNil: [ lhsValue printString ]) , ' and '
+				, (rhsValue ifNil: [ 'nil' ] ifNotNil: [ rhsValue printString ]) ].
+	^ self
+		  callIntrinsic: 'llvm.usub.sat.i64'
+		  returnType: LLVMType i64
+		  paramTypes: {
+				  LLVMType i64.
+				  LLVMType i64 }
+		  args: {
+				  lhsValue.
+				  rhsValue }
+		  name: 'usubsat'
 ]
 
 { #category : 'private' }

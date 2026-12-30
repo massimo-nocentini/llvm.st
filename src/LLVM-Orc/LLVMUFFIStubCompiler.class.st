@@ -359,6 +359,7 @@ LLVMUFFIStubCompiler >> compileMethod: aCompiledMethod [
 		  reachablePCs: #( 0 );
 		  usedSpeculation: false;
 		  speculativeEpoch: nil;
+		  isUffiStub: true;
 		  yourself
 ]
 
