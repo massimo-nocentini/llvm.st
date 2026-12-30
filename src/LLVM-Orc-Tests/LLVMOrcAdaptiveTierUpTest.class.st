@@ -804,9 +804,9 @@ LLVMOrcAdaptiveTierUpTest >> testLiveZeroPragmaAdaptivePromotionInstallsAndExecu
 	"Reset telemetry AFTER compiling temporary fixture methods so OpalCompiler does not crowd out the fixture."
 	engine resetTelemetry.
 
-	"Warm up unannotated loop in Pass 2 spanning multiple 1 ms heartbeats so Pass 2 OSR deterministically fires (hot_score >= 32)."
+	"Warm up the unannotated loop in Pass 2 over many heartbeats of 2 ms, each of which adds 32 to its score (40 ms on Linux x86_64, where 20 calls are just one heartbeat: a faster machine may miss it)."
 	obj := cls new.
-	1 to: 20 do: [ :k |
+	1 to: 400 do: [ :k |
 		self assert: (obj sumCubesPlusSeven: 20000) equals: 40004000100000007 ].
 
 	summary := engine promoteAdaptiveHotMethods.

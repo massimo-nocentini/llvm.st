@@ -525,7 +525,8 @@ LLVMOrcLiveTest >> testInstallRetireChurn [
 
 	| cls obj beforeStats afterStats |
 	self skipUnlessPluginAvailable.
-	self timeLimit: 60 seconds.
+	"500 compilations in full, as the cache of objects is off: 50 s on Linux x86_64"
+	self timeLimit: 300 seconds.
 	engine enable.
 	engine reclaim.
 	beforeStats := engine registryStats.
