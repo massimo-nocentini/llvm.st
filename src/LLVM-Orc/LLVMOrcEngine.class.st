@@ -590,37 +590,46 @@ LLVMOrcEngine >> compileAndInstall: aCompiledMethod optLevel: optLevel forceBail
 				  picInputs := allowSpec
 					               ifTrue: [ self speculativePicInputsFor: aCompiledMethod ]
 					               ifFalse: [ nil ].
-				  artifact := self
-					              lowerMethod: aCompiledMethod
-					              withPicFeedback: (picInputs ifNotNil: [ picInputs first ])
-					              speculativeEpoch: (picInputs ifNotNil: [ picInputs second ])
-					              layout: layout
-					              forceBailSupport: aBoolean
-					              forceBailAtPC: aPcOrNil
-					              optLevel: optLevel.
-				  unit := self
-					          compileIR: artifact irString
-					          name: artifact functionName
-					          optLevel: optLevel.
-				  [
-					  installed := self
-						               registerUnit: unit
-						               entry: 0
-						               method: aCompiledMethod
-						               flags: artifact flags
-						               artifact: artifact.
-					  done := true ]
-					  on: Error
-					  do: [ :ex |
-						  [ self retireCodeUnit: unit ] on: Error do: [ :ignore | ].
-						  (allowSpec and: [
-							   artifact usedSpeculation and: [ self isStaleSpeculativeEpochError: ex ] ])
-							  ifTrue: [ allowSpec := false ]
-							  ifFalse: [
-								  (litRetries < 1 and: [
-									   artifact usedLiteralKeying and: [ self isStaleLiteralHashError: ex ] ])
-									  ifTrue: [ litRetries := litRetries + 1 ]
-									  ifFalse: [ ex pass ] ] ] ].
+				  artifact := [
+					              self
+						              lowerMethod: aCompiledMethod
+						              withPicFeedback: (picInputs ifNotNil: [ picInputs first ])
+						              speculativeEpoch: (picInputs ifNotNil: [ picInputs second ])
+						              layout: layout
+						              forceBailSupport: aBoolean
+						              forceBailAtPC: aPcOrNil
+						              optLevel: optLevel ]
+					              on: LLVMOrcError
+					              do: [ :ex |
+						              (allowSpec and: [ self isStaleInlinedCalleeError: ex ])
+							              ifTrue: [
+								              allowSpec := false.
+								              nil ]
+							              ifFalse: [ ex pass ] ].
+				  artifact ifNotNil: [
+					  unit := self
+						          compileIR: artifact irString
+						          name: artifact functionName
+						          optLevel: optLevel.
+					  [
+						  installed := self
+							               registerUnit: unit
+							               entry: 0
+							               method: aCompiledMethod
+							               flags: artifact flags
+							               artifact: artifact.
+						  done := true ]
+						  on: Error
+						  do: [ :ex |
+							  [ self retireCodeUnit: unit ] on: Error do: [ :ignore | ].
+							  (allowSpec and: [
+								   artifact usedSpeculation and: [ self isStaleSpeculativeEpochError: ex ] ])
+								  ifTrue: [ allowSpec := false ]
+								  ifFalse: [
+									  (litRetries < 1 and: [
+										   artifact usedLiteralKeying and: [ self isStaleLiteralHashError: ex ] ])
+										  ifTrue: [ litRetries := litRetries + 1 ]
+										  ifFalse: [ ex pass ] ] ] ] ].
 			  installed ]
 			  ensure: [ installsInFlight := installsInFlight - 1 ] ]
 ]
@@ -710,14 +719,30 @@ LLVMOrcEngine >> compileAndInstallAsync: aCompiledMethod optLevel: optLevel forc
 	origClass := aCompiledMethod methodClass.
 	origSelector := aCompiledMethod selector.
 	layout := self vmLayout.
-	artifact := self
-		            lowerMethod: aCompiledMethod
-		            withPicFeedback: picFeedbackDictOrNil
-		            speculativeEpoch: epochOrNil
-		            layout: layout
-		            forceBailSupport: aBoolean
-		            forceBailAtPC: aPcOrNil
-		            optLevel: optLevel.
+	artifact := [
+		            self
+			            lowerMethod: aCompiledMethod
+			            withPicFeedback: picFeedbackDictOrNil
+			            speculativeEpoch: epochOrNil
+			            layout: layout
+			            forceBailSupport: aBoolean
+			            forceBailAtPC: aPcOrNil
+			            optLevel: optLevel ]
+		            on: LLVMOrcError
+		            do: [ :ex |
+			            (allowFallbackBoolean == true and: [ self isStaleInlinedCalleeError: ex ])
+				            ifTrue: [
+					            ^ self
+						              compileAndInstallAsync: aCompiledMethod
+						              optLevel: optLevel
+						              forceBailSupport: aBoolean
+						              forceBailAtPC: aPcOrNil
+						              picFeedback: nil
+						              speculativeEpoch: nil
+						              allowSpeculativeFallback: false
+						              requireInstalled: requireInstalledBoolean
+						              allowLiteralHashRetry: allowLitRetryBoolean ].
+			            ex pass ].
 	unit := self
 		        compileIRAsync: artifact irString
 		        name: artifact functionName
@@ -2015,6 +2040,19 @@ LLVMOrcEngine >> picMapAtEpoch: expectedEpoch forMethod: aCompiledMethod [
 ]
 
 { #category : 'private' }
+LLVMOrcEngine >> isArtifactInlinedCalleesCurrent: anArtifactOrNil [
+	"Answer false when any inlined callee snapshot recorded on `anArtifactOrNil` no longer matches that callee CompiledMethod's live header, bytecodes, or literal hash."
+
+	| snaps |
+	anArtifactOrNil ifNil: [ ^ true ].
+	(anArtifactOrNil respondsTo: #inlinedCalleeSnapshots) ifFalse: [ ^ true ].
+	snaps := anArtifactOrNil inlinedCalleeSnapshots.
+	(snaps isNil or: [ snaps isEmpty ]) ifTrue: [ ^ true ].
+	^ snaps allSatisfy: [ :snap |
+		  LLVMAOTSliceLowering isInlinedCalleeSnapshotCurrent: snap ]
+]
+
+{ #category : 'private' }
 LLVMOrcEngine >> isArtifact: anArtifactOrNil literalHashCurrentForMethod: aCompiledMethod [
 	"Answer false when `anArtifactOrNil` folded immediate literals (`usedLiteralKeying`) under an `expectedLiteralHash` that no longer matches `aCompiledMethod`'s live literal hash."
 
@@ -2022,6 +2060,16 @@ LLVMOrcEngine >> isArtifact: anArtifactOrNil literalHashCurrentForMethod: aCompi
 		 anArtifactOrNil usedLiteralKeying and: [
 			 anArtifactOrNil expectedLiteralHash notNil ] ]) ifFalse: [ ^ true ].
 	^ (self literalHashFor: aCompiledMethod) = anArtifactOrNil expectedLiteralHash
+]
+
+{ #category : 'private - adaptive' }
+LLVMOrcEngine >> isStaleInlinedCalleeError: anError [
+
+	| msg |
+	(anError isKindOf: LLVMOrcError) ifFalse: [ ^ false ].
+	anError errorCode == #'stale inlined callee' ifTrue: [ ^ true ].
+	msg := ((anError pluginMessage ifNil: [ anError messageText ]) ifNil: [ '' ]) asLowercase.
+	^ msg includesSubstring: 'inlined callee'
 ]
 
 { #category : 'private - adaptive' }
@@ -2040,6 +2088,7 @@ LLVMOrcEngine >> isStaleSpeculativeEpochError: anError [
 	| code msg |
 	(anError isKindOf: LLVMOrcError) ifFalse: [ ^ false ].
 	(self isStaleLiteralHashError: anError) ifTrue: [ ^ false ].
+	(self isStaleInlinedCalleeError: anError) ifTrue: [ ^ true ].
 	code := anError errorCode.
 	code == #'no modification' ifTrue: [ ^ true ].
 	msg := ((anError pluginMessage ifNil: [ anError messageText ]) ifNil: [ '' ]) asLowercase.
@@ -4325,25 +4374,35 @@ LLVMOrcEngine >> registerUnit: aCodeUnit entry: zeroBasedIdx method: aCompiledMe
 	 If `expectedLiteralHash` mismatches `aCompiledMethod` at registration time, `aCodeUnit` is automatically retired if it has no valid installed entries yet (so multi-entry units should not mix folded stale entries before valid sibling entries are registered) and `LLVMOrcError` (`#'stale literal hash'`) is signaled."
 
 	^ self lock critical: [
-		  | hashCurrent slotHandle effFlags displaced installed |
+		  | hashCurrent calleesCurrent needsAtomicCheck slotHandle effFlags displaced installed |
 		  installsInFlight := (installsInFlight ifNil: [ 0 ]) + 1.
 		  [
 			  hashCurrent := true.
-			  slotHandle := (anArtifactOrNil notNil and: [ anArtifactOrNil usedLiteralKeying ])
+			  calleesCurrent := true.
+			  needsAtomicCheck := anArtifactOrNil notNil and: [
+				                      anArtifactOrNil usedLiteralKeying or: [
+					                      (anArtifactOrNil respondsTo: #hasInlinedCalleeSnapshots) and: [
+						                      anArtifactOrNil hasInlinedCalleeSnapshots ] ] ].
+			  slotHandle := needsAtomicCheck
 				                ifTrue: [
 					                [
 						                (self
 							                 isArtifact: anArtifactOrNil
 							                 literalHashCurrentForMethod: aCompiledMethod)
-							                ifTrue: [
-								                self
-									                primitiveRegister: aCodeUnit handle
-									                entry: zeroBasedIdx
-									                method: aCompiledMethod
-									                flags: flagsInt ]
 							                ifFalse: [
 								                hashCurrent := false.
-								                nil ] ] valueUnpreemptively ]
+								                nil ]
+							                ifTrue: [
+								                (self isArtifactInlinedCalleesCurrent: anArtifactOrNil)
+									                ifFalse: [
+										                calleesCurrent := false.
+										                nil ]
+									                ifTrue: [
+										                self
+											                primitiveRegister: aCodeUnit handle
+											                entry: zeroBasedIdx
+											                method: aCompiledMethod
+											                flags: flagsInt ] ] ] valueUnpreemptively ]
 				                ifFalse: [
 					                self
 						                primitiveRegister: aCodeUnit handle
@@ -4360,6 +4419,16 @@ LLVMOrcEngine >> registerUnit: aCodeUnit entry: zeroBasedIdx method: aCompiledMe
 					  errorCode: #'stale literal hash'
 					  pluginMessage:
 						  'Method literal hash changed after lowering (stale folded immediate literal)' ].
+			  calleesCurrent ifFalse: [
+				  (aCodeUnit installedMethods noneSatisfy: [ :each | each isValid ]) ifTrue: [
+					  [ self retireCodeUnit: aCodeUnit ]
+						  on: Error
+						  do: [ :ignore | ] ].
+				  LLVMOrcError
+					  signalPrimitive: 'primitiveRegister'
+					  errorCode: #'stale inlined callee'
+					  pluginMessage:
+						  'Stale inlined callee mutated before registration' ].
 			  effFlags := ([ (self slotStats: slotHandle) at: #flags ]
 				               on: Error
 				               do: [ nil ]) ifNil: [ flagsInt ifNil: [ 0 ] ].

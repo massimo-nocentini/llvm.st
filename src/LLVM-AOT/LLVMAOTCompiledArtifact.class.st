@@ -21,7 +21,8 @@ Class {
 		'speculativeEpoch',
 		'isUffiStub',
 		'usedLiteralKeying',
-		'expectedLiteralHash'
+		'expectedLiteralHash',
+		'inlinedCalleeSnapshots'
 	],
 	#category : 'LLVM-AOT',
 	#package : 'LLVM-AOT'
@@ -203,7 +204,26 @@ LLVMAOTCompiledArtifact >> initialize [
 	super initialize.
 	isUffiStub := false.
 	usedLiteralKeying := false.
-	expectedLiteralHash := nil
+	expectedLiteralHash := nil.
+	inlinedCalleeSnapshots := nil
+]
+
+{ #category : 'testing' }
+LLVMAOTCompiledArtifact >> hasInlinedCalleeSnapshots [
+
+	^ inlinedCalleeSnapshots notNil and: [ inlinedCalleeSnapshots isNotEmpty ]
+]
+
+{ #category : 'accessing' }
+LLVMAOTCompiledArtifact >> inlinedCalleeSnapshots [
+
+	^ inlinedCalleeSnapshots
+]
+
+{ #category : 'accessing' }
+LLVMAOTCompiledArtifact >> inlinedCalleeSnapshots: anArrayOrNil [
+
+	inlinedCalleeSnapshots := anArrayOrNil
 ]
 
 { #category : 'accessing' }

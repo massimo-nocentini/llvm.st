@@ -793,7 +793,53 @@ LLVMAOTSpeculativeInliner class >> isEligibleQuickSite: picSite nargs: nargs [
 	(picSite rcvrClassIdx = LLVMAOTFrameModel spurClassContextIndex
 		 and: [ picSite calleePrimIdx between: 264 and: 266 ]) ifTrue: [ ^ false ].
 	(picSite calleePrimIdx >= 264 and: [ picSite rcvrClassIdx <= 7 ]) ifTrue: [ ^ false ].
+	picSite resolvedCalleeMethod ifNotNil: [ :cm |
+		(cm isCompiledMethod and: [
+			 ((cm respondsTo: #isCompiledBlock) and: [ cm isCompiledBlock ]) not and: [
+				 cm numArgs = 0 and: [ cm primitive = picSite calleePrimIdx ] ] ])
+			ifFalse: [ ^ false ] ].
 	^ true
+]
+
+{ #category : 'eligibility' }
+LLVMAOTSpeculativeInliner class >> quickCalleeSnapshotForSite: picSite selector: selectorOrNil [
+
+	| beh liveCm |
+	picSite ifNil: [ ^ nil ].
+	picSite resolvedCalleeMethod ifNotNil: [ :cm |
+		^ LLVMAOTSliceLowering snapshotForInlinedCallee: cm ].
+	(selectorOrNil isSymbol and: [ picSite isSuperSend not ]) ifFalse: [ ^ nil ].
+	beh := self behaviorForClassIndex: picSite rcvrClassIdx.
+	beh ifNil: [ ^ nil ].
+	liveCm := [ beh lookupSelector: selectorOrNil ] on: Error do: [ nil ].
+	(liveCm notNil and: [
+		 liveCm isCompiledMethod and: [ liveCm primitive = picSite calleePrimIdx ] ])
+		ifFalse: [ ^ nil ].
+	^ LLVMAOTSliceLowering snapshotForInlinedCallee: liveCm
+]
+
+{ #category : 'eligibility' }
+LLVMAOTSpeculativeInliner class >> recordIntrinsicSnapshotsForKind: intrinsicKind site: picSite preSnapshot: preSnapOrNil on: aLowering [
+
+	aLowering ifNil: [ ^ self ].
+	aLowering addInlinedCalleeSnapshot: preSnapOrNil.
+	(picSite notNil and: [ picSite resolvedCalleeMethod notNil ]) ifTrue: [
+		aLowering recordInlinedCallee: picSite resolvedCalleeMethod ].
+	intrinsicKind == #smiHashMultiply ifTrue: [
+		aLowering recordInlinedCallee: ([ SmallInteger lookupSelector: #hashMultiply ] on: Error do: [ nil ]) ].
+	(intrinsicKind == #heapBasicIdentityHash or: [ intrinsicKind == #heapIdentityHash ]) ifTrue: [
+		aLowering recordInlinedCallee: ([ ProtoObject lookupSelector: #basicIdentityHash ] on: Error do: [ nil ]) ].
+	intrinsicKind == #smiAbs ifTrue: [
+		aLowering recordInlinedCallee: ([ SmallInteger lookupSelector: #negated ] on: Error do: [ nil ]) ].
+	intrinsicKind == #smiHighBit ifTrue: [
+		aLowering recordInlinedCallee: ([ SmallInteger lookupSelector: #highBitOfPositiveReceiver ] on: Error do: [ nil ]).
+		aLowering recordInlinedCallee: ([ ByteArray lookupSelector: #at: ] on: Error do: [ nil ]) ].
+	intrinsicKind == #smiLowBit ifTrue: [
+		aLowering recordInlinedCallee: ([ ByteArray lookupSelector: #at: ] on: Error do: [ nil ]) ].
+	intrinsicKind == #byteStringEquals ifTrue: [
+		(Smalltalk globals at: #ByteString ifAbsent: [ nil ]) ifNotNil: [ :bstrCls |
+			aLowering recordInlinedCallee: ([ bstrCls lookupSelector: #compareWith: ] on: Error do: [ nil ]) ].
+		aLowering recordInlinedCallee: ([ String compiledMethodAt: #compare:with: ifAbsent: [ nil ] ] on: Error do: [ nil ]) ]
 ]
 
 { #category : 'eligibility' }
@@ -986,7 +1032,7 @@ LLVMAOTSpeculativeInliner >> sendSelectorForInstruction: ins [
 LLVMAOTSpeculativeInliner >> tryLowerSpeculativeSend: ins rcvr: rcvr ctag: ctag nargs: nargs inDepth: inDepth fastNextBlock: fastNextBlk fallbackBlock: fallbackBlk [
 	"Attempt to emit an epoch+classIndex (and multi-arg classIndex for generic dispatch sends) guarded MONO_QUICK, hardware intrinsic, or MONO_PURE inline fast path at `ins pc`, branching to `fallbackBlk` on guard miss or overflow/type miss. Answers true if emitted."
 
-	| picSite specEpoch sendSel intrinsicKind callee |
+	| picSite specEpoch sendSel intrinsicKind callee preCalleeSnap |
 	picSite := self lowering picSiteAtPc: ins pc.
 	picSite ifNil: [ ^ false ].
 	specEpoch := self lowering speculativeEpoch.
@@ -998,15 +1044,24 @@ LLVMAOTSpeculativeInliner >> tryLowerSpeculativeSend: ins rcvr: rcvr ctag: ctag 
 		 selector: sendSel) ifFalse: [ ^ false ].
 
 	(self class isEligibleQuickSite: picSite nargs: nargs) ifTrue: [
-		self
-			emitSpeculativeMonoQuick: picSite
-			rcvr: rcvr
-			ctag: ctag
-			inDepth: inDepth
-			fastNextBlock: fastNextBlk
-			fallbackBlock: fallbackBlk.
-		self lowering markUsedSpeculation.
-		^ true ].
+		| quickSnap |
+		quickSnap := self class quickCalleeSnapshotForSite: picSite selector: sendSel.
+		quickSnap ifNotNil: [
+			self
+				emitSpeculativeMonoQuick: picSite
+				rcvr: rcvr
+				ctag: ctag
+				inDepth: inDepth
+				fastNextBlock: fastNextBlk
+				fallbackBlock: fallbackBlk.
+			self lowering addInlinedCalleeSnapshot: quickSnap.
+			self lowering markUsedSpeculation.
+			^ true ] ].
+
+	preCalleeSnap := (picSite isMonomorphicPure and: [ picSite resolvedCalleeMethod notNil ])
+		                 ifTrue: [
+			                 LLVMAOTSliceLowering snapshotForInlinedCallee: picSite resolvedCalleeMethod ]
+		                 ifFalse: [ nil ].
 
 	intrinsicKind := self class intrinsicKindForSite: picSite nargs: nargs.
 	intrinsicKind ifNotNil: [
@@ -1019,6 +1074,11 @@ LLVMAOTSpeculativeInliner >> tryLowerSpeculativeSend: ins rcvr: rcvr ctag: ctag 
 			inDepth: inDepth
 			fastNextBlock: fastNextBlk
 			fallbackBlock: fallbackBlk.
+		self class
+			recordIntrinsicSnapshotsForKind: intrinsicKind
+			site: picSite
+			preSnapshot: preCalleeSnap
+			on: self lowering.
 		self lowering markUsedSpeculation.
 		^ true ].
 
@@ -1040,6 +1100,7 @@ LLVMAOTSpeculativeInliner >> tryLowerSpeculativeSend: ins rcvr: rcvr ctag: ctag 
 				inDepth: inDepth
 				fastNextBlock: fastNextBlk
 				fallbackBlock: fallbackBlk.
+			self lowering addInlinedCalleeSnapshot: preCalleeSnap.
 			self lowering markUsedSpeculation.
 			^ true ].
 

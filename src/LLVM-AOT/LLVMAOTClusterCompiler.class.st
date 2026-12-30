@@ -382,10 +382,13 @@ LLVMAOTClusterCompiler >> discoverCallerClusterSites [
 									at: #kind put: #transactional.
 								callerSendPlansByPc at: ins pc put: summary ]
 							ifNil: [
+								| aotSnap |
+								aotSnap := LLVMAOTSliceLowering snapshotForInlinedCallee: callee.
 								(self isEligibleGeneralAotCallee: callee nargs: na) ifTrue: [
 									callerSendPlansByPc at: ins pc put: (Dictionary new
 										 at: #kind put: #aotCallee;
 										 at: #callee put: callee;
+										 at: #calleeSnapshot put: aotSnap;
 										 at: #nargs put: na;
 										 at: #picSite put: site;
 										 yourself) ] ] ] ] ] ] ]
@@ -417,7 +420,7 @@ LLVMAOTClusterCompiler >> picMapForCallee: calleeMethod [
 LLVMAOTClusterCompiler >> analyzeAcyclicClusterCallee: calleeMethod nargs: expectedNargs rcvrClassIdx: rcvrCi arg0ClassIdx: arg0Ci arg1ClassIdx: arg1Ci isFreshScratchReceiver: freshRcvrBool depth: clusterDepth activeMethods: activeSet [
 	"Statically verify calleeMethod is an acyclic transactional cluster candidate and infer whether it returns a fresh Point (`returnsFreshPoint`), needs `calleeMethodOop` (`needsMethodOop`), and never escapes its arguments (`nonEscapingArgs`). Answer a plan Dictionary or nil."
 
-	| bytes dec picMap hasReturn needsMethodOop states tempInit returnsFreshPt returnsFreshScratch returnsAnyOther childPlans planDict |
+	| calleeSnap bytes dec picMap hasReturn needsMethodOop states tempInit returnsFreshPt returnsFreshScratch returnsAnyOther childPlans planDict |
 	clusterDepth > self class maxClusterDepth ifTrue: [ ^ nil ].
 	(calleeMethod notNil and: [ calleeMethod isCompiledMethod ]) ifFalse: [ ^ nil ].
 	((calleeMethod respondsTo: #isCompiledBlock) and: [ calleeMethod isCompiledBlock ])
@@ -429,6 +432,7 @@ LLVMAOTClusterCompiler >> analyzeAcyclicClusterCallee: calleeMethod nargs: expec
 	(calleeMethod basicSize - calleeMethod endPC) = 5 ifFalse: [ ^ nil ].
 	(rcvrCi isInteger and: [ rcvrCi > 0 ]) ifFalse: [ ^ nil ].
 
+	calleeSnap := LLVMAOTSliceLowering snapshotForInlinedCallee: calleeMethod.
 	bytes := LLVMAOTSpeculativeInliner extractBytecodesFrom: calleeMethod.
 	(bytes isNil or: [ bytes size > self class maxClusterBytecodes ]) ifTrue: [ ^ nil ].
 	dec := [ LLVMSistaDecoder decodeBytecodes: bytes ] on: Error do: [ :ignore | ^ nil ].
@@ -641,6 +645,7 @@ LLVMAOTClusterCompiler >> analyzeAcyclicClusterCallee: calleeMethod nargs: expec
 
 	planDict := Dictionary new
 		            at: #callee put: calleeMethod;
+		            at: #calleeSnapshot put: calleeSnap;
 		            at: #decoder put: dec;
 		            at: #clusterDepth put: clusterDepth;
 		            at: #nargs put: expectedNargs;
@@ -775,6 +780,7 @@ LLVMAOTClusterCompiler >> analyzeLiteralSendInCallee: ins calleeMethod: calleeMe
 					^ Dictionary new
 						  at: #plan put: (Dictionary new
 								   at: #sendKind put: #basicNewScratch;
+								   at: #calleeSnapshot put: (LLVMAOTSliceLowering snapshotForInlinedCallee: targetM);
 								   at: #metaClassIdx put: metaCi;
 								   at: #instClassIdx put: instCi;
 								   at: #instSize put: instCls instSize;
@@ -789,17 +795,32 @@ LLVMAOTClusterCompiler >> analyzeLiteralSendInCallee: ins calleeMethod: calleeMe
 	"2. Hardware-intrinsic min: / max: / abs"
 	(na = 1 and: [ sel == #min: or: [ sel == #max: ] ]) ifTrue: [
 		(self isCanonicalMinMaxForClassIdx: rcvrCi selector: sel) ifTrue: [
+			| mmCls mmMethod |
+			mmCls := rcvrCi = 4 ifTrue: [ SmallFloat64 ] ifFalse: [ SmallInteger ].
+			mmMethod := [ mmCls lookupSelector: sel ] on: Error do: [ nil ].
 			^ Dictionary new
 				  at: #plan put: (Dictionary new
 						   at: #sendKind put: #minMax;
 						   at: #isMin put: (sel == #min:);
+						   at: #calleeSnapshot put: (LLVMAOTSliceLowering snapshotForInlinedCallee: mmMethod);
 						   yourself);
 				  at: #stack put: (self replaceTop: 2 on: stack depth: inDepth with: #immediate);
 				  yourself ] ].
 	(na = 0 and: [ sel == #abs and: [ self isCanonicalAbsForClassIdx: rcvrCi ] ]) ifTrue: [
+		| extraSnaps |
+		extraSnaps := OrderedCollection new.
+		(rcvrCi = 0 or: [ rcvrCi = 1 ]) ifTrue: [
+			([ SmallInteger lookupSelector: #abs ] on: Error do: [ nil ]) ifNotNil: [ :m |
+				extraSnaps add: (LLVMAOTSliceLowering snapshotForInlinedCallee: m) ].
+			([ SmallInteger lookupSelector: #negated ] on: Error do: [ nil ]) ifNotNil: [ :m |
+				extraSnaps add: (LLVMAOTSliceLowering snapshotForInlinedCallee: m) ] ].
+		(rcvrCi = 0 or: [ rcvrCi = 4 ]) ifTrue: [
+			([ SmallFloat64 lookupSelector: #abs ] on: Error do: [ nil ]) ifNotNil: [ :m |
+				extraSnaps add: (LLVMAOTSliceLowering snapshotForInlinedCallee: m) ] ].
 		^ Dictionary new
 			  at: #plan put: (Dictionary new
 					   at: #sendKind put: #abs;
+					   at: #extraSnapshots put: extraSnaps asArray;
 					   yourself);
 			  at: #stack put: (self replaceTop: 1 on: stack depth: inDepth with: #immediate);
 			  yourself ].
@@ -808,12 +829,17 @@ LLVMAOTClusterCompiler >> analyzeLiteralSendInCallee: ins calleeMethod: calleeMe
 	targetMethod := nil.
 	(site notNil and: [ site isMonomorphic and: [ site nargs = na ] ]) ifTrue: [
 		site isMonomorphicQuick ifTrue: [
-			(site calleePrimIdx between: 256 and: 519) ifTrue: [
-				| qpAbst |
+			((LLVMAOTSpeculativeInliner isEligibleQuickSite: site nargs: na) and: [
+				 site calleePrimIdx between: 256 and: 519 ]) ifTrue: [
+				| qpAbst quickSnap |
 				(site calleePrimIdx >= 264 and: [
 					 (self
 						  isValidPointerSlotAccessAt: site calleePrimIdx - 264
 						  forClassIdx: site rcvrClassIdx) not ]) ifTrue: [ ^ nil ].
+				quickSnap := LLVMAOTSpeculativeInliner
+					             quickCalleeSnapshotForSite: site
+					             selector: sel.
+				quickSnap ifNil: [ ^ nil ].
 				qpAbst := site calleePrimIdx = 256
 					          ifTrue: [ rcvrAbst ]
 					          ifFalse: [
@@ -826,6 +852,7 @@ LLVMAOTClusterCompiler >> analyzeLiteralSendInCallee: ins calleeMethod: calleeMe
 				^ Dictionary new
 					  at: #plan put: (Dictionary new
 							   at: #sendKind put: #quickPrim;
+							   at: #calleeSnapshot put: quickSnap;
 							   at: #rcvrClassIdx put: site rcvrClassIdx;
 							   at: #primIdx put: site calleePrimIdx;
 							   yourself);
@@ -860,6 +887,7 @@ LLVMAOTClusterCompiler >> analyzeLiteralSendInCallee: ins calleeMethod: calleeMe
 					^ Dictionary new
 						  at: #plan put: (Dictionary new
 								   at: #sendKind put: #quickPrim;
+								   at: #calleeSnapshot put: (LLVMAOTSliceLowering snapshotForInlinedCallee: targetMethod);
 								   at: #rcvrClassIdx put: rcvrCi;
 								   at: #primIdx put: targetMethod primitive;
 								   yourself);
@@ -1528,6 +1556,21 @@ LLVMAOTClusterCompiler >> callerOperandAtStackIndex: oneBasedStackIdx atPc: curP
 	^ self loadStackAt: oneBasedStackIdx
 ]
 
+{ #category : 'private - caller emission' }
+LLVMAOTClusterCompiler >> recordInlinedSnapshotsForPlan: aPlanDict [
+
+	aPlanDict ifNil: [ ^ self ].
+	(aPlanDict at: #calleeSnapshot ifAbsent: [ nil ])
+		ifNotNil: [ :snap | self lowering addInlinedCalleeSnapshot: snap ]
+		ifNil: [
+			(aPlanDict at: #callee ifAbsent: [ nil ]) ifNotNil: [ :cm |
+				self lowering recordInlinedCallee: cm ] ].
+	(aPlanDict at: #extraSnapshots ifAbsent: [ nil ]) ifNotNil: [ :extras |
+		extras do: [ :snap | self lowering addInlinedCalleeSnapshot: snap ] ].
+	(aPlanDict at: #childPlans ifAbsent: [ nil ]) ifNotNil: [ :children |
+		children valuesDo: [ :childPlan | self recordInlinedSnapshotsForPlan: childPlan ] ]
+]
+
 { #category : 'caller lowering hooks' }
 LLVMAOTClusterCompiler >> tryLowerClusterSend: ins rcvr: rcvr ctag: ctag sel: selOop nargs: nargs inDepth: inDepth fastNextBlock: fastNextBlk safepointNextBlock: safepointNextBlk fallbackBlock: fallbackBlk [
 	"Attempt multi-method Pass 2 PIC cluster compilation for `ins`. Any live caller virtual Points are materialized once in `emitSendWithSelector:` on cold fallback."
@@ -1538,6 +1581,7 @@ LLVMAOTClusterCompiler >> tryLowerClusterSend: ins rcvr: rcvr ctag: ctag sel: se
 	kind := plan at: #kind.
 
 	kind == #transactional ifTrue: [
+		self recordInlinedSnapshotsForPlan: plan.
 		self lowering markUsedSpeculation.
 		self
 			emitTransactionalClusterCallForPlan: plan
@@ -3340,6 +3384,7 @@ LLVMAOTClusterCompiler >> tryEmitGeneralAotCalleeCallForPlan: plan ins: ins rcvr
 		            do: [ :ignore | nil ].
 	calleeFn ifNil: [ ^ false ].
 
+	self recordInlinedSnapshotsForPlan: plan.
 	self lowering markUsedSpeculation.
 	b := self builder.
 	tbaaVm := self module tbaaVmHotStateId.
@@ -3495,7 +3540,9 @@ LLVMAOTClusterCompiler >> ensureGeneralAotCalleeFunctionFor: calleeMethod [
 			self module addImportedFunction: fn ].
 		fn name = fnName ifTrue: [ mainFn := fn ] ].
 
-	mainFn ifNotNil: [ aotCalleeFunctionsByKey at: calleeMethod put: mainFn ].
+	mainFn ifNotNil: [
+		aotCalleeFunctionsByKey at: calleeMethod put: mainFn.
+		self lowering mergeInlinedCalleeSnapshots: subArt inlinedCalleeSnapshots ].
 	^ mainFn
 ]
 

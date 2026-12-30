@@ -72,11 +72,58 @@ Class {
 		'currentInstruction',
 		'enableClusterInlining',
 		'picResolverBlock',
-		'clusterCompiler'
+		'clusterCompiler',
+		'inlinedCalleeSnapshots'
 	],
 	#category : 'LLVM-AOT',
 	#package : 'LLVM-AOT'
 }
+
+{ #category : 'lowering' }
+LLVMAOTSliceLowering class >> extractSnapshotBytecodesFrom: aCompiledMethod [
+
+	| start end len bytes |
+	start := aCompiledMethod initialPC.
+	end := aCompiledMethod endPC.
+	end < start ifTrue: [ ^ #[  ] ].
+	len := end - start + 1.
+	bytes := ByteArray new: len.
+	start to: end do: [ :i | bytes at: i - start + 1 put: (aCompiledMethod basicAt: i) ].
+	^ bytes
+]
+
+{ #category : 'lowering' }
+LLVMAOTSliceLowering class >> isInlinedCalleeSnapshotCurrent: aSnapshotArray [
+
+	| cm |
+	(aSnapshotArray isArray and: [ aSnapshotArray size >= 4 ]) ifFalse: [ ^ true ].
+	cm := self methodFromInlinedCalleeSnapshot: aSnapshotArray.
+	(cm notNil and: [ cm isCompiledMethod ]) ifFalse: [ ^ false ].
+	cm header = (aSnapshotArray at: 2) ifFalse: [ ^ false ].
+	(self extractSnapshotBytecodesFrom: cm) = (aSnapshotArray at: 3) ifFalse: [ ^ false ].
+	^ (LLVMAOTRuntimeABI literalHashForMethod: cm) = (aSnapshotArray at: 4)
+]
+
+{ #category : 'lowering' }
+LLVMAOTSliceLowering class >> methodFromInlinedCalleeSnapshot: aSnapshotArray [
+
+	| ref |
+	ref := aSnapshotArray at: 1.
+	^ (ref class == WeakArray and: [ ref size >= 1 ])
+		  ifTrue: [ ref at: 1 ]
+		  ifFalse: [ ref ]
+]
+
+{ #category : 'lowering' }
+LLVMAOTSliceLowering class >> snapshotForInlinedCallee: aCompiledMethod [
+
+	(aCompiledMethod notNil and: [ aCompiledMethod isCompiledMethod ]) ifFalse: [ ^ nil ].
+	^ {
+		  (WeakArray with: aCompiledMethod).
+		  aCompiledMethod header.
+		  (self extractSnapshotBytecodesFrom: aCompiledMethod).
+		  (LLVMAOTRuntimeABI literalHashForMethod: aCompiledMethod) }
+]
 
 { #category : 'lowering' }
 LLVMAOTSliceLowering class >> lowerMethod: aCompiledMethod [
@@ -591,7 +638,51 @@ LLVMAOTSliceLowering >> initialize [
 	speculativeEpoch := nil.
 	usedSpeculation := false.
 	foldImmediateLiterals := false.
-	usedLiteralKeying := false
+	usedLiteralKeying := false.
+	inlinedCalleeSnapshots := nil
+]
+
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> addInlinedCalleeSnapshot: aSnapshotOrNil [
+
+	| incomingCm |
+	(aSnapshotOrNil isArray and: [ aSnapshotOrNil size >= 4 ]) ifFalse: [ ^ self ].
+	incomingCm := self class methodFromInlinedCalleeSnapshot: aSnapshotOrNil.
+	inlinedCalleeSnapshots ifNil: [ inlinedCalleeSnapshots := OrderedCollection new ].
+	(inlinedCalleeSnapshots anySatisfy: [ :existing |
+		 (self class methodFromInlinedCalleeSnapshot: existing) == incomingCm and: [
+			 (existing at: 2) = (aSnapshotOrNil at: 2) and: [
+				 (existing at: 3) = (aSnapshotOrNil at: 3) and: [
+					 (existing at: 4) = (aSnapshotOrNil at: 4) ] ] ] ])
+		ifFalse: [ inlinedCalleeSnapshots add: aSnapshotOrNil ]
+]
+
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> areRecordedInlinedCalleesCurrent [
+
+	inlinedCalleeSnapshots ifNil: [ ^ true ].
+	^ inlinedCalleeSnapshots allSatisfy: [ :snap |
+		  self class isInlinedCalleeSnapshotCurrent: snap ]
+]
+
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> inlinedCalleeSnapshots [
+
+	^ inlinedCalleeSnapshots
+]
+
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> mergeInlinedCalleeSnapshots: aCollectionOrNil [
+
+	aCollectionOrNil ifNil: [ ^ self ].
+	aCollectionOrNil do: [ :snap | self addInlinedCalleeSnapshot: snap ]
+]
+
+{ #category : 'accessing - state' }
+LLVMAOTSliceLowering >> recordInlinedCallee: aCompiledMethod [
+
+	(aCompiledMethod notNil and: [ aCompiledMethod isCompiledMethod ]) ifFalse: [ ^ self ].
+	self addInlinedCalleeSnapshot: (self class snapshotForInlinedCallee: aCompiledMethod)
 ]
 
 { #category : 'helpers - emitters' }
@@ -1427,6 +1518,7 @@ LLVMAOTSliceLowering >> lowerMethod: aCompiledMethod allowLiteralHashRetry: allo
 	method := aCompiledMethod.
 	usedSpeculation := false.
 	usedLiteralKeying := false.
+	inlinedCalleeSnapshots := nil.
 	forceBailGlobal := nil.
 	self validateMethod.
 
@@ -1507,6 +1599,15 @@ LLVMAOTSliceLowering >> lowerMethod: aCompiledMethod allowLiteralHashRetry: allo
 				pluginMessage:
 					'Method literal hash changed concurrently during lowering (stale folded immediate literal)' ] ].
 
+	self areRecordedInlinedCalleesCurrent ifFalse: [
+		allowRetryBoolean ifTrue: [
+			^ self lowerMethod: aCompiledMethod allowLiteralHashRetry: false ].
+		LLVMOrcError
+			signalPrimitive: 'lowerMethod:'
+			errorCode: #'stale inlined callee'
+			pluginMessage:
+				'Inlined callee method mutated concurrently during lowering (stale inlined callee)' ].
+
 	module
 		addAotEntryNamed: fnName
 		headerOopHex: headerOopHex
@@ -1537,6 +1638,10 @@ LLVMAOTSliceLowering >> lowerMethod: aCompiledMethod allowLiteralHashRetry: allo
 		            expectedLiteralHash: (self usedLiteralKeying
 				             ifTrue: [ preLitHash ]
 				             ifFalse: [ nil ]);
+		            inlinedCalleeSnapshots: (inlinedCalleeSnapshots ifNotNil: [ :snaps |
+				             snaps isEmpty
+					             ifTrue: [ nil ]
+					             ifFalse: [ snaps asArray ] ]);
 		            yourself.
 	^ artifact
 ]
