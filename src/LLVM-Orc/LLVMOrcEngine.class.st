@@ -19,6 +19,10 @@ Class {
 		'cachedGenericDispatcherSession',
 		'cachedUffiSupported',
 		'cachedUffiSession',
+		'cachedInvokePrimitiveSupported',
+		'cachedInvokePrimitiveSession',
+		'cachedCompileObjectSupported',
+		'cachedCompileObjectSession',
 		'activeUnits',
 		'installedBySlot',
 		'primitiveOverrides',
@@ -1455,6 +1459,10 @@ LLVMOrcEngine >> handleSessionStartUp [
 		cachedGenericDispatcherSession := nil.
 		cachedUffiSupported := nil.
 		cachedUffiSession := nil.
+		cachedInvokePrimitiveSupported := nil.
+		cachedInvokePrimitiveSession := nil.
+		cachedCompileObjectSupported := nil.
+		cachedCompileObjectSession := nil.
 		lastAdaptivePollMs := nil.
 		adaptiveFailedKeys := Set new.
 		adaptivePromotedCount := 0.
@@ -3938,10 +3946,45 @@ LLVMOrcEngine >> primitiveSlotStats: slotHandleOrRawIndex [
 ]
 
 { #category : 'primitives' }
+LLVMOrcEngine >> primitiveCompileObjectIR: irString triple: tripleStringOrNil opt: optLevel [
+
+	<primitive: 'primitiveCompileObject' module: 'LLVMOrcPlugin' error: ec>
+	self signalPrimitiveFailure: 'primitiveCompileObject' errorCode: ec
+]
+
+{ #category : 'primitives' }
 LLVMOrcEngine >> primitiveCompilePrimitive: irString symbol: symbolNameString name: unitNameString opt: optLevel [
 
 	<primitive: 'primitiveCompilePrimitive' module: 'LLVMOrcPlugin' error: ec>
 	self signalPrimitiveFailure: 'primitiveCompilePrimitive' errorCode: ec
+]
+
+{ #category : 'primitives' }
+LLVMOrcEngine >> primitiveInvokePrimitiveUnit: unitHandle [
+
+	<primitive: 'primitiveInvokePrimitiveUnit' module: 'LLVMOrcPlugin' error: ec>
+	self signalPrimitiveFailure: 'primitiveInvokePrimitiveUnit' errorCode: ec
+]
+
+{ #category : 'primitives' }
+LLVMOrcEngine >> primitiveInvokePrimitiveUnit: unitHandle with: arg1 [
+
+	<primitive: 'primitiveInvokePrimitiveUnit' module: 'LLVMOrcPlugin' error: ec>
+	self signalPrimitiveFailure: 'primitiveInvokePrimitiveUnit' errorCode: ec
+]
+
+{ #category : 'primitives' }
+LLVMOrcEngine >> primitiveInvokePrimitiveUnit: unitHandle with: arg1 with: arg2 [
+
+	<primitive: 'primitiveInvokePrimitiveUnit' module: 'LLVMOrcPlugin' error: ec>
+	self signalPrimitiveFailure: 'primitiveInvokePrimitiveUnit' errorCode: ec
+]
+
+{ #category : 'primitives' }
+LLVMOrcEngine >> primitiveInvokePrimitiveUnit: unitHandle with: arg1 with: arg2 with: arg3 [
+
+	<primitive: 'primitiveInvokePrimitiveUnit' module: 'LLVMOrcPlugin' error: ec>
+	self signalPrimitiveFailure: 'primitiveInvokePrimitiveUnit' errorCode: ec
 ]
 
 { #category : 'primitives' }
@@ -3952,10 +3995,24 @@ LLVMOrcEngine >> primitiveListPrimitiveOverrides [
 ]
 
 { #category : 'primitives' }
+LLVMOrcEngine >> primitiveLoadLibrary: pathStringOrNil [
+
+	<primitive: 'primitiveLoadLibrary' module: 'LLVMOrcPlugin' error: ec>
+	self signalPrimitiveFailure: 'primitiveLoadLibrary' errorCode: ec
+]
+
+{ #category : 'primitives' }
 LLVMOrcEngine >> primitiveRegisterNamedPrimitive: unitHandle module: moduleNameString name: primNameString [
 
 	<primitive: 'primitiveRegisterNamedPrimitive' module: 'LLVMOrcPlugin' error: ec>
 	self signalPrimitiveFailure: 'primitiveRegisterNamedPrimitive' errorCode: ec
+]
+
+{ #category : 'primitives' }
+LLVMOrcEngine >> primitiveRegisterExternalSymbol: symNameString address: addressIntegerOrBytesOrNil [
+
+	<primitive: 'primitiveRegisterExternalSymbol' module: 'LLVMOrcPlugin' error: ec>
+	self signalPrimitiveFailure: 'primitiveRegisterExternalSymbol' errorCode: ec
 ]
 
 { #category : 'primitives' }
@@ -4131,6 +4188,153 @@ LLVMOrcEngine >> isPrimitiveOverrideSupported [
 	self isAvailable ifFalse: [ ^ false ].
 	info := [ self info ] on: Error do: [ :ignore | ^ false ].
 	^ (info at: #abiVersion ifAbsent: [ 0 ]) >= 3
+]
+
+{ #category : 'live primitives' }
+LLVMOrcEngine >> isInvokePrimitiveUnitSupported [
+	"Answer whether the loaded LLVMOrcPlugin supports zero-flush direct invocation of compiled primitive units via primitiveInvokePrimitiveUnit (cached per VM session)."
+
+	| currentSession supported |
+	self isPrimitiveOverrideSupported ifFalse: [ ^ false ].
+	currentSession := Smalltalk session.
+	(cachedInvokePrimitiveSupported notNil and: [
+		 cachedInvokePrimitiveSession == currentSession ]) ifTrue: [
+		^ cachedInvokePrimitiveSupported ].
+	supported := true.
+	[ self primitiveInvokePrimitiveUnit: -1 ]
+		on: LLVMOrcError
+		do: [ :ex |
+			((self isPrimitiveNotFoundError: ex) or: [
+				 ex errorCode == #'unsupported operation' ]) ifTrue: [
+				supported := false ] ].
+	cachedInvokePrimitiveSupported := supported.
+	cachedInvokePrimitiveSession := currentSession.
+	^ supported
+]
+
+{ #category : 'live primitives' }
+LLVMOrcEngine >> invokePrimitiveUnit: aUnitOrHandle [
+
+	^ self primitiveInvokePrimitiveUnit: (self unitHandleFor: aUnitOrHandle)
+]
+
+{ #category : 'live primitives' }
+LLVMOrcEngine >> invokePrimitiveUnit: aUnitOrHandle with: arg1 [
+
+	^ self
+		  primitiveInvokePrimitiveUnit: (self unitHandleFor: aUnitOrHandle)
+		  with: arg1
+]
+
+{ #category : 'live primitives' }
+LLVMOrcEngine >> invokePrimitiveUnit: aUnitOrHandle with: arg1 with: arg2 [
+
+	^ self
+		  primitiveInvokePrimitiveUnit: (self unitHandleFor: aUnitOrHandle)
+		  with: arg1
+		  with: arg2
+]
+
+{ #category : 'live primitives' }
+LLVMOrcEngine >> invokePrimitiveUnit: aUnitOrHandle with: arg1 with: arg2 with: arg3 [
+
+	^ self
+		  primitiveInvokePrimitiveUnit: (self unitHandleFor: aUnitOrHandle)
+		  with: arg1
+		  with: arg2
+		  with: arg3
+]
+
+{ #category : 'object compilation' }
+LLVMOrcEngine >> compileObjectIR: anIRString optLevel: optLevel [
+	"Compile textual LLVM IR in-process via LLVMOrcPlugin into relocatable object file bytes (ELF64/Mach-O ByteArray) for the host target triple."
+
+	^ self
+		  compileObjectIR: anIRString
+		  triple: nil
+		  optLevel: optLevel
+]
+
+{ #category : 'object compilation' }
+LLVMOrcEngine >> compileObjectIR: anIRString triple: tripleStringOrNil optLevel: optLevel [
+	"Compile textual LLVM IR in-process via LLVMOrcPlugin into relocatable object file bytes (ByteArray) for tripleStringOrNil (nil or '' uses the host triple)."
+
+	| normalizedTriple |
+	normalizedTriple := tripleStringOrNil ifNotNil: [ :t |
+		                    t isSymbol ifTrue: [ t asString ] ifFalse: [ t ] ].
+	^ self lock critical: [
+		  self
+			  primitiveCompileObjectIR: anIRString
+			  triple: normalizedTriple
+			  opt: optLevel ]
+]
+
+{ #category : 'object compilation' }
+LLVMOrcEngine >> isCompileObjectSupported [
+	"Answer whether the loaded LLVMOrcPlugin supports in-process relocatable object emission via primitiveCompileObject (cached per VM session)."
+
+	| currentSession supported |
+	self isAvailable ifFalse: [ ^ false ].
+	currentSession := Smalltalk session.
+	(cachedCompileObjectSupported notNil and: [
+		 cachedCompileObjectSession == currentSession ]) ifTrue: [
+		^ cachedCompileObjectSupported ].
+	supported := true.
+	[ self primitiveCompileObjectIR: '' triple: nil opt: -1 ]
+		on: LLVMOrcError
+		do: [ :ex |
+			(self isPrimitiveNotFoundError: ex) ifTrue: [
+				supported := false ] ].
+	cachedCompileObjectSupported := supported.
+	cachedCompileObjectSession := currentSession.
+	^ supported
+]
+
+{ #category : 'external symbols' }
+LLVMOrcEngine >> loadLibrary: pathStringOrNil [
+	"Load a shared library via dlopen(RTLD_NOW | RTLD_LOCAL) into an isolated newest-first ORC JITDylib for !llvmir.orc.extern_c primitive units (or validate host process lookup when nil/empty)."
+
+	| normalizedPath |
+	normalizedPath := pathStringOrNil ifNotNil: [ :p |
+		                  p isSymbol
+			                  ifTrue: [ p asString ]
+			                  ifFalse: [
+				                  (p isString not and: [ p respondsTo: #fullName ])
+					                  ifTrue: [ p fullName ]
+					                  ifFalse: [ p ] ] ].
+	^ self lock critical: [ self primitiveLoadLibrary: normalizedPath ]
+]
+
+{ #category : 'external symbols' }
+LLVMOrcEngine >> registerExternalSymbol: symNameString address: addressIntegerOrBytesOrNil [
+	"Register or update (or remove when address is 0/nil) a custom external C symbol binding in LLVMOrcPlugin's isolated custom-extern JITDylib for !llvmir.orc.extern_c primitive units."
+
+	| normalizedName |
+	normalizedName := symNameString
+		                  ifNil: [ '' ]
+		                  ifNotNil: [ :s | s isSymbol ifTrue: [ s asString ] ifFalse: [ s ] ].
+	^ self lock critical: [
+		  self
+			  primitiveRegisterExternalSymbol: normalizedName
+			  address: addressIntegerOrBytesOrNil ]
+]
+
+{ #category : 'external symbols' }
+LLVMOrcEngine >> unregisterExternalSymbol: symNameString [
+
+	^ self registerExternalSymbol: symNameString address: 0
+]
+
+{ #category : 'private' }
+LLVMOrcEngine >> unitHandleFor: aUnitOrHandle [
+
+	aUnitOrHandle isInteger ifTrue: [ ^ aUnitOrHandle ].
+	(aUnitOrHandle notNil and: [ aUnitOrHandle respondsTo: #handle ]) ifTrue: [
+		^ aUnitOrHandle handle ].
+	LLVMOrcError
+		signalPrimitive: 'primitiveInvokePrimitiveUnit'
+		errorCode: #'bad argument'
+		pluginMessage: 'Expected an LLVMOrcCodeUnit or integer unitHandle'
 ]
 
 { #category : 'private' }

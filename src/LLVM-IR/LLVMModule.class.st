@@ -59,9 +59,7 @@ LLVMModule >> addAotEntryNamed: fnNameString headerOopHex: headerHexString fnv1a
 			               print: bcLenInteger;
 			               nextPut: $} ].
 	nodeId := self addMetadataNode: nodeContent.
-	existing := namedMetadata
-		            detect: [ :assoc | assoc key = 'llvmir.aot.entries' ]
-		            ifNone: [ nil ].
+	existing := self namedMetadataAssociationAt: 'llvmir.aot.entries'.
 	existing
 		ifNil: [
 			namedMetadata add:
@@ -76,9 +74,7 @@ LLVMModule >> addAotSpeculativeEpoch: anEpochInteger [
 
 	| nodeId existing |
 	nodeId := self addMetadataNode: '!{i64 ' , anEpochInteger asString , '}'.
-	existing := namedMetadata
-		            detect: [ :assoc | assoc key = 'llvmir.aot.speculative' ]
-		            ifNone: [ nil ].
+	existing := self namedMetadataAssociationAt: 'llvmir.aot.speculative'.
 	existing
 		ifNil: [
 			namedMetadata add:
@@ -136,14 +132,249 @@ LLVMModule >> addMetadataNode: aContentString [
 LLVMModule >> addNamedMetadata: aNameString nodeIds: anIntegerCollection [
 
 	| existing |
-	existing := namedMetadata
-		            detect: [ :assoc | assoc key = aNameString ]
-		            ifNone: [ nil ].
+	existing := self namedMetadataAssociationAt: aNameString.
 	existing
 		ifNil: [
 			namedMetadata add: aNameString -> anIntegerCollection asOrderedCollection ]
 		ifNotNil: [ existing value addAll: anIntegerCollection ].
 	^ existing
+]
+
+{ #category : 'metadata - dwarf' }
+LLVMModule >> addUniqueNamedMetadata: aNameString nodeId: aNodeIdInteger [
+
+	| existing |
+	existing := self namedMetadataAssociationAt: aNameString.
+	existing
+		ifNil: [
+			namedMetadata add: aNameString -> (OrderedCollection with: aNodeIdInteger) ]
+		ifNotNil: [
+			(existing value includes: aNodeIdInteger) ifFalse: [
+				existing value add: aNodeIdInteger ] ].
+	^ aNodeIdInteger
+]
+
+{ #category : 'metadata - dwarf' }
+LLVMModule >> addDwarfFileNamed: filenameString directory: directoryString [
+	"Register (deduplicated) a `!DIFile(filename: ""..."", directory: ""..."")` node and return its 0-based id."
+
+	| safeFile safeDir |
+	safeFile := (filenameString isNil or: [ filenameString asString isEmpty ])
+		            ifTrue: [ 'module.ks' ]
+		            ifFalse: [ filenameString asString ].
+	safeDir := (directoryString isNil or: [ directoryString asString isEmpty ])
+		           ifTrue: [ '.' ]
+		           ifFalse: [ directoryString asString ].
+	^ self ensureMetadataNode: (String streamContents: [ :s |
+		   s
+			   nextPutAll: '!DIFile(filename: "';
+			   nextPutAll: (LLVMIRPrinter escapeIRString: safeFile);
+			   nextPutAll: '", directory: "';
+			   nextPutAll: (LLVMIRPrinter escapeIRString: safeDir);
+			   nextPutAll: '")' ])
+]
+
+{ #category : 'metadata - dwarf' }
+LLVMModule >> enableDwarfCompileUnitFileId: fileId producer: producerString isOptimized: optBool [
+	"Register DWARF v4 / Debug Info v3 module flags and a deduplicated `distinct !DICompileUnit(...)` under `!llvm.dbg.cu`, returning the compile unit's 0-based metadata id."
+
+	| dwarfVerId dbgVerId cuContent cuId |
+	dwarfVerId := self ensureMetadataNode: '!{i32 7, !"Dwarf Version", i32 4}'.
+	dbgVerId := self ensureMetadataNode: '!{i32 2, !"Debug Info Version", i32 3}'.
+	self addUniqueNamedMetadata: 'llvm.module.flags' nodeId: dwarfVerId.
+	self addUniqueNamedMetadata: 'llvm.module.flags' nodeId: dbgVerId.
+	cuContent := String streamContents: [ :s |
+		             s
+			             nextPutAll: 'distinct !DICompileUnit(language: DW_LANG_C, file: !';
+			             print: fileId;
+			             nextPutAll: ', producer: "';
+			             nextPutAll: (LLVMIRPrinter escapeIRString: (producerString ifNil: [ 'llvm.st' ]));
+			             nextPutAll: '", isOptimized: ';
+			             nextPutAll: (optBool == true ifTrue: [ 'true' ] ifFalse: [ 'false' ]);
+			             nextPutAll: ', runtimeVersion: 0, emissionKind: FullDebug)' ].
+	cuId := self ensureMetadataNode: cuContent.
+	self addUniqueNamedMetadata: 'llvm.dbg.cu' nodeId: cuId.
+	^ cuId
+]
+
+{ #category : 'metadata - dwarf' }
+LLVMModule >> ensureDwarfBasicTypeNamed: nameString sizeBits: bits encoding: dwarfAteString [
+	"Register (deduplicated) a `!DIBasicType(...)` node and return its 0-based id."
+
+	^ self ensureMetadataNode: (String streamContents: [ :s |
+		   s
+			   nextPutAll: '!DIBasicType(name: "';
+			   nextPutAll: (LLVMIRPrinter escapeIRString: nameString);
+			   nextPutAll: '", size: ';
+			   print: bits;
+			   nextPutAll: ', encoding: ';
+			   nextPutAll: dwarfAteString asString;
+			   nextPut: $) ])
+]
+
+{ #category : 'metadata - dwarf' }
+LLVMModule >> ensureDwarfDoubleType [
+
+	^ self
+		  ensureDwarfBasicTypeNamed: 'double'
+		  sizeBits: 64
+		  encoding: 'DW_ATE_float'
+]
+
+{ #category : 'metadata - dwarf' }
+LLVMModule >> addDwarfSubroutineTypeIds: typeIdCollection [
+	"Register (deduplicated) a `!DISubroutineType(types: !{...})` node and return its 0-based id."
+
+	^ self ensureMetadataNode: (String streamContents: [ :s |
+		   s nextPutAll: '!DISubroutineType(types: !{'.
+		   typeIdCollection withIndexDo: [ :tid :idx |
+			   idx > 1 ifTrue: [ s nextPutAll: ', ' ].
+			   tid
+				   ifNil: [ s nextPutAll: 'null' ]
+				   ifNotNil: [
+					   s
+						   nextPut: $!;
+						   print: tid ] ].
+		   s nextPutAll: '})' ])
+]
+
+{ #category : 'metadata - dwarf' }
+LLVMModule >> addDwarfSubprogramNamed: nameString linkageName: linkageNameOrNil fileId: fileId line: lineInt typeId: subTypeId unitId: cuId isLocal: isLocalBool isOptimized: isOptBool [
+	"Register a `distinct !DISubprogram(...)` node for a function definition and return its 0-based id."
+
+	| safeLine spFlags |
+	safeLine := (lineInt ifNil: [ 1 ]) max: 1.
+	spFlags := String streamContents: [ :fs |
+		           fs nextPutAll: 'DISPFlagDefinition'.
+		           isLocalBool == true ifTrue: [ fs nextPutAll: ' | DISPFlagLocalToUnit' ].
+		           isOptBool == true ifTrue: [ fs nextPutAll: ' | DISPFlagOptimized' ] ].
+	^ self addMetadataNode: (String streamContents: [ :s |
+		   s
+			   nextPutAll: 'distinct !DISubprogram(name: "';
+			   nextPutAll: (LLVMIRPrinter escapeIRString: nameString);
+			   nextPut: $".
+		   (linkageNameOrNil notNil and: [ linkageNameOrNil isNotEmpty ]) ifTrue: [
+			   s
+				   nextPutAll: ', linkageName: "';
+				   nextPutAll: (LLVMIRPrinter escapeIRString: linkageNameOrNil);
+				   nextPut: $" ].
+		   s
+			   nextPutAll: ', scope: !';
+			   print: fileId;
+			   nextPutAll: ', file: !';
+			   print: fileId;
+			   nextPutAll: ', line: ';
+			   print: safeLine;
+			   nextPutAll: ', type: !';
+			   print: subTypeId;
+			   nextPutAll: ', scopeLine: ';
+			   print: safeLine;
+			   nextPutAll: ', spFlags: ';
+			   nextPutAll: spFlags;
+			   nextPutAll: ', unit: !';
+			   print: cuId;
+			   nextPut: $) ])
+]
+
+{ #category : 'metadata - dwarf' }
+LLVMModule >> addDwarfLocalVariableNamed: varName argIndex: oneBasedArgOrNil scopeId: scopeId fileId: fileId line: lineInt typeId: typeId [
+	"Register a `!DILocalVariable(...)` node (with `arg: k` when `oneBasedArgOrNil` > 0, omitted for local variables) and return its 0-based id."
+
+	| safeLine |
+	safeLine := (lineInt ifNil: [ 1 ]) max: 1.
+	^ self addMetadataNode: (String streamContents: [ :s |
+		   s
+			   nextPutAll: '!DILocalVariable(name: "';
+			   nextPutAll: (LLVMIRPrinter escapeIRString: varName);
+			   nextPut: $".
+		   (oneBasedArgOrNil notNil and: [ oneBasedArgOrNil > 0 ]) ifTrue: [
+			   s
+				   nextPutAll: ', arg: ';
+				   print: oneBasedArgOrNil ].
+		   s
+			   nextPutAll: ', scope: !';
+			   print: scopeId;
+			   nextPutAll: ', file: !';
+			   print: fileId;
+			   nextPutAll: ', line: ';
+			   print: safeLine;
+			   nextPutAll: ', type: !';
+			   print: typeId;
+			   nextPut: $) ])
+]
+
+{ #category : 'metadata - dwarf' }
+LLVMModule >> normalizeDwarfColumn: colIntOrNil [
+	"Normalize a 1-based DWARF column number: nil/<= 0 clamps to 1, 1..65535 stays exact, and > 65535 emits DWARF unknown-column sentinel 0 (LLVM LLParser rejects !DILocation column > UINT16_MAX)."
+
+	| c |
+	c := (colIntOrNil ifNil: [ 1 ]) max: 1.
+	^ c > 65535
+		  ifTrue: [ 0 ]
+		  ifFalse: [ c ]
+]
+
+{ #category : 'metadata - dwarf' }
+LLVMModule >> addDwarfLexicalBlockScopeId: parentScopeId fileId: fileId line: lineInt column: colInt [
+	"Register a `distinct !DILexicalBlock(...)` node for a nested lexical scope and return its 0-based id."
+
+	| safeLine safeCol |
+	safeLine := ((lineInt ifNil: [ 1 ]) max: 1) min: 16rFFFFFFFF.
+	safeCol := self normalizeDwarfColumn: colInt.
+	^ self addMetadataNode: (String streamContents: [ :s |
+		   s
+			   nextPutAll: 'distinct !DILexicalBlock(scope: !';
+			   print: parentScopeId;
+			   nextPutAll: ', file: !';
+			   print: fileId;
+			   nextPutAll: ', line: ';
+			   print: safeLine;
+			   nextPutAll: ', column: ';
+			   print: safeCol;
+			   nextPut: $) ])
+]
+
+{ #category : 'metadata - dwarf' }
+LLVMModule >> ensureDwarfLocationLine: lineInt column: colInt scopeId: scopeId [
+	"Register (deduplicated) a `!DILocation(line: L, column: C, scope: !S)` node (nil/<= 0 clamped to 1, column > 65535 emitted as 0) and return its 0-based id."
+
+	| safeLine safeCol |
+	safeLine := ((lineInt ifNil: [ 1 ]) max: 1) min: 16rFFFFFFFF.
+	safeCol := self normalizeDwarfColumn: colInt.
+	^ self ensureMetadataNode: (String streamContents: [ :s |
+		   s
+			   nextPutAll: '!DILocation(line: ';
+			   print: safeLine;
+			   nextPutAll: ', column: ';
+			   print: safeCol;
+			   nextPutAll: ', scope: !';
+			   print: scopeId;
+			   nextPut: $) ])
+]
+
+{ #category : 'metadata' }
+LLVMModule >> enableExternalCFunctions [
+	"Opt this module into `!llvmir.orc.extern_c` arbitrary C symbol resolution on primitive units, allocating the `!{i32 1}` operand node dynamically and deduplicating repeated calls."
+
+	| existing nodeId |
+	existing := self namedMetadataAssociationAt: 'llvmir.orc.extern_c'.
+	(existing notNil and: [ existing value isNotEmpty ]) ifTrue: [
+		^ existing value first ].
+	nodeId := self addMetadataNode: '!{i32 1}'.
+	existing
+		ifNil: [
+			namedMetadata add:
+				'llvmir.orc.extern_c' -> (OrderedCollection with: nodeId) ]
+		ifNotNil: [ existing value add: nodeId ].
+	^ nodeId
+]
+
+{ #category : 'private' }
+LLVMModule >> namedMetadataAssociationAt: aNameString [
+
+	^ namedMetadata
+		  detect: [ :assoc | assoc key = aNameString ]
+		  ifNone: [ nil ]
 ]
 
 { #category : 'metadata' }
@@ -355,6 +586,18 @@ LLVMModule >> callingConvForDeclaredFunction: aNameString [
 { #category : 'declarations' }
 LLVMModule >> declareFunction: aNameString callingConv: ccStringOrNil returnType: aReturnType paramTypes: aParamTypesArray attributes: attrStringOrNil [
 
+	^ self
+		  declareFunction: aNameString
+		  callingConv: ccStringOrNil
+		  returnType: aReturnType
+		  paramTypes: aParamTypesArray
+		  isVarArg: false
+		  attributes: attrStringOrNil
+]
+
+{ #category : 'declarations' }
+LLVMModule >> declareFunction: aNameString callingConv: ccStringOrNil returnType: aReturnType paramTypes: aParamTypesArray isVarArg: isVarArgBool attributes: attrStringOrNil [
+
 	| declLine hasCC |
 	((declaredNames includes: aNameString) or: [
 		 functions anySatisfy: [ :f | f name = aNameString ] ]) ifTrue: [
@@ -380,6 +623,9 @@ LLVMModule >> declareFunction: aNameString callingConv: ccStringOrNil returnType
 			            s nextPutAll: (pt isString
 					             ifTrue: [ pt ]
 					             ifFalse: [ pt irString ]) ].
+		            isVarArgBool == true ifTrue: [
+			            aParamTypesArray isNotEmpty ifTrue: [ s nextPutAll: ', ' ].
+			            s nextPutAll: '...' ].
 		            s nextPut: $).
 		            (attrStringOrNil notNil and: [ attrStringOrNil isNotEmpty ]) ifTrue: [
 			            s
@@ -387,6 +633,28 @@ LLVMModule >> declareFunction: aNameString callingConv: ccStringOrNil returnType
 				            nextPutAll: attrStringOrNil ] ].
 	declarations add: declLine.
 	^ LLVMValue global: aNameString type: LLVMType ptr
+]
+
+{ #category : 'declarations' }
+LLVMModule >> declareVariadicFunction: aNameString returnType: aReturnType paramTypes: paramTypesCollection [
+
+	^ self
+		  declareVariadicFunction: aNameString
+		  returnType: aReturnType
+		  paramTypes: paramTypesCollection
+		  attributes: nil
+]
+
+{ #category : 'declarations' }
+LLVMModule >> declareVariadicFunction: aNameString returnType: aReturnType paramTypes: paramTypesCollection attributes: attrStringOrNil [
+
+	^ self
+		  declareFunction: aNameString
+		  callingConv: nil
+		  returnType: aReturnType
+		  paramTypes: paramTypesCollection
+		  isVarArg: true
+		  attributes: attrStringOrNil
 ]
 
 { #category : 'declarations' }

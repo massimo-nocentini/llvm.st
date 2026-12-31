@@ -8,7 +8,8 @@ Class {
 		'function',
 		'name',
 		'instructions',
-		'isTerminated'
+		'isTerminated',
+		'currentDebugLocationId'
 	],
 	#category : 'LLVM-IR',
 	#package : 'LLVM-IR'
@@ -34,7 +35,7 @@ LLVMBasicBlock >> addInstruction: anIRLineString [
 
 	isTerminated ifTrue: [
 		self error: 'Cannot append instruction to already-terminated block %' , name ].
-	instructions add: anIRLineString
+	instructions add: (self formatInstructionWithDebugLocation: anIRLineString)
 ]
 
 { #category : 'building' }
@@ -42,8 +43,28 @@ LLVMBasicBlock >> addTerminator: anIRLineString [
 
 	isTerminated ifTrue: [
 		self error: 'Cannot append terminator to already-terminated block %' , name ].
-	instructions add: anIRLineString.
+	instructions add: (self formatInstructionWithDebugLocation: anIRLineString).
 	isTerminated := true
+]
+
+{ #category : 'accessing' }
+LLVMBasicBlock >> currentDebugLocationId [
+
+	^ currentDebugLocationId
+]
+
+{ #category : 'accessing' }
+LLVMBasicBlock >> currentDebugLocationId: anIntegerOrNil [
+
+	currentDebugLocationId := anIntegerOrNil
+]
+
+{ #category : 'private' }
+LLVMBasicBlock >> formatInstructionWithDebugLocation: anIRLineString [
+
+	(currentDebugLocationId isNil or: [ anIRLineString includesSubstring: '!dbg !' ])
+		ifTrue: [ ^ anIRLineString ].
+	^ anIRLineString , ', !dbg !' , currentDebugLocationId asString
 ]
 
 { #category : 'accessing' }

@@ -14,6 +14,7 @@ Class {
 		'paramTypes',
 		'paramNames',
 		'attributes',
+		'debugSubprogramId',
 		'arguments',
 		'blocks'
 	],
@@ -95,6 +96,18 @@ LLVMFunction >> callingConv: aCallingConvStringOrNil [
 LLVMFunction >> context [
 
 	^ context
+]
+
+{ #category : 'accessing' }
+LLVMFunction >> debugSubprogramId [
+
+	^ debugSubprogramId
+]
+
+{ #category : 'accessing' }
+LLVMFunction >> debugSubprogramId: anIntegerOrNil [
+
+	debugSubprogramId := anIntegerOrNil
 ]
 
 { #category : 'initialization' }

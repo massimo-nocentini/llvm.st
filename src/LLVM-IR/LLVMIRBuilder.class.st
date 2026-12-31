@@ -8,7 +8,8 @@ Class {
 		'currentBlock',
 		'address32',
 		'emitNoundefOnTbaaLoads',
-		'emitInvariantGroupOnSpurHeaders'
+		'emitInvariantGroupOnSpurHeaders',
+		'currentDebugLocationId'
 	],
 	#category : 'LLVM-IR',
 	#package : 'LLVM-IR'
@@ -325,21 +326,56 @@ LLVMIRBuilder >> call: fnNameOrValue returnType: aReturnType args: argsArray [
 { #category : 'calls' }
 LLVMIRBuilder >> call: fnNameOrValue returnType: aReturnType args: argsArray name: prefixString [
 
-	| calleeStr cc |
-	calleeStr := fnNameOrValue isString
-		             ifTrue: [ '@' , (LLVMIRPrinter formatIdentifier: fnNameOrValue) ]
-		             ifFalse: [
-			             (fnNameOrValue respondsTo: #irOperand)
-				             ifTrue: [ fnNameOrValue irOperand ]
-				             ifFalse: [ '@' , (LLVMIRPrinter formatIdentifier: fnNameOrValue name) ] ].
-	cc := self callingConvForCallee: fnNameOrValue.
 	^ self
-		  emitCallTarget: calleeStr
-		  callingConv: cc
+		  emitCallTarget: (self calleeOperandStringFor: fnNameOrValue)
+		  callingConv: (self callingConvForCallee: fnNameOrValue)
 		  signatureType: nil
 		  returnType: aReturnType
 		  args: argsArray
 		  name: prefixString
+]
+
+{ #category : 'calls' }
+LLVMIRBuilder >> callVariadic: fnNameOrValue fixedParamTypes: paramTypesArray returnType: aReturnType args: argsArray [
+
+	^ self
+		  callVariadic: fnNameOrValue
+		  fixedParamTypes: paramTypesArray
+		  returnType: aReturnType
+		  args: argsArray
+		  name: 'call'
+]
+
+{ #category : 'calls' }
+LLVMIRBuilder >> callVariadic: fnNameOrValue fixedParamTypes: paramTypesArray returnType: aReturnType args: argsArray name: prefixString [
+
+	| fnType |
+	argsArray size >= paramTypesArray size ifFalse: [
+		self error:
+			'callVariadic: args count (' , argsArray size asString
+			, ') must be >= fixedParamTypes count (' , paramTypesArray size asString , ')' ].
+	fnType := LLVMType
+		          functionReturning: aReturnType
+		          params: paramTypesArray
+		          isVarArg: true.
+	^ self
+		  emitCallTarget: (self calleeOperandStringFor: fnNameOrValue)
+		  callingConv: (self callingConvForCallee: fnNameOrValue)
+		  signatureType: fnType
+		  returnType: aReturnType
+		  args: argsArray
+		  name: prefixString
+]
+
+{ #category : 'private' }
+LLVMIRBuilder >> calleeOperandStringFor: fnNameOrValue [
+
+	^ fnNameOrValue isString
+		  ifTrue: [ '@' , (LLVMIRPrinter formatIdentifier: fnNameOrValue) ]
+		  ifFalse: [
+			  (fnNameOrValue respondsTo: #irOperand)
+				  ifTrue: [ fnNameOrValue irOperand ]
+				  ifFalse: [ '@' , (LLVMIRPrinter formatIdentifier: fnNameOrValue name) ] ]
 ]
 
 { #category : 'private' }
@@ -612,6 +648,40 @@ LLVMIRBuilder >> cttz64: aValue isZeroPoison: aBoolean [
 LLVMIRBuilder >> currentBlock [
 
 	^ currentBlock
+]
+
+{ #category : 'debug info' }
+LLVMIRBuilder >> clearDebugLocation [
+
+	self currentDebugLocationId: nil
+]
+
+{ #category : 'debug info' }
+LLVMIRBuilder >> currentDebugLocationId [
+
+	^ currentDebugLocationId
+]
+
+{ #category : 'debug info' }
+LLVMIRBuilder >> currentDebugLocationId: anIntegerOrNil [
+
+	currentDebugLocationId := anIntegerOrNil.
+	currentBlock ifNotNil: [ :blk | blk currentDebugLocationId: anIntegerOrNil ]
+]
+
+{ #category : 'debug info' }
+LLVMIRBuilder >> dbgDeclareAlloca: ptrValue variableId: varMetaId locationId: locMetaId [
+	"Declare `@llvm.dbg.declare` if needed and emit `call void @llvm.dbg.declare(metadata ptr %slot, metadata !varId, metadata !DIExpression()), !dbg !locId`."
+
+	self currentModule
+		declareFunction: 'llvm.dbg.declare'
+		returnType: LLVMType void
+		paramTypes: #( 'metadata' 'metadata' 'metadata' ).
+	currentBlock addInstruction:
+		'call void @llvm.dbg.declare(metadata ptr ' , ptrValue irOperand
+		, ', metadata !' , varMetaId asString
+		, ', metadata !DIExpression()), !dbg !' , locMetaId asString.
+	^ nil
 ]
 
 { #category : 'accessing' }
@@ -1822,7 +1892,11 @@ LLVMIRBuilder >> phi: anLLVMType incoming: pairsArray [
 { #category : 'positioning' }
 LLVMIRBuilder >> positionAtEnd: anLLVMBasicBlock [
 
-	currentBlock := anLLVMBasicBlock
+	(currentBlock notNil and: [ currentBlock ~~ anLLVMBasicBlock ]) ifTrue: [
+		currentBlock currentDebugLocationId: nil ].
+	currentBlock := anLLVMBasicBlock.
+	currentBlock ifNotNil: [ :blk |
+		blk currentDebugLocationId: currentDebugLocationId ]
 ]
 
 { #category : 'casts' }

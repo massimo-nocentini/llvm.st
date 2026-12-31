@@ -121,6 +121,10 @@ LLVMIRPrinter >> printFunction: anLLVMFunction on: aStream [
 		aStream
 			space;
 			nextPutAll: anLLVMFunction attributes ].
+	anLLVMFunction debugSubprogramId ifNotNil: [ :dbgId |
+		aStream
+			nextPutAll: ' !dbg !';
+			print: dbgId ].
 	aStream
 		nextPutAll: ' {';
 		lf.
