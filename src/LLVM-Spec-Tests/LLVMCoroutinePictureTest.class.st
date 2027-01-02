@@ -502,6 +502,17 @@ LLVMCoroutinePictureTest >> testTimelineHasALaneForEachWho [
 ]
 
 { #category : 'tests - picture' }
+LLVMCoroutinePictureTest >> testTitleAndNamesStandOut [
+	"The title is large and bold, the names of the lanes are bold, and the texts are neither."
+
+	| canvas fonts |
+	canvas := self canvasOf: #( 'main: a' ).
+	fonts := #( 'test' 'main' 'a' ) collect: [ :text | (canvas shapes detect: [ :each | each class = RSLabel and: [ each text = text ] ]) font ].
+	self assert: (fonts collect: [ :each | each pointSize ]) equals: #( 18 13 13 ).
+	self assert: (fonts collect: [ :each | each realFont isBold ]) equals: #( true true false )
+]
+
+{ #category : 'tests - picture' }
 LLVMCoroutinePictureTest >> testTitleIsOnTop [
 	"Over the names of the lanes, with a line that says how to read the picture."
 
