@@ -89,6 +89,43 @@ LLVMCanonicalLowerersTest >> phiLabelsIn: line [
 		  (pair copyAfterLast: $,) trimBoth allButFirst ]
 ]
 
+{ #category : 'helpers' }
+LLVMCanonicalLowerersTest >> stackAfter: lines startingWith: anArray tosInRegister: aBoolean [
+	"Run the 64-bit additions, loads, stores and pointer steps of lines on a stack that holds anArray, top first,
+	 and answer the stack at the tail call."
+
+	| values memory valueOf bottom |
+	memory := Dictionary new.
+	anArray withIndexDo: [ :each :i | memory at: 100 + i put: each ].
+	bottom := 100 + anArray size.
+	values := Dictionary new.
+	values at: '%sp' put: 101.
+	aBoolean ifTrue: [
+		values at: '%tos' put: anArray first; at: '%sp' put: 102 ].
+	valueOf := [ :token | values at: token ifAbsent: [ token asInteger ] ].
+	lines do: [ :line |
+		| tokens |
+		tokens := line trimBoth splitOn: ' '.
+		tokens := tokens collect: [ :each | each copyWithout: $, ].
+		((line includesSubstring: ' = add i64 ') and: [ tokens size = 6 ]) ifTrue: [
+			values at: tokens first put: (valueOf value: tokens fifth) + (valueOf value: tokens last) ].
+		(line includesSubstring: ' = getelementptr inbounds i64, ptr ') ifTrue: [
+			values at: tokens first put: (valueOf value: (tokens at: 7)) + (valueOf value: tokens last) ].
+		(line includesSubstring: ' = load i64, ptr ') ifTrue: [
+			values at: tokens first put: (memory at: (valueOf value: (tokens at: 6))) ].
+		(line trimLeft beginsWith: 'store i64 ') ifTrue: [
+			memory at: (valueOf value: (tokens at: 5)) put: (valueOf value: tokens third) ].
+		(line includesSubstring: 'musttail call') ifTrue: [
+			| arguments rest |
+			arguments := ((line copyAfter: $() copyUpTo: $)) splitOn: ', '.
+			arguments := arguments collect: [ :each | each substrings last ].
+			rest := ((valueOf value: arguments third) to: bottom) collect: [ :i | memory at: i ].
+			^ arguments fifth = 'poison'
+				  ifTrue: [ rest ]
+				  ifFalse: [ { (valueOf value: arguments fifth) } , rest ] ] ].
+	self fail: 'no tail call'
+]
+
 { #category : 'tests' }
 LLVMCanonicalLowerersTest >> testPhisNameTheLastBlockOfASplitPredecessor [
 	"The write barrier and the eden allocation split the block they are in. The phis of the block
@@ -115,4 +152,36 @@ join:
   ret i64 %r
 }'
 		function: 'bc_diamond'
+]
+
+{ #category : 'tests' }
+LLVMCanonicalLowerersTest >> testStackIntrinsicsKeepTheStackInBothStates [
+	"The stack at the end must not depend on whether its top was in memory or in the tos register at the start."
+
+	self
+		lowerersDo: [ :lines :description |
+			(description beginsWith: 'wasm') ifFalse: [
+				self
+					assert: (self
+							 stackAfter: lines
+							 startingWith: #( 1001 1002 1003 )
+							 tosInRegister: (description endsWith: 's1'))
+					equals: #( 5 9 1003 ) ] ]
+		on: 'define dso_local i64 @bc_stack() {
+entry:
+  %a = tail call i64 @vm_stack_pop()
+  tail call void @vm_stack_push(i64 5)
+  tail call void @vm_stack_push(i64 %a)
+  tail call void @vm_stack_replace_top(i64 7)
+  %b = tail call i64 @vm_stack_peek(i32 1)
+  tail call void @vm_stack_push(i64 %b)
+  tail call void @vm_stack_drop(i32 2)
+  tail call void @vm_stack_flush()
+  %c = tail call i64 @vm_stack_pop()
+  tail call void @vm_stack_replace_top(i64 9)
+  tail call void @vm_stack_push(i64 %c)
+  %r = tail call i64 @vm_dispatch_next(i32 1)
+  ret i64 %r
+}'
+		function: 'bc_stack'
 ]
