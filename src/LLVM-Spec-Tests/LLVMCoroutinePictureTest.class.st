@@ -28,11 +28,26 @@ LLVMCoroutinePictureTest >> collectFonts [
 ]
 
 { #category : 'helpers' }
+LLVMCoroutinePictureTest >> directoryDo: aBlock [
+
+	| directory |
+	directory := FileLocator temp asFileReference / ('llvm_pictures_' , UUID new asString36).
+	directory createDirectory.
+	[ aBlock value: directory ] ensure: [ directory ensureDeleteAll ]
+]
+
+{ #category : 'helpers' }
 LLVMCoroutinePictureTest >> ifCairo: aBlock [
 
 	^ aBlock on: Error do: [ :error |
 		  (error messageText asString includesSubstring: 'libcairo') ifTrue: [ self skip: 'Cairo is not available' ].
 		  error pass ]
+]
+
+{ #category : 'helpers' }
+LLVMCoroutinePictureTest >> isBlank: aForm [
+
+	^ (0 to: aForm width - 1) allSatisfy: [ :x | (0 to: aForm height - 1) allSatisfy: [ :y | (aForm colorAt: x @ y) = Color white ] ]
 ]
 
 { #category : 'helpers' }
@@ -183,6 +198,19 @@ LLVMCoroutinePictureTest >> testEventsHaveTheColourOfTheirLane [
 	self assert: colors third saturation > 0.5.
 	self deny: colors second equals: colors third.
 	self assert: colors fourth equals: colors second
+]
+
+{ #category : 'tests - modules' }
+LLVMCoroutinePictureTest >> testExportMakesAPictureOfEachPattern [
+
+	self skipWithoutTools.
+	self directoryDo: [ :directory |
+		self ifCairo: [ LLVMCoroutinePicture exportAllTo: directory ].
+		self
+			assert: (directory files collect: [ :each | each basename ]) sort asArray
+			equals: ((LLVMCoroutinePatterns class selectorsInProtocol: #patterns) collect: [ :each | 'coroutine-' , each , '.png' ]) sort asArray.
+		directory files do: [ :each |
+			self deny: (self isBlank: (PNGReadWriter formFromFileNamed: each fullName)) description: each basename , ' is blank' ] ]
 ]
 
 { #category : 'tests - picture' }
@@ -379,16 +407,16 @@ LLVMCoroutinePictureTest >> testProgramForAPictureHasLittleTime [
 LLVMCoroutinePictureTest >> testSavePng [
 	"The file has the size of the canvas, a white background and something on it."
 
-	| picture file form |
+	| picture |
 	picture := self pictureOf: #( 'main: a' 'squares: b' ).
-	file := FileLocator temp / ('llvm_picture_' , UUID new asString36 , '.png').
-	[
-	self ifCairo: [ picture savePngTo: file ].
-	form := PNGReadWriter formFromFileNamed: file fullName.
-	self assert: form extent equals: picture canvas extent.
-	self assert: (form colorAt: 2 @ 2) equals: Color white.
-	self assert: ((0 to: form width - 1) anySatisfy: [ :x |
-			 (0 to: form height - 1) anySatisfy: [ :y | (form colorAt: x @ y) ~= Color white ] ]) ] ensure: [ file ensureDelete ]
+	self directoryDo: [ :directory |
+		| file form |
+		file := directory / 'picture.png'.
+		self ifCairo: [ picture savePngTo: file ].
+		form := PNGReadWriter formFromFileNamed: file fullName.
+		self assert: form extent equals: picture canvas extent.
+		self assert: (form colorAt: 2 @ 2) equals: Color white.
+		self deny: (self isBlank: form) ]
 ]
 
 { #category : 'tests - inspector' }
