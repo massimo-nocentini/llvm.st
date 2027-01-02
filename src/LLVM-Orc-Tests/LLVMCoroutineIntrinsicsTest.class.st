@@ -18,6 +18,18 @@ Class {
 }
 
 { #category : 'helpers' }
+LLVMCoroutineIntrinsicsTest >> assert: aBlock emits: lines [
+	"These lines at the end of the present basic block. What goes into new ones is not compared, and of a
+	switch only the first line."
+
+	| basicBlock count |
+	basicBlock := builder currentBlock.
+	count := basicBlock instructions size.
+	aBlock value.
+	self assert: ((basicBlock instructions allButFirst: count) collect: [ :each | each lines first ]) asArray equals: lines
+]
+
+{ #category : 'helpers' }
 LLVMCoroutineIntrinsicsTest >> assertDeclared: aLine [
 
 	self assert: (module declarations includes: aLine) description: [ aLine , ' is not in ' , module declarations printString ]
@@ -713,6 +725,22 @@ LLVMCoroutineIntrinsicsTest >> testHelperRefusesOtherResults [
 	self
 		should: [ (LLVMCoroutine on: builder) beginAllocatingWith: 'malloc' sizeType: LLVMType i64 ]
 		refuseWith: 'Function g must return a ptr, its handle, or void, and not i32'
+]
+
+{ #category : 'tests - helper' }
+LLVMCoroutineIntrinsicsTest >> testHelperSuspendsAfterTheSaveAndTheCode [
+
+	| coroutine |
+	coroutine := LLVMCoroutine on: builder.
+	coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
+	self
+		assert: [
+			coroutine suspendAfterSave: [
+				builder call: 'enqueue' returnType: LLVMType void args: { coroutine handle } ] ]
+		emits: #( '%save.6 = call token @llvm.coro.save(ptr %hdl.5)'
+			   'call void @enqueue(ptr %hdl.5)'
+			   '%susp.7 = call i8 @llvm.coro.suspend(token %save.6, i1 false)'
+			   'switch i8 %susp.7, label %coro.suspend [' )
 ]
 
 { #category : 'tests - types' }
