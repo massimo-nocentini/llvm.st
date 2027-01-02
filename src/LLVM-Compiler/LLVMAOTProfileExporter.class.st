@@ -628,11 +628,7 @@ LLVMAOTProfileExporter >> dropFastMathSharedWithPlainTwins [
 							 self isPlainMethod: method twinOf: (state at: #primaryMethod) ]) ifTrue: [
 							state at: #genFastMath put: false.
 							(state at: #specsByKey) valuesDo: [ :spec | spec at: #fastMath put: false ].
-							warnings add:
-								(self class methodDisplayNameFor: (state at: #primaryMethod))
-								, ': dropped <llvmFastMath>, because '
-								, (self class methodDisplayNameFor: method)
-								, ' has the same bytecodes without this pragma' ] ] ] ] ] ]
+							self warnFastMathOf: (state at: #primaryMethod) isDroppedFor: method ] ] ] ] ] ]
 ]
 
 { #category : 'accessing' }
@@ -1013,6 +1009,8 @@ LLVMAOTProfileExporter >> newMergeState [
 		  at: #aliases put: Set new;
 		  at: #fromImage put: false;
 		  at: #primaryMethod put: nil;
+		  at: #relaxedMethod put: nil;
+		  at: #plainMethod put: nil;
 		  at: #genUnroll put: nil;
 		  at: #genUnrollConflict put: false;
 		  at: #genVectorize put: false;
@@ -1115,6 +1113,12 @@ LLVMAOTProfileExporter >> processMethod: aCompiledMethod [
 	(state at: #sources) add: effectiveTag.
 	(state at: #aliases) add: name.
 	self mergeHints: hints sourceTag: effectiveTag intoState: state.
+	self
+		recordMethod: aCompiledMethod
+		at: ((hints at: #fastMath ifAbsent: [ false ]) == true
+				 ifTrue: [ #relaxedMethod ]
+				 ifFalse: [ #plainMethod ])
+		inState: state.
 	self mergeKselSet: kselSet intoState: state
 ]
 
@@ -1159,6 +1163,16 @@ LLVMAOTProfileExporter >> rebuildEntries [
 				self finalizeEntry: finalEntry fromState: state.
 				finalEntry at: 'id' put: (self class sanitizeIdFor: (finalEntry at: 'name') index: entries size).
 				entries add: finalEntry ] ]
+]
+
+{ #category : 'private' }
+LLVMAOTProfileExporter >> recordMethod: aCompiledMethod at: aKey inState: state [
+	"Keep the first exported method with fast math and the first one without it, and warn when there are both: the merge has dropped the fast math."
+
+	(state at: aKey) ifNotNil: [ ^ self ].
+	state at: aKey put: aCompiledMethod.
+	((state at: #relaxedMethod) notNil and: [ (state at: #plainMethod) notNil ]) ifTrue: [
+		self warnFastMathOf: (state at: #relaxedMethod) isDroppedFor: (state at: #plainMethod) ]
 ]
 
 { #category : 'private' }
@@ -1553,6 +1567,15 @@ LLVMAOTProfileExporter >> validateSpecializationDict: rawSpec numArgs: numArgs i
 					^ invalidBlock value: 'specialization ''sources'' must be a list of non-empty strings' ].
 			rec at: 'sources' put: srcs asSet asArray sorted ] ].
 	^ rec
+]
+
+{ #category : 'private' }
+LLVMAOTProfileExporter >> warnFastMathOf: relaxedMethod isDroppedFor: plainMethod [
+
+	warnings add: (self class methodDisplayNameFor: relaxedMethod)
+		, ': dropped <llvmFastMath>, because '
+		, (self class methodDisplayNameFor: plainMethod)
+		, ' has the same bytecodes without this pragma'
 ]
 
 { #category : 'accessing' }

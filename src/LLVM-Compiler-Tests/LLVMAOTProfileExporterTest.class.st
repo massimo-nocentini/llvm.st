@@ -1254,3 +1254,43 @@ LLVMAOTProfileExporterTest >> testFastMathIsDroppedWhenImageHasPlainTwin [
 	exporter := LLVMAOTProfileExporter forMethods: { fast >> #twinSum: } target: #all sourceTag: 'twin'.
 	self assert: (exporter entries first at: 'aot_fast_math')
 ]
+
+{ #category : 'tests' }
+LLVMAOTProfileExporterTest >> testFastMathIsDroppedWhenAPlainTwinIsExportedToo [
+	"The plain twin is not installed, so only the merge of the two exported methods can find it. Methods are merged in the order of their names."
+
+	| plain plainMethod |
+	plain := self
+		         newNamedSubclassOf: Object
+		         named: #LLVMAOTPlainTwinFixture
+		         classVarNames: #(  ).
+	plain compile: 'twinInc: x
+	<llvmAot>
+	^ x + 1.25'.
+	plainMethod := plain >> #twinInc:.
+	plain removeSelector: #twinInc:.
+	#( #LLVMAOTFastTwinFixture #LLVMAOTRelaxedTwinFixture ) do: [ :fastName |
+		| fast |
+		fast := self newNamedSubclassOf: Object named: fastName classVarNames: #(  ).
+		#( '' '
+	<llvmAotType: #x as: #SmallFloat64>' ) do: [ :type |
+			| exporter entry |
+			fast compile: 'twinInc: x
+	<llvmAot>
+	<llvmFastMath>' , type , '
+	^ x + 1.25'.
+			exporter := LLVMAOTProfileExporter
+				            forMethods: { fast >> #twinInc:. plainMethod }
+				            target: #all
+				            sourceTag: 'twin'.
+			self assert: exporter entries size equals: 1.
+			entry := exporter entries first.
+			self deny: (entry includesKey: 'aot_fast_math').
+			self assert: (entry includesKey: 'specializations') equals: type isNotEmpty.
+			(entry at: 'specializations' ifAbsent: [ #(  ) ]) do: [ :spec |
+				self deny: (spec includesKey: 'fastMath') ].
+			self
+				assert: exporter warnings asArray
+				equals: { fastName
+					, '>>#twinInc:: dropped <llvmFastMath>, because LLVMAOTPlainTwinFixture>>#twinInc: has the same bytecodes without this pragma' } ] ]
+]
