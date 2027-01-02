@@ -675,37 +675,17 @@ LLVMAOTClusterCompiler >> analyzeLiteralSendInCallee: ins calleeMethod: calleeMe
 						  yourself ] ] ] ].
 
 	"2. Hardware-intrinsic min: / max: / abs"
-	(na = 1 and: [ sel == #min: or: [ sel == #max: ] ]) ifTrue: [
-		(self isCanonicalMinMaxForClassIdx: rcvrCi selector: sel) ifTrue: [
-			| mmCls mmMethod |
-			mmCls := rcvrCi = 4 ifTrue: [ SmallFloat64 ] ifFalse: [ SmallInteger ].
-			mmMethod := [ mmCls lookupSelector: sel ] on: Error do: [ nil ].
+	((na = 1 and: [ sel == #min: or: [ sel == #max: ] ]) or: [ na = 0 and: [ sel == #abs ] ]) ifTrue: [
+		(self intrinsicNumberMethodsFor: sel classIdx: rcvrCi) ifNotNil: [ :methods |
 			^ Dictionary new
 				  at: #plan put: (Dictionary new
-						   at: #sendKind put: #minMax;
-						   at: #isMin put: (sel == #min:);
-						   at: #calleeSnapshot put: (LLVMAOTSliceLowering snapshotForInlinedCallee: mmMethod);
+						   at: #sendKind put: (sel == #abs ifTrue: [ #abs ] ifFalse: [ #minMax ]);
+						   at: #isMin put: sel == #min:;
+						   at: #extraSnapshots
+						   put: (methods collect: [ :m | LLVMAOTSliceLowering snapshotForInlinedCallee: m ]);
 						   yourself);
-				  at: #stack put: (self replaceTop: 2 on: stack depth: inDepth with: #immediate);
+				  at: #stack put: (self replaceTop: na + 1 on: stack depth: inDepth with: #immediate);
 				  yourself ] ].
-	(na = 0 and: [ sel == #abs and: [ self isCanonicalAbsForClassIdx: rcvrCi ] ]) ifTrue: [
-		| extraSnaps |
-		extraSnaps := OrderedCollection new.
-		(rcvrCi = 0 or: [ rcvrCi = 1 ]) ifTrue: [
-			([ SmallInteger lookupSelector: #abs ] on: Error do: [ nil ]) ifNotNil: [ :m |
-				extraSnaps add: (LLVMAOTSliceLowering snapshotForInlinedCallee: m) ].
-			([ SmallInteger lookupSelector: #negated ] on: Error do: [ nil ]) ifNotNil: [ :m |
-				extraSnaps add: (LLVMAOTSliceLowering snapshotForInlinedCallee: m) ] ].
-		(rcvrCi = 0 or: [ rcvrCi = 4 ]) ifTrue: [
-			([ SmallFloat64 lookupSelector: #abs ] on: Error do: [ nil ]) ifNotNil: [ :m |
-				extraSnaps add: (LLVMAOTSliceLowering snapshotForInlinedCallee: m) ] ].
-		^ Dictionary new
-			  at: #plan put: (Dictionary new
-					   at: #sendKind put: #abs;
-					   at: #extraSnapshots put: extraSnaps asArray;
-					   yourself);
-			  at: #stack put: (self replaceTop: 1 on: stack depth: inDepth with: #immediate);
-			  yourself ].
 
 	"3. Resolve target method via PIC site or statically known rcvrCi"
 	targetMethod := nil.
@@ -831,42 +811,21 @@ LLVMAOTClusterCompiler >> analyzeLiteralSendInCallee: ins calleeMethod: calleeMe
 ]
 
 { #category : 'private - analysis' }
-LLVMAOTClusterCompiler >> isCanonicalMinMaxForClassIdx: rcvrCi selector: sel [
+LLVMAOTClusterCompiler >> intrinsicNumberMethodsFor: aSelector classIdx: rcvrCi [
+	"min:, max: and abs are merged as code that tests for integers and floats at run time, whatever class was recorded. Answer all methods that this code replaces, or nil when one of them is not the stock one."
 
-	| m |
-	rcvrCi = 0 ifTrue: [
-		"Allow runtime SmallInteger/SmallFloat64 check when Magnitude>>min:/max: are stock."
-		m := [ SmallInteger lookupSelector: sel ] on: Error do: [ nil ].
-		^ m notNil and: [
-			  sel == #min:
-				  ifTrue: [ LLVMAOTSpeculativeInliner isCanonicalMagnitudeMin: m ]
-				  ifFalse: [ LLVMAOTSpeculativeInliner isCanonicalMagnitudeMax: m ] ] ].
-	(rcvrCi = 1 or: [ rcvrCi = 4 ]) ifFalse: [ ^ false ].
-	m := [
-	     (rcvrCi = 1
-		      ifTrue: [ SmallInteger ]
-		      ifFalse: [ SmallFloat64 ]) lookupSelector: sel ]
-		     on: Error
-		     do: [ nil ].
-	m ifNil: [ ^ false ].
-	^ sel == #min:
-		  ifTrue: [ LLVMAOTSpeculativeInliner isCanonicalMagnitudeMin: m ]
-		  ifFalse: [ LLVMAOTSpeculativeInliner isCanonicalMagnitudeMax: m ]
-]
-
-{ #category : 'private - analysis' }
-LLVMAOTClusterCompiler >> isCanonicalAbsForClassIdx: rcvrCi [
-
-	| smiM fltM |
-	(#( 0 1 4 ) includes: rcvrCi) ifFalse: [ ^ false ].
-	smiM := [ SmallInteger lookupSelector: #abs ] on: Error do: [ nil ].
-	fltM := [ SmallFloat64 lookupSelector: #abs ] on: Error do: [ nil ].
-	rcvrCi = 1 ifTrue: [ ^ smiM notNil and: [ LLVMAOTSpeculativeInliner isCanonicalNumberAbs: smiM ] ].
-	rcvrCi = 4 ifTrue: [ ^ fltM notNil and: [ LLVMAOTSpeculativeInliner isCanonicalFloatAbs: fltM ] ].
-	^ smiM notNil and: [
-		  fltM notNil and: [
-			  (LLVMAOTSpeculativeInliner isCanonicalNumberAbs: smiM) and: [
-				  LLVMAOTSpeculativeInliner isCanonicalFloatAbs: fltM ] ] ]
+	| methods isStock |
+	(#( 0 1 4 ) includes: rcvrCi) ifFalse: [ ^ nil ].
+	methods := { SmallInteger. SmallFloat64 } collect: [ :cls | cls lookupSelector: aSelector ].
+	(methods includes: nil) ifTrue: [ ^ nil ].
+	aSelector == #abs ifTrue: [
+		^ ((LLVMAOTSpeculativeInliner isCanonicalNumberAbs: methods first) and: [
+			   LLVMAOTSpeculativeInliner isCanonicalFloatAbs: methods second ]) ifTrue: [
+			  methods copyWith: (SmallInteger lookupSelector: #negated) ] ].
+	isStock := aSelector == #min:
+		           ifTrue: [ [ :m | LLVMAOTSpeculativeInliner isCanonicalMagnitudeMin: m ] ]
+		           ifFalse: [ [ :m | LLVMAOTSpeculativeInliner isCanonicalMagnitudeMax: m ] ].
+	^ (methods allSatisfy: isStock) ifTrue: [ methods ]
 ]
 
 { #category : 'private - analysis' }
