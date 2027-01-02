@@ -419,7 +419,7 @@ LLVMCoroutineLoweringTest >> testCoroElideRemovesTheAllocation [
 		| handle |
 		handle := b call: 'generator' returnType: LLVMType ptr args: { LLVMValue i32: 3 }.
 		b coroResume: handle.
-		self print: (b load: LLVMType i32 from: (b coroPromise: handle align: 4) align: 4) on: b.
+		self print: (b load: LLVMType i32 fromPromiseOf: handle align: 4) on: b.
 		b coroDestroy: handle ].
 	self assert: (self outputWithPasses: 'coro-early,cgscc(coro-split,inline),coro-cleanup') equals: 'alloc 1 free'.
 	self
@@ -495,7 +495,7 @@ LLVMCoroutineLoweringTest >> testElideSafeCallPutsTheFrameIntoTheCaller [
 		inner := b callElideSafe: 'generator' args: { LLVMValue i32: 7 }.
 		coroutine suspend.
 		b coroResume: inner.
-		self print: (b load: LLVMType i32 from: (b coroPromise: inner align: 4) align: 4) on: b.
+		self print: (b load: LLVMType i32 fromPromiseOf: inner align: 4) on: b.
 		b coroDestroy: inner.
 		coroutine
 			finalSuspend;
@@ -641,7 +641,7 @@ LLVMCoroutineLoweringTest >> testGeneratorRuns [
 	self defineGenerator.
 	self defineMain: [ :b |
 		| handle value |
-		value := [ self print: (b load: LLVMType i32 from: (b coroPromise: handle align: 4) align: 4) on: b ].
+		value := [ self print: (b load: LLVMType i32 fromPromiseOf: handle align: 4) on: b ].
 		handle := b call: 'generator' returnType: LLVMType ptr args: { LLVMValue i32: 3 }.
 		value value.
 		2 timesRepeat: [

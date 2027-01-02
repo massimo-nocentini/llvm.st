@@ -804,6 +804,16 @@ LLVMCoroutineIntrinsicsTest >> testIntrinsicSuffixOfPointersAndAggregates [
 	self should: [ LLVMType token intrinsicSuffix ] raise: Error
 ]
 
+{ #category : 'tests - switched-resume' }
+LLVMCoroutineIntrinsicsTest >> testLoadFromPromise [
+
+	| value |
+	self
+		assert: [ value := builder load: LLVMType i64 fromPromiseOf: (function argumentAt: 1) align: 8 ]
+		emits: #( '%promise.0 = call ptr @llvm.coro.promise(ptr %a, i32 8, i1 false)' '%ld.1 = load i64, ptr %promise.0, align 8' ).
+	self assert: value typedOperand equals: 'i64 %ld.1'
+]
+
 { #category : 'tests - types' }
 LLVMCoroutineIntrinsicsTest >> testModuleKnowsFunctionTypes [
 

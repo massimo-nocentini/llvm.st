@@ -1299,6 +1299,14 @@ LLVMIRBuilder >> launderInvariantGroupOop: oopI64Value [
 	^ self ptrToInt: launderedPtr type: LLVMType i64
 ]
 
+{ #category : 'coroutines - handles' }
+LLVMIRBuilder >> load: anLLVMType fromPromiseOf: handleValue align: alignInteger [
+	"The value in the promise of a suspended coroutine. Type and alignment have to be those of its
+	LLVMCoroutine>>promise:align:, which nobody checks."
+
+	^ self load: anLLVMType from: (self coroPromise: handleValue align: alignInteger) align: alignInteger
+]
+
 { #category : 'intrinsics' }
 LLVMIRBuilder >> stripInvariantGroupPtr: ptrValue [
 	"Emit `@llvm.strip.invariant.group.p0(ptr)` for pointer identity comparisons when Spur64 header invariant groups are active."

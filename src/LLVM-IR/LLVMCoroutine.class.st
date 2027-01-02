@@ -24,7 +24,7 @@ b positionAtEnd: (main appendBlock: 'entry').
 handle := b call: letters returnType: LLVMType ptr args: { LLVMValue i32: $h asInteger }.
 show := [
         b call: 'putchar' returnType: LLVMType i32 args: {
-			        b load: LLVMType i32 from: (b coroPromise: handle align: 4) align: 4 } ].
+			        b load: LLVMType i32 fromPromiseOf: handle align: 4 } ].
 show value.
 b coroResume: handle.
 show value.
@@ -329,7 +329,7 @@ LLVMCoroutine >> switch: stateValue resume: aBlock [
 
 { #category : 'building' }
 LLVMCoroutine >> yield: aValue [
-	"Store the value into the promise, where the caller finds it, and suspend."
+	"Store the value into the promise, where the caller finds it with load:fromPromiseOf:align:, and suspend."
 
 	promise ifNil: [ self error: 'A coroutine without a promise cannot yield: send promise:align: before it begins' ].
 	builder store: aValue to: promise align: promiseAlign.
