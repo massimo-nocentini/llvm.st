@@ -304,8 +304,6 @@ LLVMAOTClusterCompiler >> analyzeAcyclicClusterCallee: calleeMethod nargs: expec
 	| calleeSnap bytes dec picMap hasReturn needsMethodOop states tempInit returnsFreshPt returnsFreshScratch returnsAnyOther childPlans planDict |
 	clusterDepth > self class maxClusterDepth ifTrue: [ ^ nil ].
 	(calleeMethod notNil and: [ calleeMethod isCompiledMethod ]) ifFalse: [ ^ nil ].
-	((calleeMethod respondsTo: #isCompiledBlock) and: [ calleeMethod isCompiledBlock ])
-		ifTrue: [ ^ false ifTrue: [ nil ] ifFalse: [ nil ] ].
 	calleeMethod primitive = 0 ifFalse: [ ^ nil ].
 	calleeMethod numArgs = expectedNargs ifFalse: [ ^ nil ].
 	calleeMethod numTemps <= self class maxClusterTemps ifFalse: [ ^ nil ].
@@ -691,33 +689,13 @@ LLVMAOTClusterCompiler >> analyzeLiteralSendInCallee: ins calleeMethod: calleeMe
 		site isMonomorphicQuick ifTrue: [
 			((LLVMAOTSpeculativeInliner isEligibleQuickSite: site nargs: na) and: [
 				 site calleePrimIdx between: 256 and: 519 ]) ifTrue: [
-				| qpAbst quickSnap |
-				(site calleePrimIdx >= 264 and: [
-					 (self
-						  isValidPointerSlotAccessAt: site calleePrimIdx - 264
-						  forClassIdx: site rcvrClassIdx) not ]) ifTrue: [ ^ nil ].
-				quickSnap := LLVMAOTSpeculativeInliner
-					             quickCalleeSnapshotForSite: site
-					             selector: sel.
-				quickSnap ifNil: [ ^ nil ].
-				qpAbst := site calleePrimIdx = 256
-					          ifTrue: [ rcvrAbst ]
-					          ifFalse: [
-						          site calleePrimIdx < 264
-							          ifTrue: [ #immediate ]
-							          ifFalse: [
-								          (self mayContainScratchPointer: rcvrAbst)
-									          ifTrue: [ #maybeScratch ]
-									          ifFalse: [ #unknown ] ] ].
-				^ Dictionary new
-					  at: #plan put: (Dictionary new
-							   at: #sendKind put: #quickPrim;
-							   at: #calleeSnapshot put: quickSnap;
-							   at: #rcvrClassIdx put: site rcvrClassIdx;
-							   at: #primIdx put: site calleePrimIdx;
-							   yourself);
-					  at: #stack put: (self replaceTop: 1 on: stack depth: inDepth with: qpAbst);
-					  yourself ] ].
+				^ self
+					  analyzeQuickSendInCallee: ins
+					  primitive: site calleePrimIdx
+					  snapshot: (LLVMAOTSpeculativeInliner quickCalleeSnapshotForSite: site selector: sel)
+					  rcvrClassIdx: site rcvrClassIdx
+					  stack: stack
+					  inDepth: inDepth ] ].
 		site isMonomorphicPure ifTrue: [ targetMethod := site resolvedCalleeMethod ] ].
 
 	(targetMethod isNil and: [ rcvrCi > 0 ]) ifTrue: [
@@ -729,30 +707,13 @@ LLVMAOTClusterCompiler >> analyzeLiteralSendInCallee: ins calleeMethod: calleeMe
 			targetMethod := [ beh lookupSelector: sel ] on: Error do: [ nil ].
 			(targetMethod notNil and: [ targetMethod numArgs = na ]) ifTrue: [
 				(targetMethod primitive between: 256 and: 519) ifTrue: [
-					| qpAbst |
-					(targetMethod primitive >= 264 and: [
-						 (self
-							  isValidPointerSlotAccessAt: targetMethod primitive - 264
-							  forClassIdx: rcvrCi) not ])
-						ifTrue: [ ^ nil ].
-					qpAbst := targetMethod primitive = 256
-						          ifTrue: [ rcvrAbst ]
-						          ifFalse: [
-							          targetMethod primitive < 264
-								          ifTrue: [ #immediate ]
-								          ifFalse: [
-									          (self mayContainScratchPointer: rcvrAbst)
-										          ifTrue: [ #maybeScratch ]
-										          ifFalse: [ #unknown ] ] ].
-					^ Dictionary new
-						  at: #plan put: (Dictionary new
-								   at: #sendKind put: #quickPrim;
-								   at: #calleeSnapshot put: (LLVMAOTSliceLowering snapshotForInlinedCallee: targetMethod);
-								   at: #rcvrClassIdx put: rcvrCi;
-								   at: #primIdx put: targetMethod primitive;
-								   yourself);
-						  at: #stack put: (self replaceTop: 1 on: stack depth: inDepth with: qpAbst);
-						  yourself ] ] ] ].
+					^ self
+						  analyzeQuickSendInCallee: ins
+						  primitive: targetMethod primitive
+						  snapshot: (LLVMAOTSliceLowering snapshotForInlinedCallee: targetMethod)
+						  rcvrClassIdx: rcvrCi
+						  stack: stack
+						  inDepth: inDepth ] ] ] ].
 
 	(targetMethod notNil and: [
 		 targetMethod primitive = 0 and: [
@@ -806,6 +767,35 @@ LLVMAOTClusterCompiler >> analyzeLiteralSendInCallee: ins calleeMethod: calleeMe
 				  yourself ] ].
 
 	^ nil
+]
+
+{ #category : 'private - analysis' }
+LLVMAOTClusterCompiler >> analyzeQuickSendInCallee: ins primitive: primIdx snapshot: aSnapshotOrNil rcvrClassIdx: rcvrCi stack: stack inDepth: inDepth [
+	"Plan the send of a quick method: primitive 256 answers the receiver, 257 to 263 a constant and 264 on an instance variable. Answer nil when it cannot be merged."
+
+	| rcvr result |
+	aSnapshotOrNil ifNil: [ ^ nil ].
+	(primIdx >= 264 and: [
+		 (self isValidPointerSlotAccessAt: primIdx - 264 forClassIdx: rcvrCi) not ]) ifTrue: [ ^ nil ].
+	rcvr := stack at: inDepth.
+	result := primIdx = 256
+		          ifTrue: [ rcvr ]
+		          ifFalse: [
+			          primIdx < 264
+				          ifTrue: [ #immediate ]
+				          ifFalse: [
+					          (self mayContainScratchPointer: rcvr)
+						          ifTrue: [ #maybeScratch ]
+						          ifFalse: [ #unknown ] ] ].
+	^ Dictionary new
+		  at: #plan put: (Dictionary new
+				   at: #sendKind put: #quickPrim;
+				   at: #calleeSnapshot put: aSnapshotOrNil;
+				   at: #rcvrClassIdx put: rcvrCi;
+				   at: #primIdx put: primIdx;
+				   yourself);
+		  at: #stack put: (self replaceTop: 1 on: stack depth: inDepth with: result);
+		  yourself
 ]
 
 { #category : 'private - analysis' }
