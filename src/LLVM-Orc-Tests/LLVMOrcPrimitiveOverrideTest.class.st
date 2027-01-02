@@ -244,3 +244,21 @@ LLVMOrcPrimitiveOverrideTest >> testRevertAllPrimitivesClearsMultipleOverrides [
 	self assert: (obj numberedAdd: 1 with: 2) equals: 3.
 	self assert: (obj namedAdd: 1 with: 2) equals: 3
 ]
+
+{ #category : 'tests' }
+LLVMOrcPrimitiveOverrideTest >> testUnregisterNumberedPrimitiveRejectsAnIndexOutOfRange [
+
+	| obj |
+	engine isPrimitiveOverrideSupported ifFalse: [ ^ self skip ].
+	obj := testClass new.
+	engine
+		installNumberedPrimitive: 580
+		ir: (self addOffsetIRNamed: 'live_num_580_range' offset: 1000)
+		symbol: 'live_num_580_range'
+		optLevel: 2.
+	{ 1 bitShift: 32. 0. -1 } do: [ :offset |
+		self
+			should: [ engine primitiveUnregisterNumberedPrimitive: (offset > 0 ifTrue: [ offset + 580 ] ifFalse: [ offset ]) ]
+			raise: LLVMOrcError ].
+	self assert: (obj numberedAdd: 10 with: 20) equals: 1030
+]

@@ -31,7 +31,7 @@ LLVMOrcExternCAndMathTest >> tearDown [
 	engine isAvailable ifTrue: [
 		createdUnits do: [ :u |
 			[ engine retireCodeUnit: u ] on: Error do: [ :ignore | ] ].
-		#( 'ws1_custom_case_fn' 'toupper' 'ws1_priority_sym' 'ws1_self_retire_cb' 'ws1_h3_scope_cb' 'ws1_ea_sym' 'ws1_hi64_sym' '12345' 'hgfedcba' ) do: [ :sym |
+		#( 'ws1_custom_case_fn' 'toupper' 'ws1_priority_sym' 'ws1_self_retire_cb' 'ws1_h3_scope_cb' 'ws1_ea_sym' 'ws1_hi64_sym' 'ws1_block_cb' '12345' 'hgfedcba' ) do: [ :sym |
 			[ engine unregisterExternalSymbol: sym ] on: Error do: [ :ignore | ] ].
 		[ engine primitiveUnregisterNamedPrimitive: 'Ws1MockSelfRetireMod' name: 'ws1MockPrim' ]
 			on: Error
@@ -4053,5 +4053,219 @@ entry:
 						 optLevel: 2) size > 64 ] ]
 ]
 
+{ #category : 'private' }
+LLVMOrcExternCAndMathTest >> registerCallback: aBlock [
+	"Register aBlock, a one-argument block from Integer to Integer, as the C function ws1_block_cb. Answer the callback: keep it while units may call it."
 
+	| tfCallbackCls runnerCls sint64 cb |
+	tfCallbackCls := Smalltalk globals at: #TFCallback ifAbsent: [ ^ self skip ].
+	runnerCls := Smalltalk globals at: #TFSameThreadRunner ifAbsent: [ ^ self skip ].
+	sint64 := (Smalltalk globals at: #TFBasicType ifAbsent: [ ^ self skip ]) sint64.
+	cb := tfCallbackCls
+		      forCallback: aBlock
+		      parameters: { sint64 }
+		      returnType: sint64
+		      runner: runnerCls uniqueInstance.
+	self assert: (engine registerExternalSymbol: 'ws1_block_cb' address: cb tfPointerAddress).
+	^ cb
+]
 
+{ #category : 'private' }
+LLVMOrcExternCAndMathTest >> compileExternCPrimitive: bodyString declarations: declarationsString optLevel: anInteger [
+	"Answer a unit for a primitive of one argument, %oop in bodyString. The body ends by itself or branches to %exit with the Integer %r to answer."
+
+	| unit |
+	unit := engine
+		        compilePrimitiveIR: declarationsString , '
+declare i64 @llvmir_prim_stack_value(i64)
+declare void @llvmir_prim_pop_then_push(i64, i64)
+define void @ws1_prim() nounwind {
+entry:
+  %oop = call i64 @llvmir_prim_stack_value(i64 0)
+  %a = ashr i64 %oop, 3
+' , bodyString , '
+  %sh = shl i64 %r, 3
+  %res = or i64 %sh, 1
+  call void @llvmir_prim_pop_then_push(i64 3, i64 %res)
+  ret void
+}
+!llvmir.orc.extern_c = !{!0}
+!0 = !{i32 1}
+'
+		        symbol: 'ws1_prim'
+		        name: 'ws1_prim'
+		        optLevel: anInteger.
+	createdUnits add: unit.
+	^ unit
+]
+
+{ #category : 'private' }
+LLVMOrcExternCAndMathTest >> popThenCallBackUnit [
+	"Answer a unit that first answers its argument and then calls ws1_block_cb."
+
+	| unit |
+	unit := engine
+		        compilePrimitiveIR: '
+declare i64 @ws1_block_cb(i64)
+declare i64 @llvmir_prim_stack_value(i64)
+declare void @llvmir_prim_pop_then_push(i64, i64)
+define void @ws1_pop_then_call() nounwind {
+entry:
+  %oop = call i64 @llvmir_prim_stack_value(i64 0)
+  call void @llvmir_prim_pop_then_push(i64 3, i64 %oop)
+  %r = call i64 @ws1_block_cb(i64 1)
+  ret void
+}
+!llvmir.orc.extern_c = !{!0}
+!0 = !{i32 1}
+'
+		        symbol: 'ws1_pop_then_call'
+		        name: 'ws1_pop_then_call'
+		        optLevel: 2.
+	createdUnits add: unit.
+	^ unit
+]
+
+{ #category : 'tests' }
+LLVMOrcExternCAndMathTest >> testInvokedUnitResultSurvivesGarbageCollectionInCallback [
+
+	| cb unit |
+	engine isAvailable ifFalse: [ ^ self skip ].
+	cb := self registerCallback: [ :x |
+		      Smalltalk garbageCollectMost.
+		      (1 to: 2000) collect: [ :i | i printString ].
+		      3 timesRepeat: [ Smalltalk garbageCollect ].
+		      (1 to: 2000) collect: [ :i | Array new: i \\ 50 ].
+		      x ].
+	unit := self popThenCallBackUnit.
+	1 to: 3 do: [ :i |
+		| arg res |
+		arg := Array with: i printString with: 3.5e100 + i.
+		res := engine invokePrimitiveUnit: unit with: arg.
+		self assert: res identicalTo: arg.
+		self assert: res equals: (Array with: i printString with: 3.5e100 + i) ].
+	self assert: cb isNotNil
+]
+
+{ #category : 'tests' }
+LLVMOrcExternCAndMathTest >> testManyNestedInvokedUnitsKeepTheirResults [
+	"More than the 25 entries of the remap buffer, where the results were kept."
+
+	| cb unit depth results |
+	engine isAvailable ifFalse: [ ^ self skip ].
+	depth := 0.
+	results := OrderedCollection new.
+	cb := self registerCallback: [ :x |
+		      depth := depth + 1.
+		      depth < 40
+			      ifTrue: [
+				      | arg |
+				      arg := Array with: depth printString.
+				      results add: arg -> (engine invokePrimitiveUnit: unit with: arg) ]
+			      ifFalse: [ Smalltalk garbageCollect ].
+		      x ].
+	unit := self popThenCallBackUnit.
+	self assert: (engine invokePrimitiveUnit: unit with: #( outer )) equals: #( outer ).
+	self assert: results size equals: 39.
+	results do: [ :each | self assert: each value identicalTo: each key ].
+	self assert: cb isNotNil
+]
+
+{ #category : 'tests' }
+LLVMOrcExternCAndMathTest >> testPluginIsNotUnloadedWhileAUnitRuns [
+
+	| cb unit refused |
+	engine isAvailable ifFalse: [ ^ self skip ].
+	refused := false.
+	cb := self registerCallback: [ :x |
+		      [ Smalltalk vm unloadModule: 'LLVMOrcPlugin' ]
+			      on: Error
+			      do: [ :ex | refused := true ].
+		      x + 1 ].
+	unit := self
+		        compileExternCPrimitive: '%r = call i64 @ws1_block_cb(i64 %a)'
+		        declarations: 'declare i64 @ws1_block_cb(i64)'
+		        optLevel: 2.
+	self assert: (engine invokePrimitiveUnit: unit with: 41) equals: 42.
+	self assert: refused.
+	self assert: (engine invokePrimitiveUnit: unit with: 42) equals: 43.
+	self assert: cb isNotNil
+]
+
+{ #category : 'tests' }
+LLVMOrcExternCAndMathTest >> testFailureOfAnInvokedUnitDoesNotShowTheMessageOfAHandledFailure [
+
+	| cb unit text |
+	engine isAvailable ifFalse: [ ^ self skip ].
+	cb := self registerCallback: [ :x |
+		      [ engine compilePrimitiveIR: 'ws1 nested garbage' symbol: 'x' name: 'x' optLevel: 0 ]
+			      on: LLVMOrcError
+			      do: [ :ex | ex return: nil ].
+		      x ].
+	unit := self
+		        compileExternCPrimitive: '%r = call i64 @ws1_block_cb(i64 %a)
+  call void @llvmir_prim_fail_for(i64 4)
+  ret void
+dead:'
+		        declarations: 'declare i64 @ws1_block_cb(i64)
+declare void @llvmir_prim_fail_for(i64)'
+		        optLevel: 2.
+	text := [
+	        engine invokePrimitiveUnit: unit with: 1.
+	        '' ]
+		        on: LLVMOrcError
+		        do: [ :ex | ex messageText ].
+	self assert: text isNotEmpty.
+	self deny: (text includesSubstring: 'expected top-level entity').
+	self assert: cb isNotNil
+]
+
+{ #category : 'tests' }
+LLVMOrcExternCAndMathTest >> testCodeGeneratorLibcallsResolveWithoutBeingAllowlisted [
+	"LLVM adds calls that the IR does not mention: 128-bit arithmetic of the compiler runtime, strlen for a loop."
+
+	| unit |
+	engine isAvailable ifFalse: [ ^ self skip ].
+	#( 0 2 ) do: [ :opt |
+		unit := self
+			        compileExternCPrimitive: '  %x = sext i64 %a to i128
+  %y = mul i128 %x, 1000000000000
+  %z = add i128 %x, 3
+  %q1 = sdiv i128 %y, %z
+  %q2 = udiv i128 %y, %z
+  %q3 = srem i128 %y, %z
+  %q4 = urem i128 %y, %z
+  %s1 = add i128 %q1, %q2
+  %s2 = add i128 %q3, %q4
+  %s3 = add i128 %s1, %s2
+  %d = sitofp i128 %s3 to double
+  %i = fptosi double %d to i128
+  %e = uitofp i128 %i to float
+  %j = fptoui float %e to i128
+  %k = sub i128 %j, %j
+  %l = add i128 %i, %k
+  %r = trunc i128 %l to i64'
+			        declarations: ''
+			        optLevel: opt.
+		"y = 7e12, z = 10"
+		self assert: (engine invokePrimitiveUnit: unit with: 7) equals: 2 * 700000000000 ].
+	unit := self
+		        compileExternCPrimitive: '  %d = call ptr @llvmir_prim_bytes_data(i64 %oop, ptr null)
+  br label %loop
+loop:
+  %r = phi i64 [ 0, %entry ], [ %n, %loop ]
+  %g = getelementptr inbounds i8, ptr %d, i64 %r
+  %c = load i8, ptr %g
+  %n = add nuw nsw i64 %r, 1
+  %z = icmp eq i8 %c, 0
+  br i1 %z, label %done, label %loop
+done:'
+		        declarations: 'declare ptr @llvmir_prim_bytes_data(i64, ptr)'
+		        optLevel: 2.
+	self assert: (engine invokePrimitiveUnit: unit with: #[ 65 66 67 0 1 2 ]) equals: 3.
+	self
+		assertCompilePrimitiveIR: 'declare i64 @strlen(ptr)
+define void @uses_strlen(ptr %p) { %r = call i64 @strlen(ptr %p) ret void }'
+		symbol: 'uses_strlen'
+		failsContaining: 'forbidden external symbol: strlen'
+]
