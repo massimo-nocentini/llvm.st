@@ -1,5 +1,15 @@
 "
-I show what the coroutines of a program do and when. My text is the output of the program, where each line says `who: what`.
+I show what the coroutines of a program do and when. My text is the output of the program, where each line says `who: what`; a line without a colon is of main. Everyone who does something has a lane, time goes down, and an arrow shows where control moves to another lane.
+
+`LLVMModule>>coroutinePicture` runs a module and answers me, and the inspector shows me in its tab Coroutines. I can also draw any text:
+
+```smalltalk
+(LLVMCoroutinePicture
+	 of: (String lf join: #( 'main: asks for a value' 'numbers: yields 1' 'main: got 1' ))
+	 title: 'numbers') savePngTo: 'numbers.png' asFileReference
+```
+
+`canvas` has the size of the whole picture, for a file. `canvasToScroll` is for a window.
 "
 Class {
 	#name : 'LLVMCoroutinePicture',
