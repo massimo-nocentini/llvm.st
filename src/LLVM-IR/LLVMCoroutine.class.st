@@ -176,7 +176,8 @@ LLVMCoroutine >> beginWithAlign: alignInteger sizeType: anIntegerType allocating
 
 { #category : 'accessing' }
 LLVMCoroutine >> cleanupBlock [
-	"Runs when the coroutine is destroyed, before the frame is freed. Code of the user goes here before endFreeingWith:."
+	"Runs when the coroutine is destroyed, before the frame is freed. A coroutine that ends without a final suspend goes
+	here by itself. Code of the user is given to endFreeingWith:after:."
 
 	^ cleanupBlock
 ]
@@ -194,8 +195,17 @@ LLVMCoroutine >> endFreeingWith: deallocatorName [
 	"Emit the cleanup, which frees the frame unless its allocation was elided, and the end, which answers the handle to the
 	first caller. The deallocator is a function void (ptr). Nothing can be emitted after this."
 
+	self endFreeingWith: deallocatorName after: [  ]
+]
+
+{ #category : 'building' }
+LLVMCoroutine >> endFreeingWith: deallocatorName after: aBlock [
+	"As endFreeingWith:, with the code of aBlock at the start of the cleanup, where the frame can still be used. That code
+	runs whenever the coroutine is destroyed, and may have blocks of its own."
+
 	| memory needed freeBlock deadBlock |
 	builder positionAtEnd: cleanupBlock.
+	aBlock value.
 	memory := builder coroFree: id frame: handle.
 	needed := builder icmp: #ne lhs: memory rhs: LLVMValue nullPtr.
 	freeBlock := self append: 'coro.free'.

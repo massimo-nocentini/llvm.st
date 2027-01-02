@@ -387,6 +387,37 @@ LLVMCoroutineLoweringTest >> testAwaitSuspendVoidAndBool [
 	self assertOutput: 'tell ask ready 1 tell ask 0 ready 1'
 ]
 
+{ #category : 'tests - switched-resume' }
+LLVMCoroutineLoweringTest >> testCleanupWithABranch [
+	"An owner destroys the coroutine inside of it, if there is one."
+
+	self defineFunction: 'owner' returning: LLVMType ptr parameters: { LLVMType ptr } do: [ :b :function |
+		| coroutine inner |
+		inner := function argumentAt: 1.
+		coroutine := LLVMCoroutine on: b.
+		coroutine
+			beginAllocatingWith: 'malloc' sizeType: LLVMType i64;
+			suspend;
+			finalSuspend;
+			endFreeingWith: 'free' after: [
+				| destroy next |
+				destroy := function appendBlock: 'destroy'.
+				next := function appendBlock: 'next'.
+				b
+					condBr: (b icmp: #ne lhs: inner rhs: LLVMValue nullPtr) then: destroy else: next;
+					positionAtEnd: destroy;
+					coroDestroy: inner;
+					br: next;
+					positionAtEnd: next.
+				self print: 'closed' on: b ] ].
+	self defineMain: [ :b |
+		| inner |
+		inner := b call: 'owner' returnType: LLVMType ptr args: { LLVMValue nullPtr }.
+		b coroDestroy: (b call: 'owner' returnType: LLVMType ptr args: { inner }).
+		self print: 'end' on: b ].
+	self assertOutput: 'closed closed end'
+]
+
 { #category : 'tests - elision' }
 LLVMCoroutineLoweringTest >> testCoroElideRemovesTheAllocation [
 	"The pass wants the split coroutine inlined into the function that destroys it."
@@ -442,11 +473,8 @@ LLVMCoroutineLoweringTest >> testDestroyBeforeTheEnd [
 			 positionAtEnd: loop.
 		 self print: 'step' on: b.
 		 coroutine suspend.
-		 b
-			 br: loop;
-			 positionAtEnd: coroutine cleanupBlock.
-		 self print: 'cleanup' on: b.
-		 coroutine endFreeingWith: 'release' ]) addAttribute: 'noinline'.
+		 b br: loop.
+		 coroutine endFreeingWith: 'release' after: [ self print: 'cleanup' on: b ] ]) addAttribute: 'noinline'.
 	self defineMain: [ :b |
 		| handle |
 		handle := b call: 'endless' returnType: LLVMType ptr args: {  }.
@@ -649,10 +677,9 @@ LLVMCoroutineLoweringTest >> testNoopFrameRampAndSubfunction [
 		self print: (b zext: b coroIsInRamp to: LLVMType i32) on: b.
 		coroutine suspend.
 		self print: (b zext: b coroIsInRamp to: LLVMType i32) on: b.
-		coroutine finalSuspend.
-		b positionAtEnd: coroutine cleanupBlock.
-		self print: 'cleanup' on: b.
-		coroutine endFreeingWith: 'free' ].
+		coroutine
+			finalSuspend;
+			endFreeingWith: 'free' after: [ self print: 'cleanup' on: b ] ].
 	self defineMain: [ :b |
 		| handle promise isSame same call |
 		b
