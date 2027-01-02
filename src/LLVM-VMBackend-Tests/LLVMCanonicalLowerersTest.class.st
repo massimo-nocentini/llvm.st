@@ -261,6 +261,29 @@ LLVMCanonicalLowerersTest >> stateOf: machine compiler: aWasmCompilerOrNil [
 ]
 
 { #category : 'tests' }
+LLVMCanonicalLowerersTest >> testColdExitsKeepTheStack [
+	"The interpreter does the bytecode again from its start. It finds the top where the name of the exit says it is."
+
+	#( 'generic' 'arith_mixed' ) do: [ :kind |
+		#( '  tail call void @vm_stack_push(i64 5)' '  tail call void @vm_stack_flush()' '' ) do: [ :before |
+			self
+				exitsOf: 'define dso_local i64 @bc_cold() {
+entry:
+' , before , '
+  %r = tail call i64 @vm_cold_' , kind , '()
+  ret i64 %r
+}'
+				function: 'bc_cold'
+				stack: #( 1001 1002 )
+				do: [ :exit :machine :description |
+					self
+						assert: description , ' ' , exit printString
+						equals: description , ' ' , ((kind copyUpTo: $_) asSymbol -> ((before includesSubstring: 'push')
+									  ifTrue: [ { 5. 1001. 1002 } ]
+									  ifFalse: [ { 1001. 1002 } ])) printString ] ] ]
+]
+
+{ #category : 'tests' }
 LLVMCanonicalLowerersTest >> testCompareWithAValueInTosIsRefused [
 	"The compare and the conditional jump go on with an empty tos register, so a value in it would be lost.
 	 Pass 2 pushes the boolean itself and has no such limit for the compare."
