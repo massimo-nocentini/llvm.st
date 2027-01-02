@@ -128,6 +128,18 @@ LLVMCoroutineIntrinsicsTest >> testAddAttributeKeepsTheOthersAndAddsOnce [
 	self assert: fn attributes equals: 'noinline'
 ]
 
+{ #category : 'tests - async' }
+LLVMCoroutineIntrinsicsTest >> testAsyncFunctionPointer [
+
+	| pointer |
+	pointer := module addAsyncFunctionPointerNamed: 'f.pointer' for: function contextSize: 16.
+	self assert: pointer typedOperand equals: 'ptr @f.pointer'.
+	self assert: module globals last equals:
+		'@f.pointer = constant <{ i32, i32 }> <{ i32 trunc (i64 sub (i64 ptrtoint (ptr @f to i64), i64 ptrtoint (ptr @f.pointer to i64)) to i32), i32 16 }>'.
+	self assert: (module definesAsyncFunctionPointer: pointer).
+	self deny: (module definesAsyncFunctionPointer: (module declareExternalGlobal: 'g' type: LLVMType i64 align: nil))
+]
+
 { #category : 'tests - switched-resume' }
 LLVMCoroutineIntrinsicsTest >> testCoroAllocTakesTheTokenOfCoroId [
 

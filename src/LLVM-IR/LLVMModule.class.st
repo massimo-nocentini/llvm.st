@@ -128,6 +128,21 @@ LLVMModule >> addAotSpeculativeEpoch: anEpochInteger [
 	^ nodeId
 ]
 
+{ #category : 'coroutines' }
+LLVMModule >> addAsyncFunctionPointerNamed: aGlobalName for: aFunctionOrName contextSize: bytesInteger [
+	"Define the constant that stands for an async coroutine, and answer it: the distance from itself to the function, and
+	the size of the async context. Coroutine splitting adds the size of the frame to that, so a caller reads it from here."
+
+	| function pointer |
+	function := LLVMValue
+		            global: (aFunctionOrName isString ifTrue: [ aFunctionOrName ] ifFalse: [ aFunctionOrName name ])
+		            type: LLVMType ptr.
+	pointer := LLVMValue global: aGlobalName type: LLVMType ptr.
+	self addRawGlobalLine: pointer irOperand , ' = constant <{ i32, i32 }> <{ i32 trunc (i64 sub (i64 ptrtoint (ptr ' , function irOperand
+		, ' to i64), i64 ptrtoint (ptr ' , pointer irOperand , ' to i64)) to i32), i32 ' , bytesInteger asString , ' }>'.
+	^ pointer
+]
+
 { #category : 'metadata' }
 LLVMModule >> addBranchWeightsLikely: trueWeight unlikely: falseWeight [
 	"Register a `!{!""branch_weights"", i32 trueWeight, i32 falseWeight}` metadata node and return its 0-based id."
@@ -217,6 +232,12 @@ LLVMModule >> addDwarfFileNamed: filenameString directory: directoryString [
 			   nextPutAll: '", directory: "';
 			   nextPutAll: (LLVMIRPrinter escapeIRString: safeDir);
 			   nextPutAll: '")' ])
+]
+
+{ #category : 'coroutines' }
+LLVMModule >> definesAsyncFunctionPointer: aGlobal [
+
+	^ globals anySatisfy: [ :each | each beginsWith: aGlobal irOperand , ' = constant <{ i32, i32 }> ' ]
 ]
 
 { #category : 'metadata - dwarf' }
