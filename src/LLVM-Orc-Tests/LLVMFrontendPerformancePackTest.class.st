@@ -2253,3 +2253,31 @@ LLVMFrontendPerformancePackTest >> testVectorLoopReturnsToVectorCodeAfterEvent [
 	self deny: (branch includesSubstring: '_scalar')
 ]
 
+{ #category : 'tests - vector loops' }
+LLVMFrontendPerformancePackTest >> testVectorLoopWithSharedSubexpressionsCompilesInTime [
+	"Each temp is used twice, so the expression is a graph with 2^40 paths. The analysis must visit each node once."
+
+	| cls source ms artifact |
+	cls := self newTempClassNamed: #LLVMVecSharedExprFixture slots: #(  ).
+	source := String streamContents: [ :s |
+		          s nextPutAll: 'chain: x
+	<llvmAot>
+	<llvmAotVectorize>
+	<llvmAotType: #x as: #ByteArray>
+	| s i t |
+	s := 0. i := 1.
+	[ i <= x size ] whileTrue: [
+		t := x at: i.
+'.
+		          40 timesRepeat: [ s nextPutAll: '		t := (t bitAnd: 127) bitXor: (t bitOr: 1).'; lf ].
+		          s nextPutAll: '		s := s + t. i := i + 1 ].
+	^ s' ].
+	cls compile: source.
+	ms := Time millisecondsToRun: [
+		      artifact := LLVMAOTSliceLowering
+			                  lowerMethod: cls >> #chain:
+			                  layout: LLVMTargetLayout defaultOffline ].
+	self assert: ms < 20000.
+	self assert: artifact irString notEmpty
+]
+

@@ -25,7 +25,8 @@ Class {
 		'fastMathEnabled',
 		'branchlessEnabled',
 		'activeFastMathEnabled',
-		'activeBranchlessEnabled'
+		'activeBranchlessEnabled',
+		'vexprCount'
 	],
 	#category : 'LLVM-AOT',
 	#package : 'LLVM-AOT'
@@ -77,6 +78,13 @@ LLVMAOTSpecializationAndVectorPass class >> supportedSpecTypes [
 LLVMAOTSpecializationAndVectorPass class >> vecChunkSize [
 
 	^ 256
+]
+
+{ #category : 'constants' }
+LLVMAOTSpecializationAndVectorPass class >> vecMaxExprs [
+	"Most symbolic expressions of one loop body. A longer body stays scalar, which bounds the compile time of the vectoriser."
+
+	^ 1024
 ]
 
 { #category : 'constants' }
@@ -240,7 +248,8 @@ LLVMAOTSpecializationAndVectorPass >> initialize [
 	activeSpecIndex := 0.
 	activeVectorizeEnabled := false.
 	activeFastMathEnabled := false.
-	activeBranchlessEnabled := false
+	activeBranchlessEnabled := false.
+	vexprCount := 0
 ]
 
 { #category : 'public - queries' }
@@ -1621,6 +1630,7 @@ LLVMAOTSpecializationAndVectorPass >> matchVectorizableLoopAt: hdrPc [
 		           limArg: (hdrMatch at: #limArg).
 	scanRes ifNil: [ ^ nil ].
 
+	vexprCount := 0.
 	^ self
 		  verifyAndBuildVectorPlanForHdr: hdrPc
 		  hdrMatch: hdrMatch
@@ -2021,10 +2031,15 @@ LLVMAOTSpecializationAndVectorPass >> extractReductionForTemp: accT expr: expr [
 
 { #category : 'private - vec symexec' }
 LLVMAOTSpecializationAndVectorPass >> hasAccRefInVExpr: expr [
+	"Computed once in vexprOp:kind:args:exactFloat:interval:, because expressions are shared graphs: a walk visits a shared part again for every path to it."
 
-	(expr at: #op) = 'acc_ref' ifTrue: [ ^ true ].
-	^ (expr at: #args) anySatisfy: [ :a |
-		  (a isKindOf: Dictionary) and: [ self hasAccRefInVExpr: a ] ]
+	^ expr at: #hasAccRef
+]
+
+{ #category : 'private - vec symexec' }
+LLVMAOTSpecializationAndVectorPass >> hasTooManyVExprs [
+
+	^ vexprCount > self class vecMaxExprs
 ]
 
 { #category : 'private - vec symexec' }
@@ -2067,6 +2082,7 @@ LLVMAOTSpecializationAndVectorPass >> mergeVExpr: te with: fe cond: cond allowDi
 LLVMAOTSpecializationAndVectorPass >> proveStoreIntRange: val lo: reqLo hi: reqHi ctx: ctx [
 
 	| iv op |
+	self hasTooManyVExprs ifTrue: [ ^ nil ].
 	iv := val at: #interval.
 	(iv notNil and: [ iv first >= reqLo and: [ iv second <= reqHi ] ]) ifTrue: [ ^ val ].
 	op := val at: #op.
@@ -2091,9 +2107,10 @@ LLVMAOTSpecializationAndVectorPass >> proveStoreIntRange: val lo: reqLo hi: reqH
 	(op = 'select' and: [ (val at: #kind) = 'int' ]) ifTrue: [
 		| tv fv |
 		tv := self proveStoreIntRange: (val at: #args) second lo: reqLo hi: reqHi ctx: ctx.
+		tv ifNil: [ ^ nil ].
 		fv := self proveStoreIntRange: (val at: #args) third lo: reqLo hi: reqHi ctx: ctx.
-		(tv notNil and: [ fv notNil ]) ifTrue: [
-			^ self vexprOp: 'select' kind: 'int' args: { (val at: #args) first. tv. fv } exactFloat: false interval: { reqLo. reqHi } ] ].
+		fv ifNil: [ ^ nil ].
+		^ self vexprOp: 'select' kind: 'int' args: { (val at: #args) first. tv. fv } exactFloat: false interval: { reqLo. reqHi } ].
 	^ nil
 ]
 
@@ -2418,7 +2435,7 @@ LLVMAOTSpecializationAndVectorPass >> symExecFrom: startPc stop: stopPc stk: stk
 	[ pc ~= stopPc ] whileTrue: [
 		| ins op |
 		steps := steps + 1.
-		(steps > 1024 or: [ (bodyNodes includes: pc) not ]) ifTrue: [ ^ nil ].
+		(steps > 1024 or: [ self hasTooManyVExprs or: [ (bodyNodes includes: pc) not ] ]) ifTrue: [ ^ nil ].
 		ins := byPc at: pc.
 		op := ins opcode.
 		(self symExecSimpleOp: ins stk: stk env: env hdrDepth: hdrDepth ctx: ctx)
@@ -2547,10 +2564,13 @@ LLVMAOTSpecializationAndVectorPass >> vexprOp: opStr kind: kindStr args: argsArr
 { #category : 'private - vec symexec' }
 LLVMAOTSpecializationAndVectorPass >> vexprOp: opStr kind: kindStr args: argsArr exactFloat: exactBool interval: intervalOrNil [
 
+	vexprCount := vexprCount + 1.
 	^ Dictionary new
 		  at: #op put: opStr;
 		  at: #kind put: kindStr;
 		  at: #args put: argsArr;
+		  at: #hasAccRef put: (opStr = 'acc_ref' or: [
+					   argsArr anySatisfy: [ :arg | (arg isKindOf: Dictionary) and: [ arg at: #hasAccRef ] ] ]);
 		  at: #exactFloat put: exactBool;
 		  at: #interval put: intervalOrNil;
 		  yourself
@@ -3133,7 +3153,7 @@ LLVMAOTSpecializationAndVectorPass >> emitVecLoopBodyIn: ctx [
 		           at: #invShift put: (ctx at: #invShift);
 		           at: #asSuf put: (ctx at: #asSuf);
 		           at: #naSuf put: (ctx at: #naSuf);
-		           at: #exprCache put: Dictionary new;
+		           at: #exprCache put: IdentityDictionary new;
 		           at: #loadCache put: Dictionary new;
 		           yourself.
 	olatchBlk := self
