@@ -1258,6 +1258,13 @@ LLVMIRBuilder >> load: anLLVMType fromPromiseOf: handleValue align: alignInteger
 ]
 
 { #category : 'calls' }
+LLVMIRBuilder >> printLine: aString [
+	"Emit a printf of the text, which has no %, and a line end."
+
+	self printLine: aString with: {  }
+]
+
+{ #category : 'calls' }
 LLVMIRBuilder >> printLine: aFormat with: aCollection [
 	"Emit a printf of the format and a line end. The values are i32, or i1 that show as 0 or 1, with a %d for each."
 

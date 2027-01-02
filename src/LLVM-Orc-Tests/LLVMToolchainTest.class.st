@@ -163,7 +163,7 @@ LLVMToolchainTest >> testProgramThatPrintsTooMuchIsStopped [
 	"The program would print 20 MB."
 
 	self
-		shouldRun: (self programRepeating: 1000000 do: [ :b | b printLine: 'this is a longer line' with: {  } ])
+		shouldRun: (self programRepeating: 1000000 do: [ :b | b printLine: 'this is a longer line' ])
 		failWith: 'was stopped because it printed too much'
 ]
 
@@ -194,7 +194,7 @@ LLVMToolchainTest >> testRunsAProgram [
 	module := self programDoing: [ :b |
 		          b
 			          printLine: 'main: %d' with: { LLVMValue i32: 42 };
-			          printLine: 'main: end' with: {  } ].
+			          printLine: 'main: end' ].
 	self assert: (toolchain outputOf: module passes: 'default<O2>') lines equals: #( 'main: 42' 'main: end' )
 ]
 

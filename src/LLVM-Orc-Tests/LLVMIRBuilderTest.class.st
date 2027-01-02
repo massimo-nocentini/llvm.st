@@ -626,6 +626,19 @@ LLVMIRBuilderTest >> testPrintLineShowsABooleanAsANumber [
 ]
 
 { #category : 'tests' }
+LLVMIRBuilderTest >> testPrintLineWithoutValues [
+
+	| module fn |
+	module := LLVMModule named: 'm'.
+	fn := module defineFunction: 'f' returnType: LLVMType void paramTypes: {  } do: [ :b |
+		      b
+			      printLine: 'main: end';
+			      retVoid ].
+	self assert: (self linesOf: fn) equals: #( 'entry:' '%call.0 = call i32 (ptr, ...) @printf(ptr @text.mainend)' 'ret void' ).
+	self assert: (module printIR includesSubstring: 'c"main: end\0A\00"')
+]
+
+{ #category : 'tests' }
 LLVMIRBuilderTest >> testSistaDecoderSumToAndExtensions [
 
 	| cls cm dec extDec |

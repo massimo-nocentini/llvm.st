@@ -53,13 +53,13 @@ LLVMCoroutinePatterns class >> generator [
 				b printLine: 'generator: yield %d' with: { square }.
 				coroutine yield: square.
 				b store: (b add: value and: (LLVMValue i32: 1)) to: counter align: 4 ].
-		b printLine: 'generator: done' with: {  }.
+		b printLine: 'generator: done'.
 		coroutine
 			finalSuspend;
 			endFreeingWith: 'free' ].
 	module defineFunction: 'main' returnType: LLVMType i32 paramTypes: {  } do: [ :b |
 		| handle |
-		b printLine: 'main: call' with: {  }.
+		b printLine: 'main: call'.
 		handle := b call: 'generator' returnType: LLVMType ptr args: { LLVMValue i32: 5 }.
 		b
 			while: [ b icmp: #eq lhs: (b coroDone: handle) rhs: (LLVMValue i1: false) ]
@@ -67,7 +67,7 @@ LLVMCoroutinePatterns class >> generator [
 				b printLine: 'main: got %d' with: { b load: LLVMType i32 fromPromiseOf: handle align: 4 }.
 				b coroResume: handle ].
 		b
-			printLine: 'main: destroy' with: {  };
+			printLine: 'main: destroy';
 			coroDestroy: handle;
 			ret: (LLVMValue i32: 0) ].
 	^ module

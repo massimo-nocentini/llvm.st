@@ -220,7 +220,7 @@ LLVMCoroutineLoweringTest >> print: aStringOrValue on: aBuilder [
 	"Print a text, or an i32, or an i1 as 0 or 1."
 
 	aStringOrValue isString
-		ifTrue: [ aBuilder printLine: aStringOrValue with: {  } ]
+		ifTrue: [ aBuilder printLine: aStringOrValue ]
 		ifFalse: [ aBuilder printLine: '%d' with: { aStringOrValue } ]
 ]
 
