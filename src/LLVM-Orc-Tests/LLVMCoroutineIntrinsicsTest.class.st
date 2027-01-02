@@ -154,6 +154,20 @@ LLVMCoroutineIntrinsicsTest >> testCoroIdRefusesWrongArguments [
 	self should: [ builder coroIdAlign: 0 promise: nil ] refuseWith: 'already has a llvm.coro.id'
 ]
 
+{ #category : 'tests - handles' }
+LLVMCoroutineIntrinsicsTest >> testCoroResumeAndDestroy [
+
+	self assert: (builder coroResume: (function argumentAt: 1)) isNil.
+	self assertLast: 'call void @llvm.coro.resume(ptr %a)'.
+	self assertDeclared: 'declare void @llvm.coro.resume(ptr)'.
+	builder coroDestroy: (function argumentAt: 1).
+	self assertLast: 'call void @llvm.coro.destroy(ptr %a)'.
+	self assertDeclared: 'declare void @llvm.coro.destroy(ptr)'.
+	self should: [ builder coroResume: (function argumentAt: 2) ] refuseWith: 'llvm.coro.resume needs a ptr, got i32 %n'.
+	self should: [ builder coroDestroy: nil ] refuseWith: 'llvm.coro.destroy needs a ptr, got nil'.
+	self assert: function attributes equals: 'nounwind'
+]
+
 { #category : 'tests - switched-resume' }
 LLVMCoroutineIntrinsicsTest >> testCoroSaveAndSuspend [
 

@@ -169,6 +169,13 @@ LLVMIRBuilder >> coroDefinitionOf: aValue [
 	^ ''
 ]
 
+{ #category : 'coroutines - handles' }
+LLVMIRBuilder >> coroDestroy: handleValue [
+	"Emit `@llvm.coro.destroy`: run the cleanup of a suspended switched-resume coroutine. The handle is invalid afterwards."
+
+	^ self coroVoidIntrinsic: 'llvm.coro.destroy' pointer: handleValue
+]
+
 { #category : 'coroutines - switched-resume' }
 LLVMIRBuilder >> coroEnd: handleOrNil unwind: aBoolean [
 	"Emit `@llvm.coro.end`, where the coroutine returns to the one who resumed it. What follows runs only in the first call
@@ -277,6 +284,13 @@ LLVMIRBuilder >> coroIdAlign: alignInteger promise: allocaOrNil function: functi
 				  (functionOrNil ifNil: [ LLVMValue nullPtr ]).
 				  (globalOrNil ifNil: [ LLVMValue nullPtr ]) }
 		  name: 'id'
+]
+
+{ #category : 'coroutines - handles' }
+LLVMIRBuilder >> coroResume: handleValue [
+	"Emit `@llvm.coro.resume`: continue a switched-resume coroutine, which must be suspended and not at its final suspend."
+
+	^ self coroVoidIntrinsic: 'llvm.coro.resume' pointer: handleValue
 ]
 
 { #category : 'coroutines - switched-resume' }
