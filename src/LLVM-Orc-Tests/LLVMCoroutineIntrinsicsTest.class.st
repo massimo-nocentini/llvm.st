@@ -676,6 +676,16 @@ LLVMCoroutineIntrinsicsTest >> testHelperRefusesAPromiseThatMallocCannotAlign [
 	self assert: ((self instructionsOf: function) includesSubstring: 'call ptr @aligned_alloc(i32 %align.3, i32 %size.2)')
 ]
 
+{ #category : 'tests - helper' }
+LLVMCoroutineIntrinsicsTest >> testHelperRefusesOtherResults [
+
+	function := module defineFunction: 'g' returnType: LLVMType i32 paramTypes: {  } paramNames: {  }.
+	builder positionAtEnd: (function appendBlock: 'entry').
+	self
+		should: [ (LLVMCoroutine on: builder) beginAllocatingWith: 'malloc' sizeType: LLVMType i64 ]
+		refuseWith: 'Function g must return a ptr, its handle, or void, and not i32'
+]
+
 { #category : 'tests - types' }
 LLVMCoroutineIntrinsicsTest >> testIntrinsicSuffixOfPointersAndAggregates [
 

@@ -149,7 +149,10 @@ LLVMCoroutine >> beginAllocatingWith: allocatorName sizeType: anIntegerType [
 LLVMCoroutine >> beginWithAlign: alignInteger sizeType: anIntegerType allocating: aBlock [
 	"alignInteger is what coro.id promises about the memory that aBlock answers for a size."
 
-	| needed entry allocBlock beginBlock memory frame |
+	| result needed entry allocBlock beginBlock memory frame |
+	result := builder currentFunction returnType.
+	(result isPointer or: [ result isVoid ]) ifFalse: [
+		self error: 'Function ' , builder currentFunction name , ' must return a ptr, its handle, or void, and not ' , result irString ].
 	id := builder coroIdAlign: alignInteger promise: promise.
 	needed := builder coroAlloc: id.
 	entry := builder currentBlock.
