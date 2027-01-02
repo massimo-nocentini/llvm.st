@@ -65,9 +65,13 @@ LLVMCanonicalLowerersTest >> exitOf: machine compiler: aWasmCompilerOrNil [
 				        ip = (self ipAddress + 6)
 					        ifTrue: [ #jump ]
 					        ifFalse: [ ip ] ] ].
-	(#( 'generic' 'arith' ) select: [ :each | name includesSubstring: each ]) do: [ :each |
-		self assert: ip equals: self ipAddress.
-		kind := each asSymbol ].
+	{
+		('generic' -> self ipAddress).
+		('arith' -> self ipAddress).
+		('events' -> (self ipAddress + 6)) } do: [ :each |
+		(name includesSubstring: each key) ifTrue: [
+			self assert: ip equals: each value.
+			kind := each key asSymbol ] ].
 	stack := (sp to: self stackBottom - 8 by: 8) collect: [ :address | machine wordAt: address ].
 	tosInRegister ifTrue: [ stack := { state third } , stack ].
 	^ kind -> stack
@@ -87,6 +91,12 @@ LLVMCanonicalLowerersTest >> exitValuesOf: machine compiler: aWasmCompiler [
 
 { #category : 'helpers' }
 LLVMCanonicalLowerersTest >> exitsOf: irText function: fnName stack: anArray do: aBlock [
+
+	self exitsOf: irText function: fnName stack: anArray stackLimit: 0 do: aBlock
+]
+
+{ #category : 'helpers' }
+LLVMCanonicalLowerersTest >> exitsOf: irText function: fnName stack: anArray stackLimit: limit do: aBlock [
 	"Run what each lowerer makes of fnName, a bytecode of two bytes, on a stack that holds anArray, top first. Evaluate
 	 aBlock with the exit, the machine, the name of the lowerer and the WebAssembly compiler or nil."
 
@@ -94,6 +104,7 @@ LLVMCanonicalLowerersTest >> exitsOf: irText function: fnName stack: anArray do:
 		lowerersDo: [ :lines :description :compilerOrNil |
 			| machine |
 			machine := self machineWithStack: anArray tosInRegister: (description endsWith: 's1').
+			machine wordAt: self stackLimitAddress put: limit.
 			compilerOrNil
 				ifNil: [ machine run: lines ]
 				ifNotNil: [ machine run: lines from: lines first allButLast ].
@@ -196,6 +207,10 @@ LLVMCanonicalLowerersTest >> machineWithStack: anArray tosInRegister: aBoolean [
 		valueOf: '%vm' put: self vmAddress;
 		immediate: 'cur_ip_off' put: 16;
 		immediate: 'caller_ip_off' put: 18;
+		immediate: 'target_ip_off' put: 22;
+		wordAt: self vmAddress + LLVMHotStateOffsets offStackLimP put: self stackLimitAddress;
+		valueOf: '%vm_limp' put: self stackLimitAddress;
+		integerAt: (machine valueOf: '@ioHeartbeatPollCountdown') size: 4 put: 100;
 		wordAt: self vmAddress + LLVMHotStateOffsets offArgcP put: self argumentCountAddress;
 		valueOf: '%vm_true' put: self trueOop;
 		valueOf: '%vm_false' put: self falseOop;
@@ -258,6 +273,12 @@ LLVMCanonicalLowerersTest >> stackBottom [
 ]
 
 { #category : 'helpers' }
+LLVMCanonicalLowerersTest >> stackLimitAddress [
+
+	^ 16r4900
+]
+
+{ #category : 'helpers' }
 LLVMCanonicalLowerersTest >> stateOf: machine compiler: aWasmCompilerOrNil [
 	"Answer ip, sp and tos at the exit, and for the dispatch of the WebAssembly interpreter the number of the next case."
 
@@ -267,6 +288,27 @@ LLVMCanonicalLowerersTest >> stateOf: machine compiler: aWasmCompilerOrNil [
 	values := self exitValuesOf: machine compiler: aWasmCompilerOrNil.
 	machine target = 'dispatch' ifTrue: [ ^ { values first. values second. values fourth. values sixth } ].
 	^ { values first. values second. (values at: 5 ifAbsent: [ nil ]) }
+]
+
+{ #category : 'tests' }
+LLVMCanonicalLowerersTest >> testBackwardJumpsKeepTheStackForTheEvents [
+	"The jump stops for events when the stack pointer is under the limit. The whole stack is then in memory and ip at the target."
+
+	#( #jump #events ) do: [ :expected |
+		self
+			exitsOf: 'define dso_local i64 @bc_loop() {
+entry:
+  tail call void @vm_stack_push(i64 5)
+  %r = tail call i64 @vm_branch_back_rel(i32 4, i32 2)
+  ret i64 %r
+}'
+			function: 'bc_loop'
+			stack: #( 1001 1002 )
+			stackLimit: (expected = #jump
+					 ifTrue: [ 0 ]
+					 ifFalse: [ self stackBottom ])
+			do: [ :exit :machine :description |
+				self assert: description , ' ' , exit printString equals: description , ' ' , (expected -> { 5. 1001. 1002 }) printString ] ]
 ]
 
 { #category : 'tests' }
@@ -429,7 +471,7 @@ join:
 { #category : 'tests' }
 LLVMCanonicalLowerersTest >> testSendsPassTheReturnAddressAndTheCount [
 	"The caller goes on after the last byte of the send. The count is in the name of the shared code or in the argument
-	 count of the interpreter; the tag of a super send is where the C code reads it, at outTos."
+	 count of the interpreter; the tag of a super send is where the shared send reads it, at outTos."
 
 	#( #( 'vm_send_selector(i64 77, i32 2, i32 3)' 2 nil )
 	   #( 'vm_send_selector(i64 77, i32 5, i32 3)' 5 nil )
