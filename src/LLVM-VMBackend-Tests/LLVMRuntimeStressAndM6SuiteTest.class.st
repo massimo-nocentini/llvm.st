@@ -1,5 +1,5 @@
 "
-SUnit verification suite for `LLVMRuntimeStressSuite` (all 14 adversarial
+SUnit verification suite for `LLVMRuntimeStressSuite` (all 15 adversarial
 runtime hardening stress cases, filtering, env & sentinel validation, run
 directory verification) and `LLVMM6BenchmarkSuite` (all 25 M6 app/kernel/edge
 specs, SHA-256 parity enforcement & mismatch rejection, telemetry parsing, and
@@ -421,7 +421,7 @@ LLVMRuntimeStressAndM6SuiteTest >> testStressSuiteFilteringAndSentinelValidation
 
 	| suite filtered rOk rBadRc rWrongSentinel rBare rS5Ok rS5Low rS5Alpha badEnv |
 	suite := LLVMRuntimeStressSuite new.
-	self assert: (suite selectCasesMatching: #()) size equals: 14.
+	self assert: (suite selectCasesMatching: #()) size equals: 15.
 	filtered := suite selectCasesMatching: #( 'fork' 's7' ).
 	self
 		assert: (filtered collect: [ :s | s at: 'name' ])
@@ -491,7 +491,7 @@ LLVMRuntimeStressAndM6SuiteTest >> testStressSuiteCaseSpecsAndSyntax [
 	| suite specs expectedNames |
 	suite := LLVMRuntimeStressSuite new.
 	specs := suite caseSpecs.
-	self assert: specs size equals: 14.
+	self assert: specs size equals: 15.
 	expectedNames := #(
 		's1_fork_memfd_atfork_isolation'
 		's2_mega_pic_super_invalidation'
@@ -507,9 +507,10 @@ LLVMRuntimeStressAndM6SuiteTest >> testStressSuiteCaseSpecsAndSyntax [
 		's12_aot_recursion_limit_jit_resume'
 		's13_bitblt_count_of_empty_rectangle'
 		's14_plain_become'
+		's15_perform_and_accessors'
 	).
 	self assert: (specs collect: [ :s | s at: 'name' ]) equals: expectedNames.
-	self assert: suite caseNames asSet size equals: 14.
+	self assert: suite caseNames asSet size equals: 15.
 	specs do: [ :spec |
 		| code env ast |
 		code := spec at: 'code'.

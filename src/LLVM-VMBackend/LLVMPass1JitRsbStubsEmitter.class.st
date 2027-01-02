@@ -1,5 +1,5 @@
 "
-Orchestrator emitting all 57 Pass 1 direct hardware-RSB PIC primitive stubs,
+Orchestrator emitting all 60 Pass 1 direct hardware-RSB PIC primitive stubs,
 FullBlockClosure activation + slow-path `_impl` stubs, `perform:` /
 `perform:with:` / `perform:withArguments:` dispatchers, and 2-way megamorphic
 send + miss `_impl` stubs across `x86_64` (`ghccc`) and `aarch64`
@@ -138,6 +138,91 @@ LLVMPass1JitRsbStubsEmitter class >> appendBasicNewArgDispatchAndAllocCallingCon
 		callingConvention: cc
 		to: lines.
 	lines add: '}'
+]
+
+{ #category : 'private' }
+LLVMPass1JitRsbStubsEmitter class >> appendPerformMegaProbeNargs32: nargs32 nargsHigh: nargsHigh computedBy: nargsLines to: lines [
+	"Look up %sel for the class of %rcvr in the megamorphic cache, and fill it from the methodCache.
+	 Continue at `dispatch`, from mega_hit0, mega_hit1 or fill_hit, or at `slow`, where nothing has
+	 changed yet."
+
+	lines
+		add: 'chk_sfwd:';
+		add: '  %sp_p = inttoptr i64 %sel to ptr';
+		add: '  %sh = load i32, ptr %sp_p, align 4';
+		add: '  %sf = and i32 %sh, 4194295';
+		add: '  %sfwd = icmp eq i32 %sf, 0';
+		add: '  br i1 %sfwd, label %slow, label %get_ct, !prof !1';
+		add: 'get_ct:';
+		add: '  %rt = and i64 %rcvr, 7';
+		add: '  %r_imm = icmp ne i64 %rt, 0';
+		add: '  br i1 %r_imm, label %have_ct, label %ld_ct';
+		add: 'ld_ct:';
+		add: '  %rp = inttoptr i64 %rcvr to ptr';
+		add: '  %rh = load i32, ptr %rp, align 4';
+		add: '  %rci = and i32 %rh, 4194303';
+		add: '  %rci64 = zext i32 %rci to i64';
+		add: '  br label %have_ct';
+		add: 'have_ct:';
+		add: '  %ctag = phi i64 [ %rt, %get_ct ], [ %rci64, %ld_ct ]';
+		add: '  %ct_nz = icmp ne i64 %ctag, 0';
+		add: '  %ct_nf = icmp ne i64 %ctag, 8';
+		add: '  %ct_ok = and i1 %ct_nz, %ct_nf';
+		add: '  br i1 %ct_ok, label %mega_probe, label %slow, !prof !0';
+		add: 'mega_probe:';
+		addAll: nargsLines;
+		add: '  %want_ctna = or i64 %ctag, ' , nargsHigh;
+		add: '  %p_mg = getelementptr inbounds i8, ptr %vm, i64 '
+			, LLVMHotStateOffsets offJitMega printString;
+		add: '  %mg = load ptr, ptr %p_mg, align 8';
+		add: '  %s_sh3 = lshr i64 %sel, 3';
+		add: '  %s_sh14 = lshr i64 %sel, 14';
+		add: '  %msh = xor i64 %s_sh3, %s_sh14';
+		add: '  %ct_sh5 = shl i64 %ctag, 5';
+		add: '  %ct_sr6 = lshr i64 %ctag, 6';
+		add: '  %ch0 = xor i64 %ctag, %ct_sh5';
+		add: '  %mch = xor i64 %ch0, %ct_sr6';
+		add: '  %mh = xor i64 %msh, %mch';
+		add: '  %set_ix = and i64 %mh, 2047';
+		add: '  %mbo = shl i64 %set_ix, 6';
+		add: '  %me0 = getelementptr inbounds i8, ptr %mg, i64 %mbo';
+		add: '  %e0_sel = load i64, ptr %me0, align 8';
+		add: '  %p_e0ct = getelementptr inbounds i8, ptr %me0, i64 8';
+		add: '  %e0_ctna = load i64, ptr %p_e0ct, align 8';
+		add: '  %ok0_sel = icmp eq i64 %e0_sel, %sel';
+		add: '  %ok0_ct = icmp eq i64 %e0_ctna, %want_ctna';
+		add: '  %mhit0 = and i1 %ok0_sel, %ok0_ct';
+		add: '  br i1 %mhit0, label %mega_hit0, label %mega_way1, !prof !0';
+		add: 'mega_hit0:';
+		add: '  %p_e0cm = getelementptr inbounds i8, ptr %me0, i64 16';
+		add: '  %e0cm = load i64, ptr %p_e0cm, align 8';
+		add: '  %p_e0tgt = getelementptr inbounds i8, ptr %me0, i64 24';
+		add: '  %e0tgt = load ptr, ptr %p_e0tgt, align 8';
+		add: '  br label %dispatch';
+		add: 'mega_way1:';
+		add: '  %me1 = getelementptr inbounds i8, ptr %me0, i64 32';
+		add: '  %e1_sel = load i64, ptr %me1, align 8';
+		add: '  %p_e1ct = getelementptr inbounds i8, ptr %me1, i64 8';
+		add: '  %e1_ctna = load i64, ptr %p_e1ct, align 8';
+		add: '  %ok1_sel = icmp eq i64 %e1_sel, %sel';
+		add: '  %ok1_ct = icmp eq i64 %e1_ctna, %want_ctna';
+		add: '  %mhit1 = and i1 %ok1_sel, %ok1_ct';
+		add: '  br i1 %mhit1, label %mega_hit1, label %mega_fill, !prof !0';
+		add: 'mega_hit1:';
+		add: '  %p_e1cm = getelementptr inbounds i8, ptr %me1, i64 16';
+		add: '  %e1cm = load i64, ptr %p_e1cm, align 8';
+		add: '  %p_e1tgt = getelementptr inbounds i8, ptr %me1, i64 24';
+		add: '  %e1tgt = load ptr, ptr %p_e1tgt, align 8';
+		add: '  br label %dispatch';
+		add: 'mega_fill:';
+		add: '  %ftgt = call ptr @llvmir_jit_mega_fill_aligned(ptr %vm, i64 %sel, i64 %ctag, i32 ' , nargs32 , ')';
+		add: '  %has_f = icmp ne ptr %ftgt, null';
+		add: '  br i1 %has_f, label %fill_hit, label %slow, !prof !0';
+		add: 'fill_hit:';
+		add: '  %p_fcm = getelementptr inbounds i8, ptr %vm, i64 '
+			, LLVMHotStateOffsets offJitScr1 printString;
+		add: '  %fcm = load i64, ptr %p_fcm, align 8';
+		add: '  br label %dispatch'
 ]
 
 { #category : 'private' }
@@ -504,7 +589,11 @@ LLVMPass1JitRsbStubsEmitter class >> emitForArch: archString callingConvention: 
 			callingConvention: ccString
 			retAsm: retAsm
 			into: lines ].
-	self emitPrimPerformWithArgsCallingConvention: ccString retAsm: retAsm into: lines.
+	#( 2 3 ) do: [ :pNa |
+		self emitPrimPerformShifting: pNa callingConvention: ccString into: lines ].
+	self
+		emitPrimPerformWithArgsCallingConvention: ccString retAsm: retAsm into: lines;
+		emitQuickInstVarCallingConvention: ccString retAsm: retAsm into: lines.
 	0 to: 2 do: [ :na |
 		self
 			emitMegaSendAndMiss: na
@@ -1090,6 +1179,36 @@ LLVMPass1JitRsbStubsEmitter class >> emitPrimMakePointCallingConvention: cc retA
 	lines add: '}'
 ]
 
+{ #category : 'emitting' }
+LLVMPass1JitRsbStubsEmitter class >> emitQuickInstVarCallingConvention: cc retAsm: retAsm into: lines [
+	"Answer an instance variable. llvmir_jit_quick_stubs has a stub for each of the first 32; this one
+	 serves the others, and takes the index from the callPrimitive bytecode of the method."
+
+	lines
+		add: '';
+		add: 'define dso_local ' , cc
+			, ' i64 @llvmir_jit_quick_inst_var(ptr %vm, ptr %ip, ptr %sp, ptr %fp, i64 %rcvr, i64 %callee_m) nounwind "no-builtins" {';
+		add: '  %mp = inttoptr i64 %callee_m to ptr';
+		add: '  %p_hd = getelementptr inbounds i8, ptr %mp, i64 8';
+		add: '  %hd = load i64, ptr %p_hd, align 8';
+		add: '  %lits = and i64 %hd, 262136';
+		add: '  %p_lit = getelementptr inbounds i8, ptr %mp, i64 %lits';
+		add: '  %p_ix = getelementptr inbounds i8, ptr %p_lit, i64 17';
+		add: '  %ix16 = load i16, ptr %p_ix, align 1';
+		add: '  %ix = zext i16 %ix16 to i64';
+		add: '  %off = shl nuw nsw i64 %ix, 3';
+		add: '  %rp = inttoptr i64 %rcvr to ptr';
+		add: '  %p_0 = getelementptr inbounds i8, ptr %rp, i64 -2104 ; 8 - (264 * 8)';
+		add: '  %p_iv = getelementptr inbounds i8, ptr %p_0, i64 %off';
+		add: '  %res = load i64, ptr %p_iv, align 8'.
+	self
+		appendRsbRetSp: '%sp'
+		res: '%res'
+		retAsm: retAsm
+		to: lines.
+	lines add: '}'
+]
+
 { #category : 'emitting - perform' }
 LLVMPass1JitRsbStubsEmitter class >> emitPrimPerform: pNa callingConvention: cc retAsm: retAsm into: lines [
 
@@ -1191,6 +1310,49 @@ LLVMPass1JitRsbStubsEmitter class >> emitPrimPerform: pNa callingConvention: cc 
 ]
 
 { #category : 'emitting - perform' }
+LLVMPass1JitRsbStubsEmitter class >> emitPrimPerformShifting: pNa callingConvention: cc into: lines [
+	"perform:with:with: and perform:with:with:with:. The target comes from the megamorphic cache. Move
+	 the pNa arguments over the selector and jump to it."
+
+	lines
+		add: '';
+		add: 'define dso_local ' , cc , ' i64 @llvmir_jit_prim_perform_' , pNa printString
+			, '(ptr %vm, ptr %ip, ptr %sp, ptr %fp, i64 %rcvr, i64 %callee_m) nounwind "no-builtins" {';
+		add: '  %p_sel = getelementptr inbounds i64, ptr %sp, i64 ' , pNa printString;
+		add: '  %sel = load i64, ptr %p_sel, align 8';
+		add: '  %st = and i64 %sel, 7';
+		add: '  %s_ptr = icmp eq i64 %st, 0';
+		add: '  br i1 %s_ptr, label %chk_sfwd, label %slow, !prof !0'.
+	self
+		appendPerformMegaProbeNargs32: pNa printString
+		nargsHigh: (pNa bitShift: 32) printString
+		computedBy: #(  )
+		to: lines.
+	lines
+		add: 'dispatch:';
+		add: '  %tgt_cm = phi i64 [ %e0cm, %mega_hit0 ], [ %e1cm, %mega_hit1 ], [ %fcm, %fill_hit ]';
+		add: '  %tgt_fn = phi ptr [ %e0tgt, %mega_hit0 ], [ %e1tgt, %mega_hit1 ], [ %ftgt, %fill_hit ]'.
+	pNa - 1 to: 0 by: -1 do: [ :i |
+		| n |
+		n := i printString.
+		lines
+			add: '  %p_a' , n , ' = getelementptr inbounds i64, ptr %sp, i64 ' , n;
+			add: '  %a' , n , ' = load i64, ptr %p_a' , n , ', align 8';
+			add: '  %p_d' , n , ' = getelementptr inbounds i64, ptr %sp, i64 ' , (i + 1) printString;
+			add: '  store i64 %a' , n , ', ptr %p_d' , n , ', align 8' ].
+	lines
+		add: '  %r = musttail call ' , cc
+			, ' i64 %tgt_fn(ptr %vm, ptr %ip, ptr %p_d0, ptr %fp, i64 %rcvr, i64 %tgt_cm)';
+		add: '  ret i64 %r';
+		add: 'slow:'.
+	self
+		appendTailFallbackNargs: pNa + 1
+		callingConvention: cc
+		to: lines.
+	lines add: '}'
+]
+
+{ #category : 'emitting - perform' }
 LLVMPass1JitRsbStubsEmitter class >> emitPrimPerformWithArgsCallingConvention: cc retAsm: retAsm into: lines [
 
 	lines
@@ -1215,85 +1377,15 @@ LLVMPass1JitRsbStubsEmitter class >> emitPrimPerformWithArgsCallingConvention: c
 		add: '  %p_ns = getelementptr inbounds i8, ptr %ap, i64 7';
 		add: '  %ns8 = load i8, ptr %p_ns, align 1';
 		add: '  %na_ok = icmp ule i8 %ns8, 4';
-		add: '  br i1 %na_ok, label %chk_sfwd, label %slow, !prof !0';
-		add: 'chk_sfwd:';
-		add: '  %sp_p = inttoptr i64 %sel to ptr';
-		add: '  %sh = load i32, ptr %sp_p, align 4';
-		add: '  %sf = and i32 %sh, 4194295';
-		add: '  %sfwd = icmp eq i32 %sf, 0';
-		add: '  br i1 %sfwd, label %slow, label %get_ct, !prof !1';
-		add: 'get_ct:';
-		add: '  %rt = and i64 %rcvr, 7';
-		add: '  %r_imm = icmp ne i64 %rt, 0';
-		add: '  br i1 %r_imm, label %have_ct, label %ld_ct';
-		add: 'ld_ct:';
-		add: '  %rp = inttoptr i64 %rcvr to ptr';
-		add: '  %rh = load i32, ptr %rp, align 4';
-		add: '  %rci = and i32 %rh, 4194303';
-		add: '  %rci64 = zext i32 %rci to i64';
-		add: '  br label %have_ct';
-		add: 'have_ct:';
-		add: '  %ctag = phi i64 [ %rt, %get_ct ], [ %rci64, %ld_ct ]';
-		add: '  %ct_nz = icmp ne i64 %ctag, 0';
-		add: '  %ct_nf = icmp ne i64 %ctag, 8';
-		add: '  %ct_ok = and i1 %ct_nz, %ct_nf';
-		add: '  br i1 %ct_ok, label %mega_probe, label %slow, !prof !0';
-		add: 'mega_probe:';
-		add: '  %na64 = zext i8 %ns8 to i64';
-		add: '  %na32 = zext i8 %ns8 to i32';
-		add: '  %na_hi = shl i64 %na64, 32';
-		add: '  %want_ctna = or i64 %ctag, %na_hi';
-		add: '  %p_mg = getelementptr inbounds i8, ptr %vm, i64 '
-			, LLVMHotStateOffsets offJitMega printString;
-		add: '  %mg = load ptr, ptr %p_mg, align 8';
-		add: '  %s_sh3 = lshr i64 %sel, 3';
-		add: '  %s_sh14 = lshr i64 %sel, 14';
-		add: '  %msh = xor i64 %s_sh3, %s_sh14';
-		add: '  %ct_sh5 = shl i64 %ctag, 5';
-		add: '  %ct_sr6 = lshr i64 %ctag, 6';
-		add: '  %ch0 = xor i64 %ctag, %ct_sh5';
-		add: '  %mch = xor i64 %ch0, %ct_sr6';
-		add: '  %mh = xor i64 %msh, %mch';
-		add: '  %set_ix = and i64 %mh, 2047';
-		add: '  %mbo = shl i64 %set_ix, 6';
-		add: '  %me0 = getelementptr inbounds i8, ptr %mg, i64 %mbo';
-		add: '  %e0_sel = load i64, ptr %me0, align 8';
-		add: '  %p_e0ct = getelementptr inbounds i8, ptr %me0, i64 8';
-		add: '  %e0_ctna = load i64, ptr %p_e0ct, align 8';
-		add: '  %ok0_sel = icmp eq i64 %e0_sel, %sel';
-		add: '  %ok0_ct = icmp eq i64 %e0_ctna, %want_ctna';
-		add: '  %mhit0 = and i1 %ok0_sel, %ok0_ct';
-		add: '  br i1 %mhit0, label %mega_hit0, label %mega_way1, !prof !0';
-		add: 'mega_hit0:';
-		add: '  %p_e0cm = getelementptr inbounds i8, ptr %me0, i64 16';
-		add: '  %e0cm = load i64, ptr %p_e0cm, align 8';
-		add: '  %p_e0tgt = getelementptr inbounds i8, ptr %me0, i64 24';
-		add: '  %e0tgt = load ptr, ptr %p_e0tgt, align 8';
-		add: '  br label %dispatch';
-		add: 'mega_way1:';
-		add: '  %me1 = getelementptr inbounds i8, ptr %me0, i64 32';
-		add: '  %e1_sel = load i64, ptr %me1, align 8';
-		add: '  %p_e1ct = getelementptr inbounds i8, ptr %me1, i64 8';
-		add: '  %e1_ctna = load i64, ptr %p_e1ct, align 8';
-		add: '  %ok1_sel = icmp eq i64 %e1_sel, %sel';
-		add: '  %ok1_ct = icmp eq i64 %e1_ctna, %want_ctna';
-		add: '  %mhit1 = and i1 %ok1_sel, %ok1_ct';
-		add: '  br i1 %mhit1, label %mega_hit1, label %mega_fill, !prof !0';
-		add: 'mega_hit1:';
-		add: '  %p_e1cm = getelementptr inbounds i8, ptr %me1, i64 16';
-		add: '  %e1cm = load i64, ptr %p_e1cm, align 8';
-		add: '  %p_e1tgt = getelementptr inbounds i8, ptr %me1, i64 24';
-		add: '  %e1tgt = load ptr, ptr %p_e1tgt, align 8';
-		add: '  br label %dispatch';
-		add: 'mega_fill:';
-		add: '  %ftgt = call ptr @llvmir_jit_mega_fill_aligned(ptr %vm, i64 %sel, i64 %ctag, i32 %na32)';
-		add: '  %has_f = icmp ne ptr %ftgt, null';
-		add: '  br i1 %has_f, label %fill_hit, label %slow, !prof !0';
-		add: 'fill_hit:';
-		add: '  %p_fcm = getelementptr inbounds i8, ptr %vm, i64 '
-			, LLVMHotStateOffsets offJitScr1 printString;
-		add: '  %fcm = load i64, ptr %p_fcm, align 8';
-		add: '  br label %dispatch'.
+		add: '  br i1 %na_ok, label %chk_sfwd, label %slow, !prof !0'.
+	self
+		appendPerformMegaProbeNargs32: '%na32'
+		nargsHigh: '%na_hi'
+		computedBy: #(
+			'  %na64 = zext i8 %ns8 to i64'
+			'  %na32 = zext i8 %ns8 to i32'
+			'  %na_hi = shl i64 %na64, 32' )
+		to: lines.
 	self appendPerformWithArgsDispatchCallingConvention: cc to: lines
 ]
 

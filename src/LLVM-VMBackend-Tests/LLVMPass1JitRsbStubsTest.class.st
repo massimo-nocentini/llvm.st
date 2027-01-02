@@ -96,7 +96,10 @@ LLVMPass1JitRsbStubsTest >> expectedDefinedSymbols [
 		  'llvmir_jit_prim_int_at_put'
 		  'llvmir_jit_prim_perform_0'
 		  'llvmir_jit_prim_perform_1'
+		  'llvmir_jit_prim_perform_2'
+		  'llvmir_jit_prim_perform_3'
 		  'llvmir_jit_prim_perform_with_args'
+		  'llvmir_jit_quick_inst_var'
 		  'llvmir_jit_mega_send_0'
 		  'llvmir_jit_mega_miss_0_impl'
 		  'llvmir_jit_mega_send_1'
@@ -128,7 +131,7 @@ LLVMPass1JitRsbStubsTest >> extractFunctionNamed: funcName from: irString [
 ]
 
 { #category : 'tests' }
-LLVMPass1JitRsbStubsTest >> testAll57DefinedStubSymbolsAndOrderAcrossTargets [
+LLVMPass1JitRsbStubsTest >> testAll60DefinedStubSymbolsAndOrderAcrossTargets [
 
 	| x64Ir a64Ir x64Names a64Names expected |
 	x64Ir := LLVMPass1JitRsbStubsEmitter
@@ -149,8 +152,8 @@ LLVMPass1JitRsbStubsTest >> testAll57DefinedStubSymbolsAndOrderAcrossTargets [
 	x64Names := self definedNamesIn: x64Ir.
 	a64Names := self definedNamesIn: a64Ir.
 
-	self assert: x64Names size equals: 57.
-	self assert: x64Names asSet size equals: 57.
+	self assert: x64Names size equals: 60.
+	self assert: x64Names asSet size equals: 60.
 	self assert: x64Names equals: expected.
 	self assert: a64Names equals: expected.
 	self assert: (x64Ir endsWith: String lf).
@@ -271,7 +274,7 @@ LLVMPass1JitRsbStubsTest >> testExternalDeclarationsAndCallingConventions [
 				musttailCount := musttailCount + 1.
 				self assert: (trimmed includesSubstring: 'musttail call ' , cc , ' i64 ') ].
 			trimmed isEmpty ifFalse: [ prevLine := trimmed ] ].
-		self assert: defineCount equals: 57.
+		self assert: defineCount equals: 60.
 		self assert: musttailCount >= 70 ].
 
 	self
@@ -318,6 +321,14 @@ LLVMPass1JitRsbStubsTest >> testFullBlockClosurePerformAndMegamorphicStubs [
 		perf1 := self extractFunctionNamed: 'llvmir_jit_prim_perform_1' from: ir.
 		self assert: (perf1 includesSubstring: 'store i64 %a1, ptr %p_sel').
 		self assert: (perf1 includesSubstring: '@llvmir_jit_prim_fallback_2').
+
+		#( 2 3 ) do: [ :n |
+			| perf |
+			perf := self extractFunctionNamed: 'llvmir_jit_prim_perform_' , n printString from: ir.
+			self assert: (perf includesSubstring: 'or i64 %ctag, ' , (n bitShift: 32) printString).
+			self assert: (perf includesSubstring: 'store i64 %a' , (n - 1) printString , ', ptr %p_d').
+			self assert: (perf includesSubstring:
+					 '@llvmir_jit_prim_fallback_' , (n + 1) printString) ].
 
 		perfArgs := self extractFunctionNamed: 'llvmir_jit_prim_perform_with_args' from: ir.
 		self assert: (perfArgs includesSubstring: 'i64 ' , LLVMHotStateOffsets offJitMega printString).
@@ -372,7 +383,7 @@ LLVMPass1JitRsbStubsTest >> testHardwareRsbReturnInlineAsmConstraints [
 				self
 					assert: (lines at: idx + 1)
 					equals: '  unreachable' ] ].
-		self assert: asmCount equals: 52 ]
+		self assert: asmCount equals: 53 ]
 ]
 
 { #category : 'tests' }
@@ -392,6 +403,7 @@ LLVMPass1JitRsbStubsTest >> testZeroRawHeapOopsDiscipline [
 		                         1073741823          "0x3FFFFFFF max Character codePoint"
 		                         4294967296          "1 << 32 mega ctna tag"
 		                         8589934592          "2 << 32 mega ctna tag"
+		                         12884901888         "3 << 32 mega ctna tag"
 		                         72057593513639937   "abs(clone_hdr_mask)"
 		                         72057594037927935   "0x00FFFFFFFFFFFFFF Spur64 overflow slot-count mask"
 		                         1152921504606846976 "1 << 60 SmallInteger maxVal + 1"
@@ -427,6 +439,8 @@ LLVMPass1JitRsbStubsTest >> testHotLeafAndBlockStubsHaveZeroCAbiCalls [
 		                         'llvmir_jit_pic_block_slow_0_impl'
 		                         'llvmir_jit_pic_block_slow_1_impl'
 		                         'llvmir_jit_pic_block_slow_2_impl'
+		                         'llvmir_jit_prim_perform_2'
+		                         'llvmir_jit_prim_perform_3'
 		                         'llvmir_jit_prim_perform_with_args'
 		                         'llvmir_jit_mega_send_0'
 		                         'llvmir_jit_mega_send_1'
@@ -463,7 +477,7 @@ LLVMPass1JitRsbStubsTest >> testHotLeafAndBlockStubsHaveZeroCAbiCalls [
 				ifTrue: [
 					self assert: ((fnIr includesSubstring: '@llvmir_rt_jit_prim_fallback(')
 							 or: [ fnIr includesSubstring: '@llvmir_jit_mega_fill_aligned(' ]) ] ].
-		self assert: hotZeroCCount equals: 50 ]
+		self assert: hotZeroCCount equals: 51 ]
 ]
 
 { #category : 'tests' }

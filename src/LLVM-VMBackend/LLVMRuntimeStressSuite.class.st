@@ -4,7 +4,7 @@ Adversarial runtime hardening stress suite for Pharo's Unified LLVM-IR VM
 Stage 3 SIMD primitives), replacing `src/llvmir/tools/stress_runtime.py`
 with zero Python dependency.
 
-Covers all 14 release-VM adversarial stress cases (`s1`..`s14`):
+Covers all 15 release-VM adversarial stress cases (`s1`..`s15`):
   1. `s1_fork_memfd_atfork_isolation`: real OS `fork()` from inside a hot
      JIT-compiled method + grandchild fork-of-fork + concurrent parent/child
      arena flush and dynamic recompilation.
@@ -39,6 +39,8 @@ Covers all 14 release-VM adversarial stress cases (`s1`..`s14`):
      count and a 32-bit copy that the VM does without the plugin.
  14. `s14_plain_become`: `become:` of ordinary objects, which keeps the code of Pass 2: literals,
      associations, clean closures, the target of super sends, objects as methods, method dictionaries.
+ 15. `s15_perform_and_accessors`: `perform:` with 0 to 3 arguments, with methods, primitives,
+     blocks and objects as targets, and the accessors of up to 300 instance variables.
 
 `LLVMIR_JIT_ARENA_KB` (see docs/LLVMIRInstructionRepresentation.md) makes the arena smaller,
 so that every case flushes it many times.
@@ -845,6 +847,120 @@ bad := 0.
 check value: ''storm'' value: bad value: 0.'
 ]
 
+{ #category : 'specs - cases' }
+LLVMRuntimeStressSuite >> caseS15PerformAndAccessorsSpec [
+	"The stubs of Pass 2 for perform: with 0 to 3 arguments and for the accessors of any instance variable
+	 answer what the interpreter answers, also when perform: must refuse or hand over."
+
+	^ self
+		  buildExactSpecNamed: 's15_perform_and_accessors'
+		  passToken: 'PASS_S15_PERFORM_ACCESSORS'
+		  body: '| check wide object other loop proxyClass proxy fails calls |
+check := [ :name :found :wanted |
+	found = wanted ifFalse: [ self error: name , '': '' , found printString , '' instead of '' , wanted printString ] ].
+fails := [ :block | [ block value. nil ] on: Error do: [ :error | error return: error class name ] ].
+
+"Accessors of the instance variables 1 to 300"
+wide := (Object
+	<< #LLVMIRWide
+	slots: ((1 to: 300) collect: [ :i | (''v'' , i printString) asSymbol ]);
+	package: ''Unclassified'') install.
+#( 1 31 32 33 34 47 48 100 255 256 257 ) do: [ :i |
+	wide compile: ''v'' , i printString , '' ^ v'' , i printString ].
+wide
+	compile: ''answer: n | r | 1 to: n do: [ :i | r := { self v1. self v31. self v32. self v33. self v34. self v47. self v48. self v100. self v255. self v256. self v257 } ]. ^ r'';
+	compile: ''all: anObject n: n | r | 1 to: n do: [ :i | r := anObject v33 ]. ^ r''.
+object := wide new.
+1 to: 300 do: [ :i | object instVarAt: i put: i ].
+check value: ''instance variables'' value: (object answer: 2000) value: #( 1 31 32 33 34 47 48 100 255 256 257 ).
+object instVarAt: 33 put: #new; instVarAt: 257 put: nil.
+check value: ''changed'' value: (object answer: 2) value: { 1. 31. 32. #new. 34. 47. 48. 100. 255. 256. nil }.
+other := (1 to: 12) collect: [ :i |
+	| class instance |
+	class := (wide << (''LLVMIRWide'' , i printString) asSymbol slots: {}; package: ''Unclassified'') install.
+	instance := class new.
+	instance instVarAt: 33 put: i negated.
+	instance ].
+1 to: 300 do: [ :round |
+	other doWithIndex: [ :each :i |
+		check value: ''megamorphic'' value: (object all: each n: 3) value: i negated ] ].
+wide compile: ''v33 ^ v34''.
+check value: ''other accessor'' value: (object all: object n: 100) value: 34.
+check value: ''other accessor, megamorphic'' value: (object all: other first n: 100) value: nil.
+wide compile: ''v33 ^ v33 , v32 printString''.
+object instVarAt: 33 put: ''x''.
+check value: ''no accessor'' value: (object all: object n: 100) value: ''x32''.
+
+"perform: with 0 to 3 arguments, of methods that nothing else sends"
+wide
+	compile: ''p0 ^ { self }'';
+	compile: ''p1: a | t | ^ { self. a. t }'';
+	compile: ''p2: a with: b | t u | ^ { self. a. b. t. u }'';
+	compile: ''p3: a with: b with: c | t u v | ^ { self. a. b. c. t. u. v }'';
+	compile: ''p4: a with: b with: c with: d ^ { a. b. c. d }'';
+	compile: ''do: s0 with: s1 with: s2 with: s3 on: x n: n | r | 1 to: n do: [ :i |
+		r := { x perform: s0. x perform: s1 with: 1. x perform: s2 with: 1 with: i. x perform: s3 with: i with: 2 with: 3. i } ]. ^ r''.
+loop := [ :receiver :n | object do: #p0 with: #p1: with: #p2:with: with: #p3:with:with: on: receiver n: n ].
+calls := [ :receiver :n | {
+	{ receiver }.
+	{ receiver. 1. nil }.
+	{ receiver. 1. n. nil. nil }.
+	{ receiver. n. 2. 3. nil. nil. nil }.
+	n } ].
+check value: ''perform'' value: (loop value: object value: 3000) value: (calls value: object value: 3000).
+1 to: 200 do: [ :round |
+	other do: [ :each |
+		check value: ''perform, megamorphic'' value: (loop value: each value: 3) value: (calls value: each value: 3) ] ].
+Smalltalk garbageCollect.
+check value: ''perform after a GC'' value: (loop value: object value: 50) value: (calls value: object value: 50).
+Object flushCache.
+check value: ''perform after a flush'' value: (loop value: object value: 50) value: (calls value: object value: 50).
+wide compile: ''p2: a with: b ^ b -> a''.
+check value: ''recompiled'' value: ((loop value: object value: 300) at: 3) value: 300 -> 1.
+wide compile: ''deep: n with: a with: b n = 0 ifTrue: [ ^ a -> b ]. ^ self perform: #deep:with:with: with: n - 1 with: b with: a''.
+check value: ''recursion'' value: (object deep: 20001 with: #a with: #b) value: #b -> #a.
+
+"Primitives, blocks and immediate receivers as targets"
+wide compile: ''on: x s: selector a: a b: b n: n | r | 1 to: n do: [ :i | r := x perform: selector with: a with: b ]. ^ r''.
+{
+	{ #( 1 2 3 ) copy. #at:put:. 2. 9. 9 }.
+	{ [ :a :b | a - b ]. #value:value:. 7. 3. 4 }.
+	{ 5. #between:and:. 1. 9. true }.
+	{ ''hello'' copy. #copyFrom:to:. 2. 3. ''el'' }.
+	{ 2.5. #between:and:. 3. 9. false }.
+	{ #( 1 2 3 ). #with:collect:. #( 1 1 1 ). [ :a :b | a + b ]. #( 2 3 4 ) } } do: [ :case |
+	#( 1 100 2000 ) do: [ :n |
+		check
+			value: case second
+			value: (object on: case first s: case second a: case third b: case fourth n: n)
+			value: case fifth ] ].
+
+"What perform: must refuse or hand over"
+1 to: 200 do: [ :i |
+	check value: ''too few'' value: (fails value: [ object on: object s: #p1: a: 1 b: 2 n: 1 ]) notNil value: true.
+	check value: ''too many'' value: (fails value: [ object on: object s: #p3:with:with: a: 1 b: 2 n: 1 ]) notNil value: true.
+	check
+		value: ''not understood''
+		value: (fails value: [ object on: object s: #llvmirNone:none: a: 1 b: 2 n: 1 ])
+		value: #MessageNotUnderstood ].
+check value: ''after errors'' value: (object on: object s: #p2:with: a: 1 b: 2 n: 100) value: 2 -> 1.
+proxyClass := (Object << #LLVMIRPerformProxy slots: {}; package: ''Unclassified'') install.
+proxyClass
+	compile: ''run: aSelector with: arguments in: aReceiver ^ { aSelector }, arguments'';
+	compile: ''methodClass: aClass'';
+	compile: ''selector: aSymbol'';
+	compile: ''pragmas ^ #()''.
+proxy := proxyClass new.
+wide methodDict at: #obj:as: put: proxy.
+Object flushCache.
+check value: ''object as method'' value: (object on: object s: #obj:as: a: 1 b: 2 n: 500) value: #( #obj:as: 1 2 ).
+wide methodDict removeKey: #obj:as:.
+
+"The clock"
+wide compile: ''clock: n | last now | last := 0. 1 to: n do: [ :i | now := Time primUTCMicrosecondsClock. now < last ifTrue: [ ^ false ]. last := now ]. ^ last > 0''.
+check value: ''clock'' value: (object clock: 20000) value: true.'
+]
+
 { #category : 'accessing' }
 LLVMRuntimeStressSuite >> caseSpecNamed: aString [
 
@@ -871,7 +987,8 @@ LLVMRuntimeStressSuite >> caseSpecs [
 			  nextPut: self caseS11ObjectAsMethodSpec;
 			  nextPut: self caseS12AotRecursionLimitWithJitResumeSpec;
 			  nextPut: self caseS13BitBltCountOfEmptyRectangleSpec;
-			  nextPut: self caseS14PlainBecomeSpec ]
+			  nextPut: self caseS14PlainBecomeSpec;
+			  nextPut: self caseS15PerformAndAccessorsSpec ]
 ]
 
 { #category : 'private - specs' }
