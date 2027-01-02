@@ -1,5 +1,40 @@
 "
 I write the parts of a switched-resume coroutine that are the same in each: the start, which allocates the frame unless LLVM elides that, the switch after every suspend, the cleanup and the end. Everything else is emitted with the `LLVMIRBuilder` that I share.
+
+This module is a program that prints hi. Its coroutine hands out two letters through its promise:
+
+```smalltalk
+| module letters b coroutine promise main handle show |
+module := LLVMModule named: 'hi'.
+letters := module defineFunction: 'letters' returnType: LLVMType ptr paramTypes: { LLVMType i32 } paramNames: #( 'first' ).
+b := LLVMIRBuilder new.
+b positionAtEnd: (letters appendBlock: 'entry').
+coroutine := LLVMCoroutine on: b.
+promise := coroutine promise: LLVMType i32 align: 4.
+coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
+b store: (letters argumentAt: 1) to: promise align: 4.
+coroutine suspend.
+b store: (b add: (letters argumentAt: 1) and: (LLVMValue i32: 1)) to: promise align: 4.
+coroutine finalSuspend.
+coroutine endFreeingWith: 'free'.
+
+main := module defineFunction: 'main' returnType: LLVMType i32 paramTypes: {  } paramNames: {  }.
+module declareFunction: 'putchar' returnType: LLVMType i32 paramTypes: { LLVMType i32 }.
+b := LLVMIRBuilder new.
+b positionAtEnd: (main appendBlock: 'entry').
+handle := b call: letters returnType: LLVMType ptr args: { LLVMValue i32: $h asInteger }.
+show := [
+        b call: 'putchar' returnType: LLVMType i32 args: {
+			        b load: LLVMType i32 from: (b coroPromise: handle align: 4) align: 4 } ].
+show value.
+b coroResume: handle.
+show value.
+b coroDestroy: handle.
+b ret: (LLVMValue i32: 0).
+module
+```
+
+`opt -O2` lowers coroutines like everything else. Alone their passes are `-passes=""coro-early,cgscc(coro-split),coro-cleanup""`, with coro-elide and coro-annotation-elide to avoid allocations. `LLVMCoroutineLoweringTest` has programs for all ABIs, `LLVMCoroutineWasmTest` runs them as WebAssembly.
 "
 Class {
 	#name : 'LLVMCoroutine',

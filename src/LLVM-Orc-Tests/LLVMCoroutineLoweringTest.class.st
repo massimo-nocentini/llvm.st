@@ -472,6 +472,16 @@ LLVMCoroutineLoweringTest >> testElideSafeCallPutsTheFrameIntoTheCaller [
 	self assert: (self outputWithPasses: (passes copyReplaceAll: '%1' with: ',coro-annotation-elide')) equals: 'alloc 1 free'
 ]
 
+{ #category : 'tests - documentation' }
+LLVMCoroutineLoweringTest >> testExampleOfTheClassComment [
+
+	| parts |
+	parts := LLVMCoroutine comment splitOn: '```'.
+	self assert: (parts size = 3 and: [ parts second beginsWith: 'smalltalk' ]) description: 'No example in the comment'.
+	module := LLVMCoroutine compiler evaluate: (parts second allButFirst: 'smalltalk' size).
+	self assertOutput: 'hi'
+]
+
 { #category : 'tests - switched-resume' }
 LLVMCoroutineLoweringTest >> testFrameAlignment [
 	"The frame holds a variable with an alignment of 64, so the coroutine asks for its alignment."
