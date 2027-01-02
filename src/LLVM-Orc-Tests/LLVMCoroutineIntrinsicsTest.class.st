@@ -767,6 +767,22 @@ LLVMCoroutineIntrinsicsTest >> testHelperSuspendsForTheLastTimeAfterASave [
 	self assert: builder currentBlock name equals: 'coro.trap'
 ]
 
+{ #category : 'tests - helper' }
+LLVMCoroutineIntrinsicsTest >> testHelperYields [
+
+	| coroutine |
+	coroutine := LLVMCoroutine on: builder.
+	coroutine
+		promise: LLVMType i32 align: 4;
+		beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
+	self
+		assert: [ coroutine yield: (function argumentAt: 2) ]
+		emits: #( 'store i32 %n, ptr %promise, align 4'
+			   '%susp.6 = call i8 @llvm.coro.suspend(token none, i1 false)'
+			   'switch i8 %susp.6, label %coro.suspend [' ).
+	self assert: builder currentBlock name equals: 'coro.resume'
+]
+
 { #category : 'tests - types' }
 LLVMCoroutineIntrinsicsTest >> testIntrinsicSuffixOfPointersAndAggregates [
 

@@ -117,9 +117,9 @@ LLVMCoroutineLoweringTest >> defineGenerator [
 	"ptr @generator(i32 n) yields 0 to n - 1 through its promise and then stops at its final suspend."
 
 	^ self defineFunction: 'generator' returning: LLVMType ptr parameters: { LLVMType i32 } do: [ :b :function |
-		  | coroutine promise counter value |
+		  | coroutine counter value |
 		  coroutine := LLVMCoroutine on: b.
-		  promise := coroutine promise: LLVMType i32 align: 4.
+		  coroutine promise: LLVMType i32 align: 4.
 		  counter := b alloca: LLVMType i32 name: 'counter' align: 4.
 		  coroutine beginAllocatingWith: 'allocate' sizeType: LLVMType i64.
 		  b store: (LLVMValue i32: 0) to: counter align: 4.
@@ -128,8 +128,7 @@ LLVMCoroutineLoweringTest >> defineGenerator [
 				  value := b load: LLVMType i32 from: counter align: 4.
 				  b icmp: #slt lhs: value rhs: (function argumentAt: 1) ]
 			  do: [
-				  b store: value to: promise align: 4.
-				  coroutine suspend.
+				  coroutine yield: value.
 				  b store: (b add: value and: (LLVMValue i32: 1)) to: counter align: 4 ].
 		  coroutine
 			  finalSuspend;
@@ -761,8 +760,7 @@ LLVMCoroutineLoweringTest >> testPromiseWithALargeAlignment [
 		      coroutine := LLVMCoroutine on: b.
 		      promise := coroutine promise: LLVMType i32 align: 64.
 		      coroutine beginAllocatingAlignedWith: 'aligned_alloc' sizeType: LLVMType i64.
-		      b store: (function argumentAt: 1) to: promise align: 64.
-		      coroutine suspend.
+		      coroutine yield: (function argumentAt: 1).
 		      b store: (b add: (function argumentAt: 1) and: (LLVMValue i32: 1)) to: promise align: 64.
 		      coroutine
 			      finalSuspend;

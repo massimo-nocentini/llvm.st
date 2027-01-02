@@ -12,8 +12,7 @@ b positionAtEnd: (letters appendBlock: 'entry').
 coroutine := LLVMCoroutine on: b.
 promise := coroutine promise: LLVMType i32 align: 4.
 coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
-b store: (letters argumentAt: 1) to: promise align: 4.
-coroutine suspend.
+coroutine yield: (letters argumentAt: 1).
 b store: (b add: (letters argumentAt: 1) and: (LLVMValue i32: 1)) to: promise align: 4.
 coroutine finalSuspend.
 coroutine endFreeingWith: 'free'.
@@ -326,4 +325,12 @@ LLVMCoroutine >> switch: stateValue resume: aBlock [
 				(0 -> aBlock).
 				(1 -> cleanupBlock) };
 		positionAtEnd: aBlock
+]
+
+{ #category : 'building' }
+LLVMCoroutine >> yield: aValue [
+	"Store the value into the promise, where the caller finds it, and suspend."
+
+	builder store: aValue to: promise align: promiseAlign.
+	self suspend
 ]
