@@ -747,6 +747,20 @@ LLVMCoroutineLoweringTest >> testPatternGenerator [
 		'main: destroy' )
 ]
 
+{ #category : 'tests - patterns' }
+LLVMCoroutineLoweringTest >> testPatternsAnswerValidModules [
+	"The browser evaluates the script when the icon of the method is clicked."
+
+	| scripts |
+	scripts := (LLVMCoroutinePatterns class methods flatCollect: [ :each | each pragmas ]) select: [ :each | each selector = #script: ].
+	self assert: scripts notEmpty.
+	scripts do: [ :each |
+		self assert: each arguments first equals: 'self ' , each method selector , ' inspect'.
+		module := LLVMCoroutinePatterns perform: each method selector.
+		self assert: module name equals: each method selector.
+		self loweredWith: 'verify' ]
+]
+
 { #category : 'tests - pipelines' }
 LLVMCoroutineLoweringTest >> testPipelinesOfTheBuildsLowerCoroutines [
 
