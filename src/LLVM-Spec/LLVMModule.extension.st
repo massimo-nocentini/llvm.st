@@ -39,9 +39,10 @@ LLVMModule >> inspectionCoroutinesContext: aContext [
 
 { #category : '*LLVM-Spec' }
 LLVMModule >> inspectionLLVMIR: aBuilder [
+	"The lines that the coroutine passes will lower are marked."
 
 	<inspectorPresentationOrder: 20 title: 'LLVM IR'>
 	^ (LLVMIRTextStyler newIRCodePresenterOn: aBuilder)
-		  text: (LLVMIRTextStyler style: self printIR);
+		  text: (LLVMIRTextStyler markLinesWith: '@llvm.coro.' in: (LLVMIRTextStyler style: self printIR));
 		  yourself
 ]

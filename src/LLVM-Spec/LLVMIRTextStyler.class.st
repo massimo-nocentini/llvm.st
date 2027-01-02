@@ -97,6 +97,19 @@ LLVMIRTextStyler class >> lightPalette [
 		  yourself
 ]
 
+{ #category : 'styling' }
+LLVMIRTextStyler class >> markLinesWith: aString in: aText [
+	"Give a background to the lines of aText that contain aString."
+
+	| mark start |
+	mark := TextBackgroundColor color: ((Color fromHexString: 'F2A600') alpha: 0.2).
+	start := 1.
+	aText asString linesDo: [ :line |
+		(line includesSubstring: aString) ifTrue: [ aText addAttribute: mark from: start to: start + line size - 1 ].
+		start := start + line size + 1 ].
+	^ aText
+]
+
 { #category : 'presenter factory' }
 LLVMIRTextStyler class >> newIRCodePresenterOn: aPresenter [
 	"Create a consistent read-only, non-wrapping monospace code presenter for LLVM IR across all LLVM-Spec views."
