@@ -419,6 +419,18 @@ LLVMCoroutinePictureTest >> testSavePng [
 		self deny: (self isBlank: form) ]
 ]
 
+{ #category : 'tests - picture' }
+LLVMCoroutinePictureTest >> testSavedPngReplacesALongerFile [
+	"Nothing of the old file stays at the end."
+
+	self directoryDo: [ :directory |
+		| file |
+		file := directory / 'picture.png'.
+		file writeStreamDo: [ :stream | stream nextPutAll: (String new: 200000 withAll: $x) ].
+		self ifCairo: [ (self pictureOf: #( 'main: a' )) savePngTo: file ].
+		self deny: (file binaryReadStreamDo: [ :stream | stream upToEnd last ]) = $x asInteger description: 'The file has the end of the old one' ]
+]
+
 { #category : 'tests - inspector' }
 LLVMCoroutinePictureTest >> testTabOfTheCoroutinesHasTheWholeHeight [
 	"No evaluator under it."

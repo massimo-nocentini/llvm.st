@@ -272,6 +272,7 @@ LLVMCoroutinePicture >> rowOf: anInteger [
 { #category : 'saving' }
 LLVMCoroutinePicture >> savePngTo: aFileReference [
 
+	aFileReference ensureDelete.
 	PNGReadWriter putForm: self canvas asForm onFileNamed: aFileReference fullName
 ]
 
