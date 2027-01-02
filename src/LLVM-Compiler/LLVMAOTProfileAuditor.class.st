@@ -261,6 +261,42 @@ LLVMAOTProfileAuditor >> auditCuratedJSONString: aJSONString minMatchRate: aThre
 		  target: #all
 ]
 
+{ #category : 'private' }
+LLVMAOTProfileAuditor >> auditCuratedMethodsAgainst: profileByKey referencedKeys: referencedKeys [
+
+	LLVMAOTProfileExporter resolveCuratedMethods do: [ :cm |
+		| report |
+		report := LLVMAOTEligibility check: cm.
+		report isEligible ifTrue: [
+			| headerInt headerHex bytecodes key profEntry reasons |
+			curatedCheckedCount := curatedCheckedCount + 1.
+			headerInt := ((cm header bitShift: 3) bitAnd: 16rFFFFFFFFFFFFFFFF) bitOr: 16r8000000000000001.
+			headerHex := self formatHex64: headerInt.
+			bytecodes := ByteArray new: cm endPC - cm initialPC + 1.
+			cm initialPC to: cm endPC do: [ :i |
+				bytecodes at: i - cm initialPC + 1 put: (cm at: i) ].
+			key := headerHex -> bytecodes.
+			profEntry := profileByKey at: key ifAbsent: [ nil ].
+			reasons := profEntry
+				           ifNil: [ { 'missing from profile (curated bytecode/header drifted)' } ]
+				           ifNotNil: [
+					           referencedKeys add: key.
+					           self
+						           compareCuratedBytecodes: bytecodes
+						           withProfileEntry: profEntry
+						           headerInt: headerInt
+						           knownSendLiterals: (LLVMAOTProfileExporter extractKnownSendLiteralsFrom: cm) ].
+			reasons isEmpty ifTrue: [ curatedMatchedCount := curatedMatchedCount + 1 ].
+			self
+				recordMethodNamed: (LLVMAOTProfileExporter methodDisplayNameFor: cm)
+				kind: 'curated'
+				headerOop: headerHex
+				contentHash: report contentHashHex
+				entry: nil
+				profileEntry: profEntry
+				reasons: reasons ] ]
+]
+
 { #category : 'auditing' }
 LLVMAOTProfileAuditor >> auditFileNamed: aFilePath [
 
@@ -319,53 +355,10 @@ LLVMAOTProfileAuditor >> auditJSONString: aJSONString methods: aMethodCollection
 	^ self auditProfile: profile againstExporter: exporter
 ]
 
-{ #category : 'auditing' }
-LLVMAOTProfileAuditor >> auditProfile: aProfileDict againstExporter: anExporter [
+{ #category : 'private' }
+LLVMAOTProfileAuditor >> auditMethodsOf: anExporter against: profileByKey referencedKeys: referencedKeys [
 
-	| methods profileByKey profileEntries referencedKeys |
-	aProfileDict isDictionary ifFalse: [
-		self error: 'AOT profile JSON root must be a JSON object' ].
-	(aProfileDict at: 'format_version' ifAbsent: [
-		 self error: 'AOT profile JSON missing "format_version"' ]) = 1
-		ifFalse: [
-			self error:
-				'Unsupported AOT profile format_version: '
-				, (aProfileDict at: 'format_version') printString ].
-	methods := aProfileDict at: 'methods' ifAbsent: [
-		           self error: 'AOT profile JSON missing "methods" array' ].
-	(methods isCollection and: [ methods isSequenceable and: [ methods isString not ] ]) ifFalse: [
-		self error: 'AOT profile JSON "methods" field must be an array' ].
-
-	matched := OrderedCollection new.
-	drifted := OrderedCollection new.
-	ineligible := OrderedCollection new.
-	unreferenced := OrderedCollection new.
-	includeCurated := false.
-	profileMethodCount := methods size.
-	curatedCheckedCount := 0.
-	curatedMatchedCount := 0.
 	pragmaCheckedCount := anExporter entries size + anExporter skipped size.
-	pragmaMatchedCount := 0.
-
-	profileByKey := Dictionary new.
-	profileEntries := OrderedCollection new.
-	methods do: [ :profEntry |
-		| key |
-		key := self profileEntryKeyFor: profEntry.
-		(profileByKey includesKey: key)
-			ifTrue: [
-				drifted add: (Dictionary new
-						 at: 'name' put: (profEntry at: 'name' ifAbsent: [ '<unnamed>' ]);
-						 at: 'header_oop' put: key key;
-						 at: 'fnv1a_64' put: (profEntry at: 'fnv1a_64' ifAbsent: [ nil ]);
-						 at: 'reason' put: 'duplicate entry in profile';
-						 at: 'entry' put: nil;
-						 at: 'profile_entry' put: profEntry;
-						 yourself) ]
-			ifFalse: [
-				profileByKey at: key put: profEntry.
-				profileEntries add: key -> profEntry ] ].
-
 	anExporter skipped do: [ :assoc |
 		| skipName |
 		skipName := assoc key isCompiledMethod
@@ -376,73 +369,57 @@ LLVMAOTProfileAuditor >> auditProfile: aProfileDict againstExporter: anExporter 
 				 at: 'name' put: skipName;
 				 at: 'reason' put: assoc value;
 				 yourself) ].
-
-	referencedKeys := Set new.
 	anExporter entries do: [ :expEntry |
-		| headerInt headerHex key profEntry |
+		| headerInt key profEntry reasons |
 		headerInt := self parseUint64: (expEntry at: 'header_oop').
-		headerHex := self formatHex64: headerInt.
-		key := headerHex -> (expEntry at: 'bytecodes').
+		key := (self formatHex64: headerInt) -> (expEntry at: 'bytecodes').
 		profEntry := profileByKey at: key ifAbsent: [ nil ].
-		profEntry
-			ifNil: [
-				drifted add: (Dictionary new
-						 at: 'name' put: (expEntry at: 'name');
-						 at: 'header_oop' put: (expEntry at: 'header_oop');
-						 at: 'fnv1a_64' put: (expEntry at: 'fnv1a_64');
-						 at: 'reason' put: 'missing from profile (bytecode/header drifted)';
-						 at: 'entry' put: expEntry;
-						 at: 'profile_entry' put: nil;
-						 yourself) ]
-			ifNotNil: [
-				| reasons |
-				referencedKeys add: key.
-				reasons := self
+		reasons := profEntry
+			           ifNil: [ { 'missing from profile (bytecode/header drifted)' } ]
+			           ifNotNil: [
+				           referencedKeys add: key.
+				           self
 					           compareExportedEntry: expEntry
 					           withProfileEntry: profEntry
-					           headerInt: headerInt.
-				reasons isEmpty
-					ifTrue: [
-						pragmaMatchedCount := pragmaMatchedCount + 1.
-						matched add: (Dictionary new
-								 at: 'name' put: (expEntry at: 'name');
-								 at: 'header_oop' put: (expEntry at: 'header_oop');
-								 at: 'fnv1a_64' put: (expEntry at: 'fnv1a_64');
-								 at: 'entry' put: expEntry;
-								 at: 'profile_entry' put: profEntry;
-								 yourself) ]
-					ifFalse: [
-						drifted add: (Dictionary new
-								 at: 'name' put: (expEntry at: 'name');
-								 at: 'header_oop' put: (expEntry at: 'header_oop');
-								 at: 'fnv1a_64' put: (expEntry at: 'fnv1a_64');
-								 at: 'reason' put: ('; ' join: reasons);
-								 at: 'entry' put: expEntry;
-								 at: 'profile_entry' put: profEntry;
-								 yourself) ] ] ].
+					           headerInt: headerInt ].
+		reasons isEmpty ifTrue: [ pragmaMatchedCount := pragmaMatchedCount + 1 ].
+		self
+			recordMethodNamed: (expEntry at: 'name')
+			kind: 'pragma'
+			headerOop: (expEntry at: 'header_oop')
+			contentHash: (expEntry at: 'fnv1a_64')
+			entry: expEntry
+			profileEntry: profEntry
+			reasons: reasons ]
+]
 
-	profileEntries do: [ :assoc |
-		(referencedKeys includes: assoc key) ifFalse: [
-			unreferenced add: assoc value ] ].
+{ #category : 'auditing' }
+LLVMAOTProfileAuditor >> auditProfile: aProfileDict againstExporter: anExporter [
+
 	^ self
+		  auditProfile: aProfileDict
+		  includeCurated: false
+		  pragmaExporter: anExporter
 ]
 
 { #category : 'auditing' }
 LLVMAOTProfileAuditor >> auditProfile: aProfileDict includeCurated: includeCuratedFlag includePragmas: includePragmas target: aTargetSymbol [
 
-	| methods profileByKey profileEntries referencedKeys |
-	aProfileDict isDictionary ifFalse: [
-		self error: 'AOT profile JSON root must be a JSON object' ].
-	(aProfileDict at: 'format_version' ifAbsent: [
-		 self error: 'AOT profile JSON missing "format_version"' ]) = 1
-		ifFalse: [
-			self error:
-				'Unsupported AOT profile format_version: '
-				, (aProfileDict at: 'format_version') printString ].
-	methods := aProfileDict at: 'methods' ifAbsent: [
-		           self error: 'AOT profile JSON missing "methods" array' ].
-	(methods isCollection and: [ methods isSequenceable and: [ methods isString not ] ]) ifFalse: [
-		self error: 'AOT profile JSON "methods" field must be an array' ].
+	^ self
+		  auditProfile: aProfileDict
+		  includeCurated: includeCuratedFlag
+		  pragmaExporter: (includePragmas ifTrue: [
+				   LLVMAOTProfileExporter
+					   forSystemTarget: aTargetSymbol
+					   sourceTag: 'audit' ])
+]
+
+{ #category : 'auditing' }
+LLVMAOTProfileAuditor >> auditProfile: aProfileDict includeCurated: includeCuratedFlag pragmaExporter: anExporterOrNil [
+	"Audit the curated methods of the image if includeCuratedFlag, and the methods of anExporterOrNil if there is one, against aProfileDict"
+
+	| methods profileByKey referencedKeys |
+	methods := self profileMethodsIn: aProfileDict.
 
 	matched := OrderedCollection new.
 	drifted := OrderedCollection new.
@@ -455,149 +432,18 @@ LLVMAOTProfileAuditor >> auditProfile: aProfileDict includeCurated: includeCurat
 	pragmaCheckedCount := 0.
 	pragmaMatchedCount := 0.
 
-	profileByKey := Dictionary new.
-	profileEntries := OrderedCollection new.
-	methods do: [ :profEntry |
-		| key |
-		key := self profileEntryKeyFor: profEntry.
-		(profileByKey includesKey: key)
-			ifTrue: [
-				drifted add: (Dictionary new
-						 at: 'name' put: (profEntry at: 'name' ifAbsent: [ '<unnamed>' ]);
-						 at: 'header_oop' put: key key;
-						 at: 'fnv1a_64' put: (profEntry at: 'fnv1a_64' ifAbsent: [ nil ]);
-						 at: 'reason' put: 'duplicate entry in profile';
-						 at: 'entry' put: nil;
-						 at: 'profile_entry' put: profEntry;
-						 yourself) ]
-			ifFalse: [
-				profileByKey at: key put: profEntry.
-				profileEntries add: key -> profEntry ] ].
-
+	profileByKey := self indexProfileMethods: methods.
 	referencedKeys := Set new.
-
 	includeCurated ifTrue: [
-		LLVMAOTProfileExporter resolveCuratedMethods do: [ :cm |
-			| report |
-			report := LLVMAOTEligibility check: cm.
-			report isEligible ifTrue: [
-				| headerInt headerHex bytecodes key name expHashHex profEntry |
-				curatedCheckedCount := curatedCheckedCount + 1.
-				headerInt := ((cm header bitShift: 3) bitAnd: 16rFFFFFFFFFFFFFFFF) bitOr: 16r8000000000000001.
-				headerHex := self formatHex64: headerInt.
-				bytecodes := ByteArray new: cm endPC - cm initialPC + 1.
-				cm initialPC to: cm endPC do: [ :i |
-					bytecodes at: i - cm initialPC + 1 put: (cm at: i) ].
-				key := headerHex -> bytecodes.
-				name := LLVMAOTProfileExporter methodDisplayNameFor: cm.
-				expHashHex := report contentHashHex.
-				profEntry := profileByKey at: key ifAbsent: [ nil ].
-				profEntry
-					ifNil: [
-						drifted add: (Dictionary new
-								 at: 'name' put: name;
-								 at: 'kind' put: 'curated';
-								 at: 'header_oop' put: headerHex;
-								 at: 'fnv1a_64' put: expHashHex;
-								 at: 'reason' put: 'missing from profile (curated bytecode/header drifted)';
-								 at: 'entry' put: nil;
-								 at: 'profile_entry' put: nil;
-								 yourself) ]
-					ifNotNil: [
-						| reasons |
-						referencedKeys add: key.
-						reasons := self
-							           compareCuratedBytecodes: bytecodes
-							           withProfileEntry: profEntry
-							           headerInt: headerInt
-							           knownSendLiterals: (LLVMAOTProfileExporter extractKnownSendLiteralsFrom: cm).
-						reasons isEmpty
-							ifTrue: [
-								curatedMatchedCount := curatedMatchedCount + 1.
-								matched add: (Dictionary new
-										 at: 'name' put: name;
-										 at: 'kind' put: 'curated';
-										 at: 'header_oop' put: headerHex;
-										 at: 'fnv1a_64' put: expHashHex;
-										 at: 'entry' put: nil;
-										 at: 'profile_entry' put: profEntry;
-										 yourself) ]
-							ifFalse: [
-								drifted add: (Dictionary new
-										 at: 'name' put: name;
-										 at: 'kind' put: 'curated';
-										 at: 'header_oop' put: headerHex;
-										 at: 'fnv1a_64' put: expHashHex;
-										 at: 'reason' put: ('; ' join: reasons);
-										 at: 'entry' put: nil;
-										 at: 'profile_entry' put: profEntry;
-										 yourself) ] ] ] ] ].
+		self auditCuratedMethodsAgainst: profileByKey referencedKeys: referencedKeys ].
+	anExporterOrNil ifNotNil: [
+		self
+			auditMethodsOf: anExporterOrNil
+			against: profileByKey
+			referencedKeys: referencedKeys ].
 
-	includePragmas ifTrue: [
-		| pragmaExporter |
-		pragmaExporter := LLVMAOTProfileExporter
-			                  forSystemTarget: aTargetSymbol
-			                  sourceTag: 'audit'.
-		pragmaCheckedCount := pragmaExporter entries size + pragmaExporter skipped size.
-		pragmaExporter skipped do: [ :assoc |
-			| skipName |
-			skipName := assoc key isCompiledMethod
-				            ifTrue: [ LLVMAOTProfileExporter methodDisplayNameFor: assoc key ]
-				            ifFalse: [ assoc key asString ].
-			ineligible add: (Dictionary new
-					 at: 'method' put: assoc key;
-					 at: 'name' put: skipName;
-					 at: 'reason' put: assoc value;
-					 yourself) ].
-		pragmaExporter entries do: [ :expEntry |
-			| headerInt headerHex key profEntry |
-			headerInt := self parseUint64: (expEntry at: 'header_oop').
-			headerHex := self formatHex64: headerInt.
-			key := headerHex -> (expEntry at: 'bytecodes').
-			profEntry := profileByKey at: key ifAbsent: [ nil ].
-			profEntry
-				ifNil: [
-					drifted add: (Dictionary new
-							 at: 'name' put: (expEntry at: 'name');
-							 at: 'kind' put: 'pragma';
-							 at: 'header_oop' put: (expEntry at: 'header_oop');
-							 at: 'fnv1a_64' put: (expEntry at: 'fnv1a_64');
-							 at: 'reason' put: 'missing from profile (bytecode/header drifted)';
-							 at: 'entry' put: expEntry;
-							 at: 'profile_entry' put: nil;
-							 yourself) ]
-				ifNotNil: [
-					| reasons |
-					referencedKeys add: key.
-					reasons := self
-						           compareExportedEntry: expEntry
-						           withProfileEntry: profEntry
-						           headerInt: headerInt.
-					reasons isEmpty
-						ifTrue: [
-							pragmaMatchedCount := pragmaMatchedCount + 1.
-							matched add: (Dictionary new
-									 at: 'name' put: (expEntry at: 'name');
-									 at: 'kind' put: 'pragma';
-									 at: 'header_oop' put: (expEntry at: 'header_oop');
-									 at: 'fnv1a_64' put: (expEntry at: 'fnv1a_64');
-									 at: 'entry' put: expEntry;
-									 at: 'profile_entry' put: profEntry;
-									 yourself) ]
-						ifFalse: [
-							drifted add: (Dictionary new
-									 at: 'name' put: (expEntry at: 'name');
-									 at: 'kind' put: 'pragma';
-									 at: 'header_oop' put: (expEntry at: 'header_oop');
-									 at: 'fnv1a_64' put: (expEntry at: 'fnv1a_64');
-									 at: 'reason' put: ('; ' join: reasons);
-									 at: 'entry' put: expEntry;
-									 at: 'profile_entry' put: profEntry;
-									 yourself) ] ] ] ].
-
-	profileEntries do: [ :assoc |
-		(referencedKeys includes: assoc key) ifFalse: [
-			unreferenced add: assoc value ] ].
+	profileByKey keysAndValuesDo: [ :key :profEntry |
+		(referencedKeys includes: key) ifFalse: [ unreferenced add: profEntry ] ].
 	^ self
 ]
 
@@ -803,6 +649,29 @@ LLVMAOTProfileAuditor >> includeCurated [
 	^ includeCurated
 ]
 
+{ #category : 'private' }
+LLVMAOTProfileAuditor >> indexProfileMethods: profileMethods [
+	"Answer the profile entries by key, in the order of the profile, and record each entry whose key is already there as drifted"
+
+	| profileByKey |
+	profileByKey := OrderedDictionary new.
+	profileMethods do: [ :profEntry |
+		| key |
+		key := self profileEntryKeyFor: profEntry.
+		(profileByKey includesKey: key)
+			ifTrue: [
+				drifted add: (Dictionary new
+						 at: 'name' put: (profEntry at: 'name' ifAbsent: [ '<unnamed>' ]);
+						 at: 'header_oop' put: key key;
+						 at: 'fnv1a_64' put: (profEntry at: 'fnv1a_64' ifAbsent: [ nil ]);
+						 at: 'reason' put: 'duplicate entry in profile';
+						 at: 'entry' put: nil;
+						 at: 'profile_entry' put: profEntry;
+						 yourself) ]
+			ifFalse: [ profileByKey at: key put: profEntry ] ].
+	^ profileByKey
+]
+
 { #category : 'accessing' }
 LLVMAOTProfileAuditor >> ineligible [
 
@@ -871,6 +740,43 @@ LLVMAOTProfileAuditor >> normalizedAotTargetFor: anEntryDict [
 	raw := anEntryDict at: 'aot_target'.
 	raw isString ifFalse: [ ^ '<invalid:' , raw printString , '>' ].
 	^ raw asString
+]
+
+{ #category : 'private' }
+LLVMAOTProfileAuditor >> profileMethodsIn: aProfileDict [
+
+	| methods |
+	aProfileDict isDictionary ifFalse: [
+		self error: 'AOT profile JSON root must be a JSON object' ].
+	(aProfileDict at: 'format_version' ifAbsent: [
+		 self error: 'AOT profile JSON missing "format_version"' ]) = 1
+		ifFalse: [
+			self error:
+				'Unsupported AOT profile format_version: '
+				, (aProfileDict at: 'format_version') printString ].
+	methods := aProfileDict at: 'methods' ifAbsent: [
+		           self error: 'AOT profile JSON missing "methods" array' ].
+	(methods isCollection and: [ methods isSequenceable and: [ methods isString not ] ]) ifFalse: [
+		self error: 'AOT profile JSON "methods" field must be an array' ].
+	^ methods
+]
+
+{ #category : 'private' }
+LLVMAOTProfileAuditor >> recordMethodNamed: aName kind: aKind headerOop: aHeader contentHash: aHash entry: expEntry profileEntry: profEntry reasons: reasons [
+	"Record a method of the image as matched, or as drifted if there are reasons"
+
+	| record |
+	record := Dictionary new
+		          at: 'name' put: aName;
+		          at: 'kind' put: aKind;
+		          at: 'header_oop' put: aHeader;
+		          at: 'fnv1a_64' put: aHash;
+		          at: 'entry' put: expEntry;
+		          at: 'profile_entry' put: profEntry;
+		          yourself.
+	reasons isEmpty ifTrue: [ ^ matched add: record ].
+	record at: 'reason' put: ('; ' join: reasons).
+	drifted add: record
 ]
 
 { #category : 'private' }

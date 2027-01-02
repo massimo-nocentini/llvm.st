@@ -596,6 +596,34 @@ LLVMAOTProfileAuditorTest >> testPostInlineSelfHelperEditDrift [
 ]
 
 { #category : 'tests' }
+LLVMAOTProfileAuditorTest >> testRecordsOfAMethodAuditTellTheirKind [
+	"An audit of explicit methods labels its matched and drifted records 'pragma', as the audit of curated and pragma methods does"
+
+	| cls methods json auditor |
+	LLVMCompiler install.
+	cls := self newNamedSubclassOf: Object named: #LLVMAOTAuditKindFixture.
+	cls compile: 'addOne: x
+	<llvmAot>
+	^ x + 1'.
+	cls compile: 'addTwo: x
+	<llvmAot>
+	^ x + 2'.
+	methods := { cls >> #addOne:. cls >> #addTwo: }.
+	json := (LLVMAOTProfileExporter
+		         forMethods: { cls >> #addOne: }
+		         target: #all
+		         sourceTag: 'kind-test') toJSONString.
+
+	auditor := LLVMAOTProfileAuditor auditJSONString: json methods: methods target: #all.
+	self
+		assert: (auditor matched collect: [ :each | (each at: 'name') -> (each at: 'kind' ifAbsent: [ nil ]) ]) asArray
+		equals: { 'LLVMAOTAuditKindFixture>>#addOne:' -> 'pragma' }.
+	self
+		assert: (auditor drifted collect: [ :each | (each at: 'name') -> (each at: 'kind' ifAbsent: [ nil ]) ]) asArray
+		equals: { 'LLVMAOTAuditKindFixture>>#addTwo:' -> 'pragma' }
+]
+
+{ #category : 'tests' }
 LLVMAOTProfileAuditorTest >> testSpecializationLoopHintAndHashDrift [
 	"Changing <llvmAotUnroll:>, <llvmAotType:as:>, <llvmAotVectorize>, <llvmAot:> target, or corrupting fnv1a_64 is detected as drift even when bytecodes are identical"
 
