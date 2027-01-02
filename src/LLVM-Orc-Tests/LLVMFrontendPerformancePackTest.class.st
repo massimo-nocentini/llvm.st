@@ -2323,3 +2323,41 @@ LLVMFrontendPerformancePackTest >> testPushCharacterIsExtendedByExtendB [
 	engine compileAndInstall: method.
 	self assert: (cls new loop: 10) equals: (Character value: 300)
 ]
+
+{ #category : 'tests' }
+LLVMFrontendPerformancePackTest >> testLeafPrimitivesSentFromNativeCode [
+	"`class` is answered by the send probe, other primitives without allocation by a short path in the VM. All must answer and fail as in the interpreter."
+
+	| cls sources inputs ir expected |
+	cls := self newTempClassNamed: #LLVMLeafPrimFixture slots: #( x ).
+	sources := {
+		           (#opClass: -> 'class').
+		           (#opSize: -> 'basicSize').
+		           (#opHash: -> 'identityHash').
+		           (#opTruncated: -> 'truncated').
+		           (#opInteger: -> 'asInteger').
+		           (#opCharacter: -> 'asCharacter') }.
+	sources do: [ :each | cls compile: each key , ' x ^ x ' , each value ].
+	inputs := {
+		          5. -3. 0. SmallInteger maxVal. SmallInteger maxVal + 1. 1114111. 1 << 30.
+		          2.5. -2.5. 1.0e17. 1.0e300. 1.0e-300. Float nan. Float infinity. (1 / 3).
+		          $a. (Character value: 300). nil. true. Object. Object class. Object new.
+		          'abc'. #abc. 'abc' asWideString. #( 1 2 ). (Array new: 300). #[ 1 2 3 ]. (1 to: 3).
+		          (WordArray new: 3). (DoubleByteArray new: 5). (OrderedCollection new). (Bag new).
+		          (Object >> #printString). [ :a | a ]. thisContext. (3 @ 4). Smalltalk. cls new }.
+	expected := sources collect: [ :each |
+		            inputs collect: [ :in | [ cls new perform: each key with: in ] on: Error do: [ :e | e class ] ] ].
+	ir := (LLVMAOTSliceLowering lowerMethod: cls >> #opClass: layout: LLVMTargetLayout defaultOffline) irString.
+	self assert: (ir includesSubstring: 'do_class').
+	LLVMOrcEngine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
+	engine enable.
+	sources withIndexDo: [ :each :i |
+		| installed |
+		installed := engine compileAndInstall: cls >> each key.
+		3 timesRepeat: [
+			inputs withIndexDo: [ :in :k |
+				| result |
+				result := [ cls new perform: each key with: in ] on: Error do: [ :e | e class ].
+				self assert: result equals: ((expected at: i) at: k) ] ].
+		self assert: installed hits > 0 ]
+]

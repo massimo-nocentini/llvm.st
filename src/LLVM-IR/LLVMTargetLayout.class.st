@@ -630,6 +630,13 @@ LLVMTargetLayout >> offFreeStartPtr [
 ]
 
 { #category : 'accessing' }
+LLVMTargetLayout >> offHiddenRoots [
+	"The object whose first fields are the pages of the class table."
+
+	^ 48
+]
+
+{ #category : 'accessing' }
 LLVMTargetLayout >> offMethodCache [
 
 	^ offMethodCache

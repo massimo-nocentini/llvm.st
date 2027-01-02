@@ -2450,13 +2450,32 @@ LLVMAOTArithmeticAndSendEmitter >> emitAotEpochChangedBailIn: probeFn args: args
 { #category : 'private - send probe helper' }
 LLVMAOTArithmeticAndSendEmitter >> emitSendProbePrimIn: probeFn args: args ent: ent rcvr: rcvr pf: pf primBlock: primBlk [
 
-	| b quickBlk chkPfclBlk cPrimBlk |
+	| b quickBlk chkClassBlk classBlk chkPfclBlk cPrimBlk |
 	b := self builder.
 	b positionAtEnd: primBlk.
 	quickBlk := probeFn appendBlock: 'do_quick'.
+	chkClassBlk := probeFn appendBlock: 'chk_class'.
+	classBlk := probeFn appendBlock: 'do_class'.
 	chkPfclBlk := probeFn appendBlock: 'chk_pfcl'.
 	cPrimBlk := probeFn appendBlock: 'c_prim'.
-	b condBr: (b icmp: #ule lhs: pf rhs: (LLVMValue i64: 519)) then: quickBlk else: chkPfclBlk.
+	b condBr: (b icmp: #ule lhs: pf rhs: (LLVMValue i64: 519)) then: quickBlk else: chkClassBlk.
+
+	b positionAtEnd: chkClassBlk.
+	b
+		condBr: (b
+				 and: (b
+						  icmp: #eq
+						  lhs: pf
+						  rhs: (b
+								   load: LLVMType i64
+								   from: (b gepI8: (args at: 1) offset: self targetLayout offPrimClass)
+								   align: 8
+								   tbaa: self module tbaaVmHotStateId))
+				 and: (b icmp: #eq lhs: (args at: 8) rhs: (LLVMValue i32: 0)))
+		then: classBlk
+		else: chkPfclBlk.
+	b positionAtEnd: classBlk.
+	self emitClassPrimResultIn: args.
 
 	self
 		emitQuickPrimIn: probeFn
@@ -2473,6 +2492,28 @@ LLVMAOTArithmeticAndSendEmitter >> emitSendProbePrimIn: probeFn args: args ent: 
 		chkPfclBlock: chkPfclBlk
 		cPrimBlock: cPrimBlk.
 	self emitCPrimCallIn: probeFn args: args ent: ent cPrimBlock: cPrimBlk
+]
+
+{ #category : 'private - send probe helper' }
+LLVMAOTArithmeticAndSendEmitter >> emitClassPrimResultIn: args [
+	"The class tag of a send is the index in the class table, for immediates too."
+
+	| b ctag roots page |
+	b := self builder.
+	ctag := b zext: (args at: 7) to: LLVMType i64.
+	roots := b
+		         load: LLVMType ptr
+		         from: (b gepI8: (args at: 1) offset: self targetLayout offHiddenRoots)
+		         align: 8
+		         tbaa: self module tbaaVmHotStateId.
+	page := b
+		        load: LLVMType ptr
+		        from: (b gepTyped: LLVMType i64 ptr: (b gepI8: roots offset: 8) index: (b lshr: ctag by: (LLVMValue i64: 10)))
+		        align: 8.
+	b ret: (b
+			 load: LLVMType i64
+			 from: (b gepTyped: LLVMType i64 ptr: (b gepI8: page offset: 8) index: (b and: ctag and: (LLVMValue i64: 1023)))
+			 align: 8)
 ]
 
 { #category : 'private - send probe helper' }
