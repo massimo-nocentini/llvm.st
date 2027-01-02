@@ -3,7 +3,7 @@ I test Milestone M5 Pass 3 AOT numeric array specializations (`#Float32Array`, `
 
 I also provide a reusable pure-Smalltalk kernel corpus (`corpusKernelSources`) covering all 4 vectorizable Spur64 array types (`Float32Array`, `Float64Array`, `WordArray`, `ByteArray`) with reference equivalence tests across scalar-tail, vector-aligned, multi-chunk (>256 elements), aliased, and mismatched-length (`SubscriptOutOfBounds`) inputs plus IEEE-754, division-by-zero (`ZeroDivide`), out-of-range scalar, and unsigned 32-bit boundary values.
 
-Note on execution mode: running the corpus equivalence tests on a stock VM validates the reference Smalltalk kernels and edge-case semantics; compiling `corpusKernelSources` into a Pass 3 AOT VM (`extract_aot_profile.py` + `lower_pass3_aot.py`) exercises the strip-mined SIMD path against the exact same reference assertions.
+Note on execution mode: running the corpus equivalence tests on a stock VM validates the reference Smalltalk kernels and edge-case semantics; compiling `corpusKernelSources` into a Pass 3 AOT VM (`scripts/compile-aot-profile.sh`) exercises the strip-mined SIMD path against the exact same reference assertions.
 "
 Class {
 	#name : 'LLVMAOTVectorizationTest',

@@ -1,5 +1,5 @@
 "
-I test `LLVMAOTEligibility` and `LLVMCompiler class>>#aotEligibilityFor:` against the exact Pass 3 Offline Whole-Method AOT validation rules of `pharo-vm` (`extract_aot_profile.py` / `lower_pass3_aot.py`).
+I test `LLVMAOTEligibility` and `LLVMCompiler class>>#aotEligibilityFor:` against the exact Pass 3 Offline Whole-Method AOT validation rules of `pharo-vm` (`LLVMAOTProfileCompiler`).
 "
 Class {
 	#name : 'LLVMAOTEligibilityTest',
@@ -64,7 +64,7 @@ LLVMAOTEligibilityTest >> testContentHashIsDeterministic64BitFNV1a [
 	self assert: repA contentHashHex size equals: 18.
 	self assert: (repA contentHashHex beginsWith: '0x').
 
-	"Exact fixed test vector verified against pharo-vm/src/llvmir/tools/extract_aot_profile.py fnv1a_64"
+	"Exact fixed test vector of the former Python tool extract_aot_profile.py"
 	self
 		assert: (LLVMAOTEligibility
 				 fnv1a64ForHeaderOop: 16r8000000000020009
@@ -275,7 +275,7 @@ LLVMAOTEligibilityTest >> testExtendedSendWithEightOrMoreArgumentsIsEligible [
 	self assert: rep10 reasons isEmpty.
 	self assert: rep10 maxStackDepth equals: 11.
 
-	"Out-of-range extB (< 0 or > 31) on op 234 MUST be rejected (matching extract_aot_profile.py)"
+	"Out-of-range extB (< 0 or > 31) on op 234 MUST be rejected (as LLVMAOTProfileCompiler does)"
 	negCheck := LLVMAOTEligibility new.
 	negCheck decodeBytecodes: #[ 76 64 225 255 234 0 92 ].
 	self deny: negCheck isEligible.
