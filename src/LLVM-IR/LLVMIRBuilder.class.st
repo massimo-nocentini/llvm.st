@@ -57,6 +57,24 @@ LLVMIRBuilder >> address32: aBoolean [
 	address32 := aBoolean == true
 ]
 
+{ #category : 'calls' }
+LLVMIRBuilder >> callIndirect: fnPtrValue callingConv: aStringOrNil returnType: aReturnType paramTypes: aParamTypesArray args: argsArray name: prefixString [
+
+	| fnType |
+	aParamTypesArray size = argsArray size ifFalse: [
+		self error:
+			'callIndirect: paramTypes count (' , aParamTypesArray size asString
+			, ') does not match args count (' , argsArray size asString , ')' ].
+	fnType := LLVMType functionReturning: aReturnType params: aParamTypesArray.
+	^ self
+		  emitCallTarget: fnPtrValue irOperand
+		  callingConv: aStringOrNil
+		  signatureType: fnType
+		  returnType: aReturnType
+		  args: argsArray
+		  name: prefixString
+]
+
 { #category : 'private' }
 LLVMIRBuilder >> callVariadicIntrinsic: aName fixedParamTypes: types returnType: aType args: args name: aPrefix [
 
@@ -1376,16 +1394,11 @@ LLVMIRBuilder >> callIndirect: fnPtrValue returnType: aReturnType paramTypes: aP
 { #category : 'calls' }
 LLVMIRBuilder >> callIndirect: fnPtrValue returnType: aReturnType paramTypes: aParamTypesArray args: argsArray name: prefixString [
 
-	| fnType |
-	aParamTypesArray size = argsArray size ifFalse: [
-		self error:
-			'callIndirect: paramTypes count (' , aParamTypesArray size asString
-			, ') does not match args count (' , argsArray size asString , ')' ].
-	fnType := LLVMType functionReturning: aReturnType params: aParamTypesArray.
 	^ self
-		  emitCallTarget: fnPtrValue irOperand
-		  signatureType: fnType
+		  callIndirect: fnPtrValue
+		  callingConv: nil
 		  returnType: aReturnType
+		  paramTypes: aParamTypesArray
 		  args: argsArray
 		  name: prefixString
 ]

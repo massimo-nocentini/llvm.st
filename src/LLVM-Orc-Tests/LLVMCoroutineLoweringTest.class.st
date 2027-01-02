@@ -81,6 +81,22 @@ LLVMCoroutineLoweringTest >> defineAsker [
 ]
 
 { #category : 'helpers - modules' }
+LLVMCoroutineLoweringTest >> defineAsyncParts [
+	"The functions of an async context { ptr resume, i32 value } of 16 bytes: @identity as projection, and @park, which
+	keeps a resume function in the context. All but the projection are swifttailcc."
+
+	self defineFunction: 'identity' returning: LLVMType ptr parameters: { LLVMType ptr } do: [ :b :function |
+		b ret: (function argumentAt: 1) ].
+	(self defineFunction: 'park' returning: LLVMType void parameters: { LLVMType ptr. LLVMType ptr } do: [ :b :function |
+		 b
+			 store: (function argumentAt: 1) to: (function argumentAt: 2) align: 8;
+			 retVoid ]) callingConv: 'swifttailcc'.
+	(self defineFunction: 'finish' returning: LLVMType void parameters: { LLVMType ptr } do: [ :b |
+		 self print: 'finish' on: b.
+		 b retVoid ]) callingConv: 'swifttailcc'
+]
+
+{ #category : 'helpers - modules' }
 LLVMCoroutineLoweringTest >> defineFunction: aName returning: aType parameters: types do: aBlock [
 	"The block gets the builder at the first block of the new function, and the function."
 
@@ -219,6 +235,58 @@ LLVMCoroutineLoweringTest >> tearDown [
 
 	directory ifNotNil: [ directory ensureDeleteAll ].
 	super tearDown
+]
+
+{ #category : 'tests - async' }
+LLVMCoroutineLoweringTest >> testAsyncCoroutineRuns [
+
+	| pointer worker valueOf |
+	self defineAsyncParts.
+	pointer := module addAsyncFunctionPointerNamed: 'worker.pointer' for: 'worker' contextSize: 16.
+	valueOf := [ :b :context | b load: LLVMType i32 from: (b gepI8: context offset: 8) align: 8 ].
+	"Prints the value that it finds in its context, parks, and prints the sum with the value of then."
+	worker := module defineFunction: 'worker' returnType: LLVMType void paramTypes: { LLVMType ptr } paramNames: #( 'context' ).
+	worker callingConv: 'swifttailcc'.
+	LLVMIRBuilder new in: [ :b |
+		| handle first resume resumed second |
+		b positionAtEnd: (worker appendBlock: 'entry').
+		handle := b
+			          coroBegin: (b coroIdAsync: (worker argumentAt: 1) align: 16 functionPointer: pointer size: 16)
+			          memory: nil.
+		first := valueOf value: b value: (worker argumentAt: 1).
+		self print: first on: b.
+		resume := b coroAsyncResume.
+		resumed := b
+			           coroSuspendAsync: resume
+			           projection: 'identity'
+			           tailCall: 'park'
+			           args: { resume. worker argumentAt: 1 }
+			           resumedWith: { LLVMType ptr }
+			           contextIndex: 0.
+		second := valueOf value: b value: (b extractValue: resumed index: 0).
+		self print: (b add: first and: second) on: b.
+		b
+			coroEndAsync: handle unwind: false tailCall: 'finish' args: { b extractValue: resumed index: 0 };
+			unreachable ].
+	self defineMain: [ :b |
+		| size context call |
+		size := b load: LLVMType i32 from: (b gepI8: pointer offset: 4) align: 4.
+		self print: (b zext: (b icmp: #ugt lhs: size rhs: (LLVMValue i32: 16)) to: LLVMType i32) on: b.
+		module declareFunction: 'malloc' returnType: LLVMType ptr paramTypes: { LLVMType i64 }.
+		context := b call: 'malloc' returnType: LLVMType ptr args: { b zext: size to: LLVMType i64 }.
+		call := [ :target :value |
+		        b store: (LLVMValue i32: value) to: (b gepI8: context offset: 8) align: 8.
+		        b
+			        callIndirect: target
+			        callingConv: 'swifttailcc'
+			        returnType: LLVMType void
+			        paramTypes: { LLVMType ptr }
+			        args: { context }
+			        name: '' ].
+		call value: (b coroPrepareAsync: worker) value: 5.
+		self print: 'parked' on: b.
+		call value: (b load: LLVMType ptr from: context align: 8) value: 7 ].
+	self assertOutput: '1 5 parked 12 finish'
 ]
 
 { #category : 'tests - switched-resume' }
