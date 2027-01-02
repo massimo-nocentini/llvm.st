@@ -597,7 +597,9 @@ LLVMCoroutineLoweringTest >> testFrameAlignment [
 		variable := b alloca: LLVMType i32 name: 'variable' align: 64.
 		size := b coroSize: LLVMType i64.
 		self print: (b coroAlign: LLVMType i32) on: b.
-		module declareFunction: 'aligned_alloc' returnType: LLVMType ptr paramTypes: { LLVMType i64. LLVMType i64 }.
+		module
+			declareFunction: 'aligned_alloc' returnType: LLVMType ptr paramTypes: { LLVMType i64. LLVMType i64 };
+			declareFunction: 'free' returnType: LLVMType void paramTypes: { LLVMType ptr }.
 		handle := b
 			          coroBegin: id
 			          memory: (b call: 'aligned_alloc' returnType: LLVMType ptr args: { b coroAlign: LLVMType i64. size }).
@@ -612,7 +614,7 @@ LLVMCoroutineLoweringTest >> testFrameAlignment [
 		b
 			br: cleanup;
 			positionAtEnd: cleanup;
-			coroFree: id frame: handle;
+			call: 'free' returnType: LLVMType void args: { b coroFree: id frame: handle };
 			br: suspend;
 			positionAtEnd: suspend;
 			coroEnd: handle unwind: false;

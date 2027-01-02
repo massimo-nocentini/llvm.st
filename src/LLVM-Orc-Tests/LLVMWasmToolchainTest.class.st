@@ -25,6 +25,12 @@ LLVMWasmToolchainTest >> callMallocOn: b [
 ]
 
 { #category : 'helpers' }
+LLVMWasmToolchainTest >> freeBlock: block on: b [
+
+	b call: 'free' returnType: LLVMType void args: { block }
+]
+
+{ #category : 'helpers' }
 LLVMWasmToolchainTest >> newToolchain [
 
 	^ LLVMWasmToolchain new
@@ -48,10 +54,22 @@ LLVMWasmToolchainTest >> testMemoryOfMallocIsNotZero [
 	module := self programDoing: [ :b |
 		          | block |
 		          block := self callMallocOn: b.
-		          b
-			          printLine: '%d' with: { b loadVolatile: LLVMType i32 from: block align: 4 };
-			          call: 'free' returnType: LLVMType void args: { block } ].
+		          b printLine: '%d' with: { b loadVolatile: LLVMType i32 from: block align: 4 }.
+		          self freeBlock: block on: b ].
 	self deny: (toolchain outputOf: module passes: toolchain coroutinePasses) equals: '0' , String lf
+]
+
+{ #category : 'tests - running' }
+LLVMWasmToolchainTest >> testMemoryThatIsFreedTwiceIsAnError [
+	"Such as the frame of a coroutine that is destroyed twice. free accepts a null pointer."
+
+	self
+		shouldRun: (self programDoing: [ :b |
+				 | block |
+				 block := self callMallocOn: b.
+				 b loadVolatile: LLVMType i32 from: block align: 4.
+				 { LLVMValue nullPtr. block. block } do: [ :each | self freeBlock: each on: b ] ])
+		failWith: 'failed with exit code 1: free of a block that is not in use'
 ]
 
 { #category : 'tests - running' }

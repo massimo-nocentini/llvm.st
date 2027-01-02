@@ -76,9 +76,11 @@ LLVMWasmToolchain >> programCommand [
 
 { #category : 'private' }
 LLVMWasmToolchain >> script [
-	"The functions of the C library that the programs import. A size is an i64, which is a BigInt here."
+	"The functions of the C library that the programs import. A size is an i64, which is a BigInt here. A program that frees
+	a block twice, or not at all, ends with an error."
 
 	^ 'const fs = require("fs");
+const blocks = new Set();
 let memory, top;
 const print = (text) => fs.writeSync(1, text);
 const read = (from) => {
@@ -90,10 +92,10 @@ const allocate = (align, size) => {
   top = at + Number(size);
   while (top > memory.buffer.byteLength) memory.grow(1);
   new Uint8Array(memory.buffer, at, Number(size)).fill(0xA5);
+  blocks.add(at);
   return at;
 };
 const fail = (text) => { console.error(text); process.exit(1); };
-const blocks = new Set();
 const env = {
   printf: (format, args) => {
     const numbers = new DataView(memory.buffer, args);
@@ -103,9 +105,9 @@ const env = {
   },
   puts: (at) => { print(read(at) + "\n"); return 0; },
   putchar: (code) => { print(String.fromCharCode(code)); return code; },
-  malloc: (size) => { const at = allocate(16, size); blocks.add(at); return at; },
+  malloc: (size) => allocate(16, size),
   aligned_alloc: (align, size) => allocate(Number(align), size),
-  free: (at) => { blocks.delete(at); },
+  free: (at) => { if (at !== 0 && !blocks.delete(at)) fail("free of a block that is not in use"); },
   exit: () => process.exit(0)
 };
 const program = new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync("program.wasm")), { env });
