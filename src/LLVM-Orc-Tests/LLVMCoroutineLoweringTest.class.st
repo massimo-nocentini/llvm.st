@@ -676,6 +676,20 @@ LLVMCoroutineLoweringTest >> testGeneratorRuns [
 	self assertOutput: 'alloc 0 1 2 0 1 free end' optimized: '0 1 2 0 1 end'
 ]
 
+{ #category : 'tests - lowering' }
+LLVMCoroutineLoweringTest >> testLargestAlignmentOfAPromise [
+	"The promise comes after the handle. With the next power of two LLVM puts it before the handle."
+
+	| offsets |
+	self defineFunction: 'there' returning: LLVMType ptr parameters: { LLVMType ptr } do: [ :b :function |
+		b ret: (b coroPromise: (function argumentAt: 1) align: 1073741824) ].
+	self defineFunction: 'back' returning: LLVMType ptr parameters: { LLVMType ptr } do: [ :b :function |
+		b ret: (b coroHandleFromPromise: (function argumentAt: 1) align: 1073741824) ].
+	offsets := #( 'there' 'back' ) collect: [ :each |
+		           ((self linesOf: each in: self lowered) detect: [ :line | line includesSubstring: 'getelementptr' ]) substrings last ].
+	self assert: offsets equals: #( '1073741824' '-1073741824' )
+]
+
 { #category : 'tests - helpers' }
 LLVMCoroutineLoweringTest >> testLinesOfAFunction [
 
