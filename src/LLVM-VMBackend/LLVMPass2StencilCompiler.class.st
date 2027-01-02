@@ -7,7 +7,7 @@ stencil LLVM IR with:
 - 6 pinned VM registers (`ghccc` on `x86_64`, `preserve_nonecc` on `aarch64`);
 - zero C ABI calls inside stencils (every cold path `musttail`s a thunk hole);
 - zero raw Spur64 heap oops inside RX code pages (strict W^X);
-- constant FP-offset temp access, constant-nargs RSB fast returns, 2-way PIC sends,
+- constant FP-offset temp access, constant-nargs RSB fast returns, 4-way PIC sends,
   and hot fused superinstructions;
 - optional delegation to `LLVMPass2SpecializedStencils` when loaded for specialized
   prologues, fast/cold split companions, NLRs, and remote-temp stencils.
