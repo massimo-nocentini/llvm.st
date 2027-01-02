@@ -130,15 +130,16 @@ LLVMModule >> addAotSpeculativeEpoch: anEpochInteger [
 
 { #category : 'coroutines' }
 LLVMModule >> addAsyncFunctionPointerNamed: aGlobalName for: aFunctionOrName contextSize: bytesInteger [
-	"Define the constant that stands for an async coroutine, and answer it: the distance from itself to the function, and
-	the size of the async context. Coroutine splitting adds the size of the frame to that, so a caller reads it from here."
+	"Define the variable that stands for an async coroutine, and answer it: the distance from itself to the function, and
+	the size of the async context. Coroutine splitting adds the size of the frame to that, so a caller reads it from here.
+	It is no constant, or LLVM would fold such a load to the size from before the splitting."
 
 	| function pointer |
 	function := LLVMValue
 		            global: (aFunctionOrName isString ifTrue: [ aFunctionOrName ] ifFalse: [ aFunctionOrName name ])
 		            type: LLVMType ptr.
 	pointer := LLVMValue global: aGlobalName type: LLVMType ptr.
-	self addRawGlobalLine: pointer irOperand , ' = constant <{ i32, i32 }> <{ i32 trunc (i64 sub (i64 ptrtoint (ptr ' , function irOperand
+	self addRawGlobalLine: pointer irOperand , ' = global <{ i32, i32 }> <{ i32 trunc (i64 sub (i64 ptrtoint (ptr ' , function irOperand
 		, ' to i64), i64 ptrtoint (ptr ' , pointer irOperand , ' to i64)) to i32), i32 ' , bytesInteger asString , ' }>'.
 	^ pointer
 ]
@@ -237,7 +238,7 @@ LLVMModule >> addDwarfFileNamed: filenameString directory: directoryString [
 { #category : 'coroutines' }
 LLVMModule >> definesAsyncFunctionPointer: aGlobal [
 
-	^ globals anySatisfy: [ :each | each beginsWith: aGlobal irOperand , ' = constant <{ i32, i32 }> ' ]
+	^ globals anySatisfy: [ :each | each beginsWith: aGlobal irOperand , ' = global <{ i32, i32 }> ' ]
 ]
 
 { #category : 'metadata - dwarf' }
