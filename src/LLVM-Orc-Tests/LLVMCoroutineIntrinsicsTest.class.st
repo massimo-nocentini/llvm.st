@@ -653,6 +653,15 @@ LLVMCoroutineIntrinsicsTest >> testCoroSuspendRetconAnswersTheResumeValues [
 ]
 
 { #category : 'tests - helper' }
+LLVMCoroutineIntrinsicsTest >> testHelperRefusesAPromiseAfterTheBegin [
+
+	| coroutine |
+	coroutine := LLVMCoroutine on: builder.
+	coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
+	self should: [ coroutine promise: LLVMType i32 align: 4 ] refuseWith: 'The promise must come before the message that begins the coroutine'
+]
+
+{ #category : 'tests - helper' }
 LLVMCoroutineIntrinsicsTest >> testHelperRefusesAPromiseThatMallocCannotAlign [
 
 	| coroutine |
