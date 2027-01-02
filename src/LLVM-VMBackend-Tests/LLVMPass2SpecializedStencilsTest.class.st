@@ -156,6 +156,71 @@ LLVMPass2SpecializedStencilsTest >> testArithmeticAndCollectionSplitStencils [
 ]
 
 { #category : 'tests' }
+LLVMPass2SpecializedStencilsTest >> testByteAccessInTheColdStencilsStopsAtTheLastByte [
+	"An object of n bytes has the indexes 1 to n. Any other index is left to the interpreter, with the stack as it was."
+
+	#( 'x86_64' 'aarch64' ) do: [ :target |
+		| ir |
+		ir := self emittedIrForTarget: target.
+		#( 1 5 8 2045 ) do: [ :bytes |
+			#( 50 52 ) do: [ :classIndex |
+				| slots format element |
+				slots := bytes + 7 // 8.
+				format := 16 + (slots * 8 - bytes).
+				element := [ :byte |
+					           classIndex = 52
+						           ifTrue: [ byte * 8 + 2 ]
+						           ifFalse: [ self smallIntegerOop: byte ] ].
+				{ 0. 1. bytes. (bytes + 1). -1 } do: [ :index |
+					#( 'send_at_cold_s1' 'send_at_put_cold_s1' 'send_at_put_pop_cold_s1' ) do: [ :name |
+						| isPut isInside stack machine found |
+						isPut := name includesSubstring: '_put_'.
+						isInside := index between: 1 and: bytes.
+						stack := {
+							         (self smallIntegerOop: index).
+							         16r9008 }.
+						isPut ifTrue: [ stack := { element value: 200 } , stack ].
+						machine := self
+							           run: name
+							           in: ir
+							           stack: stack , #( 1001 )
+							           prepare: [ :m |
+								           self prepareObjectAt: 16r9008 classIndex: classIndex format: format slots: slots on: m.
+								           m integerAt: 16r9010 + index - 1 size: 1 put: 99 ].
+						found := {
+							         machine target.
+							         (machine stackFrom: machine arguments third).
+							         machine arguments fifth.
+							         (machine integerAt: 16r9010 + index - 1 size: 1) }.
+						self
+							assert: { name. bytes. index. found } printString
+							equals: {
+									name.
+									bytes.
+									index.
+									(isInside
+										 ifTrue: [
+											 {
+												 '@__vm_hole_fallthrough'.
+												 #( 1001 ).
+												 ((name includesSubstring: '_pop_')
+													  ifTrue: [ #poison ]
+													  ifFalse: [
+														  element value: (isPut
+																   ifTrue: [ 200 ]
+																   ifFalse: [ 99 ]) ]).
+												 (isPut
+													  ifTrue: [ 200 ]
+													  ifFalse: [ 99 ]) } ]
+										 ifFalse: [
+											 {
+												 '@__vm_hole_thunk_generic_s1'.
+												 (stack allButFirst , #( 1001 )).
+												 stack first.
+												 99 } ]) } printString ] ] ] ] ]
+]
+
+{ #category : 'tests' }
 LLVMPass2SpecializedStencilsTest >> testCallingConventionsAndSignatures [
 
 	#(
