@@ -7,7 +7,6 @@ Class {
 	#instVars : [
 		'builder',
 		'promise',
-		'promiseAlign',
 		'id',
 		'handle',
 		'cleanupBlock',
