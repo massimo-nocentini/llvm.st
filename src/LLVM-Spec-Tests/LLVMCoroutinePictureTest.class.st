@@ -158,6 +158,16 @@ LLVMCoroutinePictureTest >> testEventsHaveTheColourOfTheirLane [
 	self assert: colors fourth equals: colors second
 ]
 
+{ #category : 'tests - inspector' }
+LLVMCoroutinePictureTest >> testInspectorShowsTheCoroutines [
+
+	| presenter |
+	self skipWithoutTools.
+	presenter := self ifCairo: [ self numbersProgram inspectionCoroutines: SpPresenter new ].
+	self assert: ((self labelsOfEventsIn: presenter canvas) collect: [ :each | each text ]) equals: #( 'yields 0' 'got 0' 'yields 1' 'got 1' ).
+	self assert: presenter canvas controllerInteraction notNil
+]
+
 { #category : 'tests - picture' }
 LLVMCoroutinePictureTest >> testLanesAreVisible [
 	"A line under the name of each lane, from there to the last event, in a colour of its own."
