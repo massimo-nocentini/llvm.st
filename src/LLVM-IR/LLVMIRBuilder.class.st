@@ -659,8 +659,9 @@ LLVMIRBuilder >> coroPrepare: aFunctionNameOrValue for: aName [
 
 { #category : 'coroutines - returned continuation' }
 LLVMIRBuilder >> coroPrepareRetcon: aFunctionNameOrValue [
-	"Emit `@llvm.coro.prepare.retcon`: the address of a coroutine for an indirect call, which LLVM cannot inline before the
-	coroutine is split."
+	"Emit `@llvm.coro.prepare.retcon`: the address of a coroutine for callIndirect:returnType:paramTypes:args:, which
+	LLVM cannot look into before the coroutine is split. Call every returned-continuation coroutine of the same module so:
+	the unsplit one ends in unreachable, and default<O2> deletes what follows a direct call as never reached."
 
 	^ self coroPrepare: aFunctionNameOrValue for: 'llvm.coro.prepare.retcon'
 ]

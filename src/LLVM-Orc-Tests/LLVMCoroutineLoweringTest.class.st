@@ -405,6 +405,51 @@ LLVMCoroutineLoweringTest >> testRetconGeneratorRuns [
 	self assertOutput: 'alloc alloc 1 11 111 unwind free free 1'
 ]
 
+{ #category : 'tests - returned continuation' }
+LLVMCoroutineLoweringTest >> testRetconOnceRuns [
+
+	| pair types |
+	pair := LLVMType struct: { LLVMType ptr. LLVMType ptr }.
+	types := { LLVMType ptr. LLVMType i1 }.
+	self defineTracingAllocator.
+	module declareFunction: 'proto' returnType: LLVMType i32 paramTypes: types.
+	"Lends its caller the address of a variable, and answers twice the value that it finds there afterwards."
+	self defineFunction: 'lender' returning: pair parameters: { LLVMType ptr } do: [ :b :function |
+		| id handle variable value |
+		variable := b alloca: LLVMType i32 name: 'variable' align: 4.
+		id := b
+			      coroIdRetconOnce: (function argumentAt: 1)
+			      align: 8
+			      prototype: 'proto'
+			      allocator: 'allocate'
+			      deallocator: 'release'
+			      size: 32.
+		handle := b coroBegin: id memory: nil.
+		b
+			store: (LLVMValue i32: 5) to: variable align: 4;
+			coroSuspendRetcon: { variable }.
+		value := b load: LLVMType i32 from: variable align: 4.
+		b
+			coroEnd: handle results: (b coroEndResults: { b add: value and: value });
+			unreachable ].
+	self defineMain: [ :b |
+		| buffer answer variable |
+		buffer := b alloca: (LLVMType array: 4 of: LLVMType i64) name: 'buffer' align: 8.
+		answer := b callIndirect: (b coroPrepareRetcon: 'lender') returnType: pair paramTypes: { LLVMType ptr } args: { buffer }.
+		variable := b extractValue: answer index: 1.
+		self print: (b load: LLVMType i32 from: variable align: 4) on: b.
+		b store: (LLVMValue i32: 21) to: variable align: 4.
+		self
+			print: (b
+					 callIndirect: (b extractValue: answer index: 0)
+					 returnType: LLVMType i32
+					 paramTypes: types
+					 args: { buffer. LLVMValue i1: false })
+			on: b ].
+	"The frame fits into the buffer, so nothing is allocated."
+	self assertOutput: '5 42'
+]
+
 { #category : 'tests - switched-resume' }
 LLVMCoroutineLoweringTest >> testSymmetricTransferDoesNotGrowTheStack [
 
