@@ -10,93 +10,26 @@ State-1 superinstruction, and `phi` predecessor label remapping.
 "
 Class {
 	#name : 'LLVMPass1WasmHandlerLowerer',
-	#superclass : 'Object',
+	#superclass : 'LLVMCanonicalFunctionLowerer',
 	#instVars : [
 		'compiler',
 		'tag',
-		'canonicalFunction',
-		'inTos',
-		'slotSpec',
-		'prefix',
-		'tg',
-		'terminatingSet',
-		'reachable',
-		'blockInTos',
-		'predsMap',
-		'blockExitState',
-		'blockSpPhi',
-		'blockTosPhi',
-		'emittedBlocks',
-		'curSp',
-		'curTos',
-		'hasTos',
-		'curExitLbl',
-		'bLines',
-		'terminated'
+		'slotSpec'
 	],
 	#category : 'LLVM-VMBackend',
 	#package : 'LLVM-VMBackend'
 }
 
 { #category : 'private - cfg' }
-LLVMPass1WasmHandlerLowerer >> assertConsistent: aBoolean description: aString [
+LLVMPass1WasmHandlerLowerer >> addressType [
 
-	aBoolean ifFalse: [ self error: tag , ': ' , aString ]
-]
-
-{ #category : 'accessing' }
-LLVMPass1WasmHandlerLowerer >> canonicalFunction: aCanonicalFunction [
-
-	canonicalFunction := aCanonicalFunction
+	^ compiler aty
 ]
 
 { #category : 'accessing' }
 LLVMPass1WasmHandlerLowerer >> compiler: anLLVMPass1WasmCompiler [
 
 	compiler := anLLVMPass1WasmCompiler
-]
-
-{ #category : 'private - cfg' }
-LLVMPass1WasmHandlerLowerer >> computeReachabilityAndTos [
-
-	| blockMap entryLbl worklist |
-	blockMap := canonicalFunction blockMap.
-	entryLbl := canonicalFunction blocks first label.
-	reachable := Set new.
-	blockInTos := Dictionary new.
-	blockInTos at: entryLbl put: inTos = 1.
-	predsMap := Dictionary new.
-	canonicalFunction blocks do: [ :b |
-		predsMap at: b label put: OrderedCollection new ].
-
-	worklist := OrderedCollection with: entryLbl.
-	[ worklist isNotEmpty ] whileTrue: [
-		| lbl |
-		lbl := worklist removeFirst.
-		(reachable includes: lbl) ifFalse: [
-			| b succInfo succs outTos |
-			reachable add: lbl.
-			b := blockMap at: lbl.
-			succInfo := LLVMCanonicalModule
-				            blockSuccessorsForLines: b lines
-				            terminatingSet: terminatingSet.
-			succs := succInfo at: 2.
-			outTos := LLVMCanonicalModule
-				          simulateBlockTosForLines: b lines
-				          inHasTos: (blockInTos at: lbl)
-				          terminatingSet: terminatingSet.
-			succs do: [ :s |
-				| preds |
-				preds := predsMap at: s.
-				(preds includes: lbl) ifFalse: [ preds add: lbl ].
-				(blockInTos includesKey: s)
-					ifFalse: [ blockInTos at: s put: outTos ]
-					ifTrue: [
-						self
-							assertConsistent: (blockInTos at: s) == outTos
-							description: 'inconsistent TOS at ' , s , ': '
-								, (blockInTos at: s) printString , ' vs ' , outTos printString ].
-				(reachable includes: s) ifFalse: [ worklist add: s ] ] ] ]
 ]
 
 { #category : 'private - stack' }
@@ -374,17 +307,24 @@ LLVMPass1WasmHandlerLowerer >> emitTempBaseAndOffForIndexExpr: idxExpr constInde
 					^ { baseP. fpBias - 40 } ] ]
 ]
 
-{ #category : 'accessing' }
-LLVMPass1WasmHandlerLowerer >> inTos: anInteger [
+{ #category : 'private - cfg' }
+LLVMPass1WasmHandlerLowerer >> emptyTos [
 
-	inTos := anInteger
+	^ '%tos'
+]
+
+{ #category : 'private - cfg' }
+LLVMPass1WasmHandlerLowerer >> enterBlock: lbl [
+
+	super enterBlock: lbl.
+	(tag = 'op81' and: [ inTos = 1 and: [ lbl = self entryLabel ] ]) ifTrue: [
+		self emitPushOneAddFusion ]
 ]
 
 { #category : 'initialization' }
 LLVMPass1WasmHandlerLowerer >> initialize [
 
 	super initialize.
-	inTos := 0.
 	terminatingSet := LLVMHotStateOffsets pass1TerminatingIntrinsics
 ]
 
@@ -425,61 +365,10 @@ LLVMPass1WasmHandlerLowerer >> isUnsignedDigits: aString [
 LLVMPass1WasmHandlerLowerer >> lower [
 	"Answer { entryLabelString . outLinesOrderedCollection }."
 
-	| entryLbl orderedBlocks labelRemap outLines |
-	prefix := 'h_' , tag , '_s' , inTos printString , '_'.
-	tg := LLVMTempNameGenerator prefix: prefix.
-	self computeReachabilityAndTos.
-
-	entryLbl := canonicalFunction blocks first label.
-	orderedBlocks := canonicalFunction blocks select: [ :b | reachable includes: b label ].
-	blockExitState := Dictionary new.
-	blockSpPhi := Dictionary new.
-	blockTosPhi := Dictionary new.
-	emittedBlocks := OrderedCollection new.
-
-	orderedBlocks do: [ :b | self lowerBlock: b entryLabel: entryLbl ].
-
-	labelRemap := Dictionary new: blockExitState size.
-	blockExitState keysAndValuesDo: [ :lbl :st |
-		labelRemap at: prefix , lbl put: (st at: 4) ].
-
-	outLines := OrderedCollection new.
-	emittedBlocks do: [ :pair |
-		| lbl lines livePreds spPlaceholder tosPlaceholder |
-		lbl := pair at: 1.
-		lines := pair at: 2.
-		livePreds := (predsMap at: lbl) select: [ :p | reachable includes: p ].
-		spPlaceholder := '__SP_PHI__' , lbl , '__'.
-		tosPlaceholder := '__TOS_PHI__' , lbl , '__'.
-		lines do: [ :line |
-			| trimmed |
-			trimmed := line trimBoth.
-			trimmed = spPlaceholder
-				ifTrue: [
-					| pairs |
-					pairs := ', ' join: (livePreds collect: [ :p |
-							          | st |
-							          st := blockExitState at: p.
-							          '[ ' , (st at: 1) , ', %' , (st at: 4) , ' ]' ]).
-					outLines add: '  ' , (blockSpPhi at: lbl) , ' = phi ' , compiler aty , ' ' , pairs ]
-				ifFalse: [
-					trimmed = tosPlaceholder
-						ifTrue: [
-							| pairs |
-							pairs := ', ' join: (livePreds collect: [ :p |
-									          | st |
-									          st := blockExitState at: p.
-									          '[ ' , (st at: 2) , ', %' , (st at: 4) , ' ]' ]).
-							outLines add: '  ' , (blockTosPhi at: lbl) , ' = phi i64 ' , pairs ]
-						ifFalse: [
-							((line includesSubstring: ' = phi ') and: [
-								 ((line includesSubstring: 'wbchk') or: [
-									  line includesSubstring: 'allocok' ]) not ])
-								ifTrue: [ outLines add: (self rewritePhiPairsIn: line labelRemap: labelRemap) ]
-								ifFalse: [ outLines add: line ] ] ] ] ].
-
+	| outLines |
+	outLines := self lowerBlocksWithPrefix: 'h_' , tag , '_s' , inTos printString , '_'.
 	^ {
-		  (prefix , entryLbl).
+		  (prefix , self entryLabel).
 		  outLines }
 ]
 
@@ -578,72 +467,6 @@ LLVMPass1WasmHandlerLowerer >> lowerAtCacheEntryDst: dst args: args [
 				ifFalse: [
 					bLines add:
 						'  ' , dst , ' = getelementptr inbounds i8, ptr ' , acBase , ', i64 ' , boff ] ]
-]
-
-{ #category : 'private - cfg' }
-LLVMPass1WasmHandlerLowerer >> lowerBlock: aBlock entryLabel: entryLbl [
-
-	| lbl irLbl livePreds profMap |
-	lbl := aBlock label.
-	irLbl := prefix , lbl.
-	livePreds := (predsMap at: lbl) select: [ :p | reachable includes: p ].
-	hasTos := blockInTos at: lbl.
-
-	bLines := OrderedCollection with: irLbl , ':'.
-	curExitLbl := irLbl.
-
-	lbl = entryLbl
-		ifTrue: [
-			curSp := '%sp'.
-			curTos := '%tos' ]
-		ifFalse: [
-			(livePreds size = 1 and: [ blockExitState includesKey: livePreds first ])
-				ifTrue: [
-					| st |
-					st := blockExitState at: livePreds first.
-					curSp := st at: 1.
-					curTos := st at: 2 ]
-				ifFalse: [
-					| spPhi tosPhi |
-					spPhi := tg next: 'spphi'.
-					blockSpPhi at: lbl put: spPhi.
-					bLines add: '  __SP_PHI__' , lbl , '__'.
-					curSp := spPhi.
-					hasTos
-						ifTrue: [
-							tosPhi := tg next: 'tosphi'.
-							blockTosPhi at: lbl put: tosPhi.
-							bLines add: '  __TOS_PHI__' , lbl , '__'.
-							curTos := tosPhi ]
-						ifFalse: [ curTos := '%tos' ] ] ].
-
-	(tag = 'op81' and: [ inTos = 1 and: [ lbl = entryLbl ] ]) ifTrue: [
-		self emitPushOneAddFusion ].
-
-	profMap := compiler canonicalModule profMap.
-	terminated := false.
-	aBlock lines do: [ :raw |
-		terminated ifFalse: [
-			| ln mRet mVoid |
-			ln := LLVMCanonicalModule cleanIrLine: raw prefix: prefix profMap: profMap.
-			mRet := LLVMCanonicalModule parseCallRetLine: ln.
-			mVoid := mRet ifNil: [ LLVMCanonicalModule parseCallVoidLine: ln ].
-			mRet
-				ifNotNil: [
-					self
-						lowerReturningOrTerminatingIntrinsic: (mRet at: 3)
-						dst: (mRet at: 1)
-						args: (LLVMCanonicalModule parseArgs: (mRet at: 4)) ]
-				ifNil: [
-					mVoid
-						ifNotNil: [
-							self
-								lowerVoidIntrinsic: (mVoid at: 1)
-								args: (LLVMCanonicalModule parseArgs: (mVoid at: 2)) ]
-						ifNil: [ bLines add: ln ] ] ] ].
-
-	blockExitState at: lbl put: { curSp. curTos. hasTos. curExitLbl }.
-	emittedBlocks add: { lbl. bLines }
 ]
 
 { #category : 'private - intrinsics' }
@@ -1124,7 +947,7 @@ LLVMPass1WasmHandlerLowerer >> lowerReturningFrameOrStackIntrinsic: name dst: ds
 ]
 
 { #category : 'private - intrinsics' }
-LLVMPass1WasmHandlerLowerer >> lowerReturningOrTerminatingIntrinsic: name dst: dst args: args [
+LLVMPass1WasmHandlerLowerer >> lowerReturningIntrinsic: name dst: dst args: args [
 
 	(self lowerReturningFrameOrStackIntrinsic: name dst: dst args: args) ifTrue: [ ^ self ].
 	(self lowerReturningVmOrMemIntrinsic: name dst: dst args: args) ifTrue: [ ^ self ].
@@ -1486,64 +1309,6 @@ LLVMPass1WasmHandlerLowerer >> lowerVoidIntrinsic: name args: args [
 	self error: 'Unhandled void intrinsic in ' , tag , ': ' , name
 ]
 
-{ #category : 'private - cfg' }
-LLVMPass1WasmHandlerLowerer >> rewritePhiPairsIn: line labelRemap: labelRemap [
-	"Rewrite `[ <val>, %<plbl> ]` occurrences in a phi instruction line through labelRemap."
-
-	| n idx |
-	n := line size.
-	idx := 1.
-	^ String streamContents: [ :s |
-		  [ idx <= n ] whileTrue: [
-			  | ch |
-			  ch := line at: idx.
-			  ch == $[
-				  ifFalse: [
-					  s nextPut: ch.
-					  idx := idx + 1 ]
-				  ifTrue: [
-					  | rbr matched |
-					  rbr := line indexOf: $] startingAt: idx + 1.
-					  matched := false.
-					  rbr > 0 ifTrue: [
-						  | comma |
-						  comma := line indexOf: $, startingAt: idx + 1.
-						  (comma > 0 and: [ comma < rbr ]) ifTrue: [
-							  | vStart val pStart pEnd trailIdx |
-							  vStart := idx + 1.
-							  [ vStart < comma and: [ (line at: vStart) isSeparator ] ] whileTrue: [
-								  vStart := vStart + 1 ].
-							  vStart < comma ifTrue: [
-								  val := line copyFrom: vStart to: comma - 1.
-								  (val includes: $]) ifFalse: [
-									  pStart := comma + 1.
-									  [ pStart < rbr and: [ (line at: pStart) isSeparator ] ] whileTrue: [
-										  pStart := pStart + 1 ].
-									  (pStart < rbr and: [ (line at: pStart) == $% ]) ifTrue: [
-										  pEnd := pStart + 1.
-										  [ pEnd < rbr and: [ LLVMCanonicalModule isIrIdentChar: (line at: pEnd) ] ]
-											  whileTrue: [ pEnd := pEnd + 1 ].
-										  pEnd > (pStart + 1) ifTrue: [
-											  trailIdx := pEnd.
-											  [ trailIdx < rbr and: [ (line at: trailIdx) isSeparator ] ]
-												  whileTrue: [ trailIdx := trailIdx + 1 ].
-											  trailIdx = rbr ifTrue: [
-												  | plbl mapped |
-												  plbl := line copyFrom: pStart + 1 to: pEnd - 1.
-												  mapped := labelRemap at: plbl ifAbsent: [ plbl ].
-												  s
-													  nextPutAll: '[ ';
-													  nextPutAll: val;
-													  nextPutAll: ', %';
-													  nextPutAll: mapped;
-													  nextPutAll: ' ]'.
-												  idx := rbr + 1.
-												  matched := true ] ] ] ] ] ] ].
-					  matched ifFalse: [
-						  s nextPut: $[.
-						  idx := idx + 1 ] ] ] ]
-]
-
 { #category : 'accessing' }
 LLVMPass1WasmHandlerLowerer >> slotSpec: anObject [
 
@@ -1818,4 +1583,10 @@ LLVMPass1WasmHandlerLowerer >> tryLowerTerminatingIntrinsic: name args: args [
 		terminated := true.
 		^ true ].
 	^ false
+]
+
+{ #category : 'private - cfg' }
+LLVMPass1WasmHandlerLowerer >> unitName [
+
+	^ tag
 ]

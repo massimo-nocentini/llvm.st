@@ -860,6 +860,7 @@ LLVMPass1WasmCompiler >> lowerCaseHandlerTag: tagString function: aCanonicalFunc
 
 	^ LLVMPass1WasmHandlerLowerer new
 		  compiler: self;
+		  profMap: canonicalModule profMap;
 		  tag: tagString;
 		  canonicalFunction: aCanonicalFunction;
 		  inTos: inTosInteger;
