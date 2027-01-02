@@ -403,7 +403,8 @@ LLVMPhase2IntrinsicsTest >> testKnownSendMinMaxSmallFloatStrictByDefaultAndFastM
 	self assert: (irFastUntyped includesSubstring: 'call double @llvm.minnum.f64(').
 	self assert: (irFastUntyped includesSubstring: 'call double @llvm.maxnum.f64(').
 
-	"4. Offline LLVMAOTMethodSpec with fastMath round-trip"
+	"4. Offline LLVMAOTMethodSpec with fastMath round-trip. The exporter drops fastMath when the strict twin is there."
+	cls removeSelector: #strictClamp:lo:hi:.
 	expFast := LLVMAOTProfileExporter forMethods: { cmFast } target: #all sourceTag: 'p2intr'.
 	jsonFast := expFast toJSONString.
 	parsedRecs := (LLVMAOTProfileAuditor parseJSONString: jsonFast) at: 'methods'.

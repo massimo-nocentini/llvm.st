@@ -876,13 +876,13 @@ LLVMAOTSpecializationTest >> testFastMathAndBranchlessPragmasStandaloneAotExport
 	<llvmAot>
 	<llvmFastMath>
 	<llvmBranchless>
-	^ x + 2'.
+	^ (x + 2) * (x - 1) + (x // 3)'.
 	cls compile: 'aotTyped: x
 	<llvmAot>
 	<llvmAotType: #x as: #SmallFloat64>
 	<llvmFastMath>
 	<llvmBranchless>
-	^ x * x + 3'.
+	^ (x * x + 3) * (x - 1) + (x * 2)'.
 	cls compile: 'aotPlain: x
 	<llvmAot>
 	^ x + 4'.
@@ -963,18 +963,20 @@ LLVMAOTSpecializationTest >> testFastMathProfileMergeAuthoritativeLiveAndOffline
 	LLVMCompiler install.
 	cls := self newNamedSubclassOf: Object named: #LLVMAOTFastMathMergeFixture.
 
+	"The bodies are unusual: the exporter drops fastMath when a method of the image has the same key and no <llvmFastMath>."
+
 	"1. Export typed & untyped methods WITH <llvmFastMath> + <llvmBranchless> as older profile JSON"
 	cls compile: 'typedKernel: a
 	<llvmAot>
 	<llvmAotType: #a as: #Float64Array>
 	<llvmFastMath>
 	<llvmBranchless>
-	^ a size'.
+	^ (a size \\ 7) + (a size // 3) * (a size bitXor: 5)'.
 	cls compile: 'untypedKernel: x
 	<llvmAot>
 	<llvmFastMath>
 	<llvmBranchless>
-	^ x + 1'.
+	^ (x + 1) * (x - 2) + (x // 3)'.
 	oldTypedJson := (LLVMAOTProfileExporter forMethods: { cls >> #typedKernel: } target: #all sourceTag: 'old') toJSONString.
 	oldUntypedJson := (LLVMAOTProfileExporter forMethods: { cls >> #untypedKernel: } target: #all sourceTag: 'old') toJSONString.
 	self assert: (oldTypedJson includesSubstring: '"aot_fast_math": true').
@@ -985,10 +987,10 @@ LLVMAOTSpecializationTest >> testFastMathProfileMergeAuthoritativeLiveAndOffline
 	cls compile: 'typedKernel: a
 	<llvmAot>
 	<llvmAotType: #a as: #Float64Array>
-	^ a size'.
+	^ (a size \\ 7) + (a size // 3) * (a size bitXor: 5)'.
 	cls compile: 'untypedKernel: x
 	<llvmAot>
-	^ x + 1'.
+	^ (x + 1) * (x - 2) + (x // 3)'.
 
 	liveExp := LLVMAOTProfileExporter
 		           forMethods: { cls >> #typedKernel:. cls >> #untypedKernel: }
