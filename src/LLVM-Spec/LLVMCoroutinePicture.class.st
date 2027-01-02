@@ -35,6 +35,13 @@ LLVMCoroutinePicture >> events [
 	^ events
 ]
 
+{ #category : 'accessing' }
+LLVMCoroutinePicture >> lanes [
+	"Everyone who does something, in the order of their first event."
+
+	^ (events collect: [ :each | each key ]) asOrderedCollection removeDuplicates asArray
+]
+
 { #category : 'initialization' }
 LLVMCoroutinePicture >> setText: aText title: aString [
 

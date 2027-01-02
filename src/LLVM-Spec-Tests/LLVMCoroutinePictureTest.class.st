@@ -24,3 +24,10 @@ LLVMCoroutinePictureTest >> testLineWithoutWhoIsOfMain [
 
 	self assert: (self pictureOf: #( 'the end' )) events asArray equals: { ('main' -> 'the end') }
 ]
+
+{ #category : 'tests - events' }
+LLVMCoroutinePictureTest >> testTimelineHasALaneForEachWho [
+	"In the order of their first event."
+
+	self assert: (self pictureOf: #( 'main: a' 'squares: b' 'main: c' 'numbers: d' 'squares: e' )) lanes equals: #( 'main' 'squares' 'numbers' )
+]
