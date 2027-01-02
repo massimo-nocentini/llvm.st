@@ -301,8 +301,10 @@ LLVMIrMachine >> runLines: lines index: start [
 							block := from.
 							^ self ] ]
 					ifFalse: [
-						(tokens isEmpty or: [ tokens first endsWith: ':' ]) ifFalse: [
-							self runInstruction: tokens result: result ] ] ] ] repeat
+						(LLVMCanonicalModule parseLabelLine: line)
+							ifNotNil: [ :label | block := label ]
+							ifNil: [
+								tokens isEmpty ifFalse: [ self runInstruction: tokens result: result ] ] ] ] ] repeat
 ]
 
 { #category : 'private' }

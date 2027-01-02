@@ -92,19 +92,25 @@ LLVMCanonicalLowerersTest >> exitValuesOf: machine compiler: aWasmCompiler [
 { #category : 'helpers' }
 LLVMCanonicalLowerersTest >> exitsOf: irText function: fnName stack: anArray do: aBlock [
 
-	self exitsOf: irText function: fnName stack: anArray stackLimit: 0 do: aBlock
+	self
+		exitsOf: irText
+		function: fnName
+		stack: anArray
+		prepare: [ :machine |  ]
+		do: aBlock
 ]
 
 { #category : 'helpers' }
-LLVMCanonicalLowerersTest >> exitsOf: irText function: fnName stack: anArray stackLimit: limit do: aBlock [
-	"Run what each lowerer makes of fnName, a bytecode of two bytes, on a stack that holds anArray, top first. Evaluate
-	 aBlock with the exit, the machine, the name of the lowerer and the WebAssembly compiler or nil."
+LLVMCanonicalLowerersTest >> exitsOf: irText function: fnName stack: anArray prepare: prepareBlock do: aBlock [
+	"Run what each lowerer makes of fnName, a bytecode of two bytes, on a stack that holds anArray, top first.
+	 prepareBlock takes the machine before. Evaluate aBlock with the exit, the machine, the name of the lowerer and the
+	 WebAssembly compiler or nil."
 
 	self
 		lowerersDo: [ :lines :description :compilerOrNil |
 			| machine |
 			machine := self machineWithStack: anArray tosInRegister: (description endsWith: 's1').
-			machine wordAt: self stackLimitAddress put: limit.
+			prepareBlock value: machine.
 			compilerOrNil
 				ifNil: [ machine run: lines ]
 				ifNotNil: [ machine run: lines from: lines first allButLast ].
@@ -304,9 +310,10 @@ entry:
 }'
 			function: 'bc_loop'
 			stack: #( 1001 1002 )
-			stackLimit: (expected = #jump
-					 ifTrue: [ 0 ]
-					 ifFalse: [ self stackBottom ])
+			prepare: [ :machine |
+				machine wordAt: self stackLimitAddress put: (expected = #jump
+						 ifTrue: [ 0 ]
+						 ifFalse: [ self stackBottom ]) ]
 			do: [ :exit :machine :description |
 				self assert: description , ' ' , exit printString equals: description , ' ' , (expected -> { 5. 1001. 1002 }) printString ] ]
 ]
@@ -446,6 +453,39 @@ entry:
 									 (jumps
 										  ifTrue: [ #jump ]
 										  ifFalse: [ #next ]) -> #( 1001 1002 ) ]) printString ] ] ]
+]
+
+{ #category : 'tests' }
+LLVMCanonicalLowerersTest >> testEdenAllocationLeavesTheHeadroom [
+	"The object and the bytes the caller asks for after it must both fit under the threshold. An allocation that does not
+	 fit answers 0 and takes nothing."
+
+	#( #( 16 48 true ) #( 16 47 false ) #( 0 32 true ) #( 0 31 false ) ) do: [ :each |
+		| start |
+		start := 16r8000.
+		self
+			exitsOf: 'define dso_local i64 @bc_new() {
+entry:
+  %al = tail call i64 @vm_alloc_eden_try(i64 32, i64 ' , each first printString , ')
+  tail call void @vm_stack_push(i64 %al)
+  %r = tail call i64 @vm_dispatch_next(i32 2)
+  ret i64 %r
+}'
+			function: 'bc_new'
+			stack: #( 1001 )
+			prepare: [ :machine |
+				machine
+					wordAt: self vmAddress + LLVMHotStateOffsets offFreeStartP put: 16r4A00;
+					wordAt: self vmAddress + LLVMHotStateOffsets offScavThrP put: 16r4A08;
+					wordAt: 16r4A00 put: start;
+					wordAt: 16r4A08 put: start + each second ]
+			do: [ :exit :machine :description |
+				self assert: exit value first equals: (each third
+						 ifTrue: [ start ]
+						 ifFalse: [ 0 ]).
+				self assert: (machine wordAt: 16r4A00) equals: (each third
+						 ifTrue: [ start + 32 ]
+						 ifFalse: [ start ]) ] ]
 ]
 
 { #category : 'tests' }
