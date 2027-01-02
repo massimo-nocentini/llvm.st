@@ -1,0 +1,146 @@
+"
+I write the parts of a switched-resume coroutine that are the same in each: the start, which allocates the frame unless LLVM elides that, the switch after every suspend, the cleanup and the end. Everything else is emitted with the `LLVMIRBuilder` that I share.
+"
+Class {
+	#name : 'LLVMCoroutine',
+	#superclass : 'Object',
+	#instVars : [
+		'builder',
+		'promise',
+		'promiseAlign',
+		'id',
+		'handle',
+		'cleanupBlock',
+		'suspendBlock'
+	],
+	#category : 'LLVM-IR',
+	#package : 'LLVM-IR'
+}
+
+{ #category : 'instance creation' }
+LLVMCoroutine class >> on: anLLVMIRBuilder [
+	"The builder stands at the end of the first block of the function that becomes the coroutine."
+
+	^ self new
+		  setBuilder: anLLVMIRBuilder;
+		  yourself
+]
+
+{ #category : 'private' }
+LLVMCoroutine >> append: aLabel [
+
+	^ builder currentFunction appendBlock: aLabel
+]
+
+{ #category : 'building' }
+LLVMCoroutine >> beginAllocatingWith: allocatorName sizeType: anIntegerType [
+	"Emit the start and answer the handle. The allocator is a function ptr (size), the size an i32 or i64 as its parameter."
+
+	| needed entry allocBlock beginBlock size memory frame |
+	id := builder coroIdAlign: 0 promise: promise.
+	needed := builder coroAlloc: id.
+	entry := builder currentBlock.
+	allocBlock := self append: 'coro.alloc'.
+	beginBlock := self append: 'coro.begin'.
+	builder
+		condBr: needed then: allocBlock else: beginBlock;
+		positionAtEnd: allocBlock.
+	size := builder coroSize: anIntegerType.
+	builder currentModule declareFunction: allocatorName returnType: LLVMType ptr paramTypes: { anIntegerType }.
+	memory := builder call: allocatorName returnType: LLVMType ptr args: { size } name: 'frame'.
+	builder
+		br: beginBlock;
+		positionAtEnd: beginBlock.
+	frame := builder phi: LLVMType ptr incoming: {
+			         (LLVMValue nullPtr -> entry).
+			         (memory -> allocBlock) }.
+	handle := builder coroBegin: id memory: frame.
+	cleanupBlock := self append: 'coro.cleanup'.
+	suspendBlock := self append: 'coro.suspend'.
+	^ handle
+]
+
+{ #category : 'accessing' }
+LLVMCoroutine >> cleanupBlock [
+	"Runs when the coroutine is destroyed, before the frame is freed. Code of the user goes here before endFreeingWith:."
+
+	^ cleanupBlock
+]
+
+{ #category : 'building' }
+LLVMCoroutine >> endFreeingWith: deallocatorName [
+	"Emit the cleanup, which frees the frame unless its allocation was elided, and the end, which answers the handle to the
+	first caller. The deallocator is a function void (ptr). Nothing can be emitted after this."
+
+	| memory needed freeBlock |
+	builder positionAtEnd: cleanupBlock.
+	memory := builder coroFree: id frame: handle.
+	needed := builder icmp: #ne lhs: memory rhs: LLVMValue nullPtr.
+	freeBlock := self append: 'coro.free'.
+	builder
+		condBr: needed then: freeBlock else: suspendBlock;
+		positionAtEnd: freeBlock.
+	builder currentModule declareFunction: deallocatorName returnType: LLVMType void paramTypes: { LLVMType ptr }.
+	builder
+		call: deallocatorName returnType: LLVMType void args: { memory };
+		br: suspendBlock;
+		positionAtEnd: suspendBlock;
+		coroEnd: handle unwind: false.
+	builder currentFunction returnType isVoid
+		ifTrue: [ builder retVoid ]
+		ifFalse: [ builder ret: handle ]
+]
+
+{ #category : 'building' }
+LLVMCoroutine >> finalSuspend [
+	"Emit the final suspend: coroDone: is true from here on, and the coroutine can only be destroyed."
+
+	| trapBlock |
+	trapBlock := self append: 'coro.trap'.
+	self switch: (builder coroSuspend: nil final: true) resume: trapBlock.
+	builder
+		callIntrinsic: 'llvm.trap' returnType: LLVMType void paramTypes: {  } args: {  } name: '';
+		unreachable
+]
+
+{ #category : 'accessing' }
+LLVMCoroutine >> handle [
+
+	^ handle
+]
+
+{ #category : 'accessing' }
+LLVMCoroutine >> id [
+
+	^ id
+]
+
+{ #category : 'building' }
+LLVMCoroutine >> promise: anLLVMType align: alignInteger [
+	"Emit the alloca of the promise and answer its address. It comes before beginAllocatingWith:sizeType:."
+
+	^ promise := builder alloca: anLLVMType name: 'promise' align: alignInteger
+]
+
+{ #category : 'initialization' }
+LLVMCoroutine >> setBuilder: anLLVMIRBuilder [
+
+	builder := anLLVMIRBuilder
+]
+
+{ #category : 'building' }
+LLVMCoroutine >> suspend [
+	"Emit a suspend. The builder goes on in the block that runs when the coroutine is resumed."
+
+	self switch: (builder coroSuspend: nil final: false) resume: (self append: 'coro.resume')
+]
+
+{ #category : 'private' }
+LLVMCoroutine >> switch: stateValue resume: aBlock [
+
+	builder
+		switch: stateValue default: suspendBlock cases: {
+				(0 -> aBlock).
+				(1 -> cleanupBlock) };
+		positionAtEnd: aBlock
+]

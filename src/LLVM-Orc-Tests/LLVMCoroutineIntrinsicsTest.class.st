@@ -36,6 +36,15 @@ LLVMCoroutineIntrinsicsTest >> beginSwitchedCoroutine [
 	handle := builder coroBegin: id memory: nil
 ]
 
+{ #category : 'helpers' }
+LLVMCoroutineIntrinsicsTest >> instructionsOf: aFunction [
+
+	^ String streamContents: [ :s |
+		  aFunction blocks do: [ :block |
+			  s nextPutAll: block name; nextPut: $:; lf.
+			  block instructions do: [ :each | s nextPutAll: each; lf ] ] ]
+]
+
 { #category : 'running' }
 LLVMCoroutineIntrinsicsTest >> setUp [
 	"A function ptr @f(ptr %a, i32 %n) with the builder at the end of its first block."
@@ -312,6 +321,62 @@ LLVMCoroutineIntrinsicsTest >> testModuleKnowsFunctionTypes [
 	self assert: (module functionTypeOf: 'odd' ifAbsent: [ self fail ]) isNil.
 	self assert: (module functionTypeOf: 'raw' ifAbsent: [ self fail ]) isNil.
 	self assert: (module functionTypeOf: 'h' ifAbsent: [ #none ]) equals: #none
+]
+
+{ #category : 'tests - helper' }
+LLVMCoroutineIntrinsicsTest >> testSwitchedResumeHelperWritesTheDocumentedPattern [
+
+	| coroutine promise |
+	coroutine := LLVMCoroutine on: builder.
+	promise := coroutine promise: LLVMType i32 align: 4.
+	coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
+	builder store: (function argumentAt: 2) to: promise align: 4.
+	coroutine suspend.
+	builder store: (LLVMValue i32: 7) to: promise align: 4.
+	coroutine finalSuspend.
+	coroutine endFreeingWith: 'free'.
+	self assertDeclared: 'declare ptr @malloc(i64)'.
+	self assertDeclared: 'declare void @free(ptr)'.
+	self assertDeclared: 'declare void @llvm.trap()'.
+	self assert: (self instructionsOf: function) equals: 'entry:
+%promise = alloca i32, align 4
+%id.0 = call token @llvm.coro.id(i32 0, ptr %promise, ptr null, ptr null)
+%alloc.1 = call i1 @llvm.coro.alloc(token %id.0)
+br i1 %alloc.1, label %coro.alloc, label %coro.begin
+coro.alloc:
+%size.2 = call i64 @llvm.coro.size.i64()
+%frame.3 = call ptr @malloc(i64 %size.2)
+br label %coro.begin
+coro.begin:
+%phi.4 = phi ptr [ null, %entry ], [ %frame.3, %coro.alloc ]
+%hdl.5 = call ptr @llvm.coro.begin(token %id.0, ptr %phi.4)
+store i32 %n, ptr %promise, align 4
+%susp.6 = call i8 @llvm.coro.suspend(token none, i1 false)
+switch i8 %susp.6, label %coro.suspend [
+    i8 0, label %coro.resume
+    i8 1, label %coro.cleanup
+  ]
+coro.cleanup:
+%mem.8 = call ptr @llvm.coro.free(token %id.0, ptr %hdl.5)
+%cmp.9 = icmp ne ptr %mem.8, null
+br i1 %cmp.9, label %coro.free, label %coro.suspend
+coro.suspend:
+call void @llvm.coro.end(ptr %hdl.5, i1 false, token none)
+ret ptr %hdl.5
+coro.resume:
+store i32 7, ptr %promise, align 4
+%susp.7 = call i8 @llvm.coro.suspend(token none, i1 true)
+switch i8 %susp.7, label %coro.suspend [
+    i8 0, label %coro.trap
+    i8 1, label %coro.cleanup
+  ]
+coro.trap:
+call void @llvm.trap()
+unreachable
+coro.free:
+call void @free(ptr %mem.8)
+br label %coro.suspend
+' withUnixLineEndings
 ]
 
 { #category : 'tests - types' }
