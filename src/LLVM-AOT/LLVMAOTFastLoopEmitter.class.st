@@ -1211,7 +1211,7 @@ LLVMAOTFastLoopEmitter >> emitInjectIntoGuardsFallbackTo: pc0Block [
 LLVMAOTFastLoopEmitter >> emitInjectIntoPureLeafLoopFrom: leafChkBlk guards: guards pc0Block: pc0Block [
 	"Emit transactional pure-leaf 2-arg `@llvmir_aot_scan_leaf` + `@llvmir_aot_eval_leaf` loop for Collection>>#inject:into:."
 
-	| b fn nsVal leafScanBlk leafPrepBlk filBcs parts leafHdrBlk iPhi iPhiIdx accPhi accPhiIdx hb0Blk doneBlk bodyBlk stepBlk el evalRes i1 |
+	| b fn nsVal leafScanBlk leafPrepBlk filBcs parts leafHdrBlk iPhi accPhi hb0Blk doneBlk bodyBlk stepBlk el evalRes i1 |
 	b := self builder.
 	fn := self function.
 	nsVal := guards at: #nsVal.
@@ -1248,9 +1248,7 @@ LLVMAOTFastLoopEmitter >> emitInjectIntoPureLeafLoopFrom: leafChkBlk guards: gua
 
 	b positionAtEnd: leafHdrBlk.
 	iPhi := b phi: LLVMType i64 incoming: { (LLVMValue i64: 0) -> parts fifth }.
-	iPhiIdx := leafHdrBlk instructions size.
 	accPhi := b phi: LLVMType i64 incoming: { (guards at: #acc0) -> parts fifth }.
-	accPhiIdx := leafHdrBlk instructions size.
 	hb0Blk := fn appendBlock: 'fl_inj_leaf_hb0'.
 	doneBlk := fn appendBlock: 'fl_inj_leaf_done'.
 	b
@@ -1301,12 +1299,8 @@ LLVMAOTFastLoopEmitter >> emitInjectIntoPureLeafLoopFrom: leafChkBlk guards: gua
 	i1 := b addNuw: iPhi and: (LLVMValue i64: 1).
 	b br: leafHdrBlk.
 
-	self builder patchPhiLineAt: iPhiIdx inBlock: leafHdrBlk reg: iPhi type: LLVMType i64 incoming: {
-			(LLVMValue i64: 0) -> parts fifth.
-			i1 -> stepBlk }.
-	self builder patchPhiLineAt: accPhiIdx inBlock: leafHdrBlk reg: accPhi type: LLVMType i64 incoming: {
-			(guards at: #acc0) -> parts fifth.
-			evalRes -> stepBlk }.
+	b addIncoming: i1 -> stepBlk toPhi: iPhi in: leafHdrBlk.
+	b addIncoming: evalRes -> stepBlk toPhi: accPhi in: leafHdrBlk.
 
 	b positionAtEnd: doneBlk.
 	self emitFastLoopReturn: accPhi atPc: 18 methodValue: self methodArg prefix: 'fil'
@@ -1316,7 +1310,7 @@ LLVMAOTFastLoopEmitter >> emitInjectIntoPureLeafLoopFrom: leafChkBlk guards: gua
 LLVMAOTFastLoopEmitter >> emitInjectIntoRegisterLoopFrom: guards pc0Block: pc0Block [
 	"Emit Pattern-1 zero-call register loop for Collection>>#inject:into: with 256-iteration heartbeat and rollback."
 
-	| b fn preEndBlk hdrBlk rcvr0 nsVal acc0 iPhi iPhiIdx accPhi accPhiIdx rcvrPhi rcvrPhiIdx curMPhi curMPhiIdx hb0Blk doneBlk hbCallBlk bodyBlk hbGateBlk hbOkBlk hbBailBlk rlPair reverifyOkBlk rcvrBody curMBody el arithBlk ovPair stepBlk i1 |
+	| b fn preEndBlk hdrBlk rcvr0 nsVal acc0 iPhi accPhi rcvrPhi curMPhi hb0Blk doneBlk hbCallBlk bodyBlk hbGateBlk hbOkBlk hbBailBlk rlPair reverifyOkBlk rcvrBody curMBody el arithBlk ovPair stepBlk i1 |
 	b := self builder.
 	fn := self function.
 	preEndBlk := guards at: #preEndBlk.
@@ -1327,13 +1321,9 @@ LLVMAOTFastLoopEmitter >> emitInjectIntoRegisterLoopFrom: guards pc0Block: pc0Bl
 
 	b positionAtEnd: hdrBlk.
 	iPhi := b phi: LLVMType i64 incoming: { (LLVMValue i64: 0) -> preEndBlk }.
-	iPhiIdx := hdrBlk instructions size.
 	accPhi := b phi: LLVMType i64 incoming: { acc0 -> preEndBlk }.
-	accPhiIdx := hdrBlk instructions size.
 	rcvrPhi := b phi: LLVMType i64 incoming: { rcvr0 -> preEndBlk }.
-	rcvrPhiIdx := hdrBlk instructions size.
 	curMPhi := b phi: LLVMType i64 incoming: { self methodArg -> preEndBlk }.
-	curMPhiIdx := hdrBlk instructions size.
 
 	hb0Blk := fn appendBlock: 'fl_inj_p1_hb0'.
 	doneBlk := fn appendBlock: 'fl_inj_p1_done'.
@@ -1417,18 +1407,10 @@ LLVMAOTFastLoopEmitter >> emitInjectIntoRegisterLoopFrom: guards pc0Block: pc0Bl
 	i1 := b addNuw: iPhi and: (LLVMValue i64: 1).
 	b br: hdrBlk.
 
-	self builder patchPhiLineAt: iPhiIdx inBlock: hdrBlk reg: iPhi type: LLVMType i64 incoming: {
-			(LLVMValue i64: 0) -> preEndBlk.
-			i1 -> stepBlk }.
-	self builder patchPhiLineAt: accPhiIdx inBlock: hdrBlk reg: accPhi type: LLVMType i64 incoming: {
-			acc0 -> preEndBlk.
-			ovPair first -> stepBlk }.
-	self builder patchPhiLineAt: rcvrPhiIdx inBlock: hdrBlk reg: rcvrPhi type: LLVMType i64 incoming: {
-			rcvr0 -> preEndBlk.
-			rcvrBody -> stepBlk }.
-	self builder patchPhiLineAt: curMPhiIdx inBlock: hdrBlk reg: curMPhi type: LLVMType i64 incoming: {
-			self methodArg -> preEndBlk.
-			curMBody -> stepBlk }.
+	b addIncoming: i1 -> stepBlk toPhi: iPhi in: hdrBlk.
+	b addIncoming: ovPair first -> stepBlk toPhi: accPhi in: hdrBlk.
+	b addIncoming: rcvrBody -> stepBlk toPhi: rcvrPhi in: hdrBlk.
+	b addIncoming: curMBody -> stepBlk toPhi: curMPhi in: hdrBlk.
 
 	b positionAtEnd: doneBlk.
 	self emitFastLoopReturn: accPhi atPc: 18 methodValue: curMPhi prefix: 'fip'
@@ -1513,7 +1495,7 @@ LLVMAOTFastLoopEmitter >> emitDoAccumLoopFrom: spec [
 	"Emit transactional Pattern-2 register accumulator loop for SequenceableCollection>>#do:
 	with 256-iteration heartbeat, GC/safepoint reload, and mid-loop yield to `pc_6_entry`."
 
-	| b fn preEndBlk pc6Blk nsVal nsSmi riOff hdrBlk iPhi iPhiIdx accPhi accPhiIdx rcvrPhi rcvrPhiIdx tvPhi tvPhiIdx curMPhi curMPhiIdx hb0Blk doneBlk bodyBlk hbInfo rcvrBody curMBody tvBody accBody el useElem arithBlk rhsOop ovPair stepBlk yieldBlk i1 i1Smi |
+	| b fn preEndBlk pc6Blk nsVal nsSmi riOff hdrBlk iPhi accPhi rcvrPhi tvPhi curMPhi hb0Blk doneBlk bodyBlk hbInfo rcvrBody curMBody tvBody accBody el useElem arithBlk rhsOop ovPair stepBlk yieldBlk i1 i1Smi |
 	b := self builder.
 	fn := self function.
 	preEndBlk := spec at: #preEndBlk.
@@ -1527,15 +1509,10 @@ LLVMAOTFastLoopEmitter >> emitDoAccumLoopFrom: spec [
 
 	b positionAtEnd: hdrBlk.
 	iPhi := b phi: LLVMType i64 incoming: { (LLVMValue i64: 0) -> preEndBlk }.
-	iPhiIdx := hdrBlk instructions size.
 	accPhi := b phi: LLVMType i64 incoming: { (spec at: #acc0) -> preEndBlk }.
-	accPhiIdx := hdrBlk instructions size.
 	rcvrPhi := b phi: LLVMType i64 incoming: { (spec at: #rcvr0) -> preEndBlk }.
-	rcvrPhiIdx := hdrBlk instructions size.
 	tvPhi := b phi: LLVMType i64 incoming: { (spec at: #tv0) -> preEndBlk }.
-	tvPhiIdx := hdrBlk instructions size.
 	curMPhi := b phi: LLVMType i64 incoming: { self methodArg -> preEndBlk }.
-	curMPhiIdx := hdrBlk instructions size.
 
 	hb0Blk := fn appendBlock: 'fl_do_p2_hb0'.
 	doneBlk := fn appendBlock: 'fl_do_p2_done'.
@@ -1602,21 +1579,11 @@ LLVMAOTFastLoopEmitter >> emitDoAccumLoopFrom: spec [
 	i1 := b addNuw: iPhi and: (LLVMValue i64: 1).
 	b br: hdrBlk.
 
-	self builder patchPhiLineAt: iPhiIdx inBlock: hdrBlk reg: iPhi type: LLVMType i64 incoming: {
-			(LLVMValue i64: 0) -> preEndBlk.
-			i1 -> stepBlk }.
-	self builder patchPhiLineAt: accPhiIdx inBlock: hdrBlk reg: accPhi type: LLVMType i64 incoming: {
-			(spec at: #acc0) -> preEndBlk.
-			ovPair first -> stepBlk }.
-	self builder patchPhiLineAt: rcvrPhiIdx inBlock: hdrBlk reg: rcvrPhi type: LLVMType i64 incoming: {
-			(spec at: #rcvr0) -> preEndBlk.
-			rcvrBody -> stepBlk }.
-	self builder patchPhiLineAt: tvPhiIdx inBlock: hdrBlk reg: tvPhi type: LLVMType i64 incoming: {
-			(spec at: #tv0) -> preEndBlk.
-			tvBody -> stepBlk }.
-	self builder patchPhiLineAt: curMPhiIdx inBlock: hdrBlk reg: curMPhi type: LLVMType i64 incoming: {
-			self methodArg -> preEndBlk.
-			curMBody -> stepBlk }.
+	b addIncoming: i1 -> stepBlk toPhi: iPhi in: hdrBlk.
+	b addIncoming: ovPair first -> stepBlk toPhi: accPhi in: hdrBlk.
+	b addIncoming: rcvrBody -> stepBlk toPhi: rcvrPhi in: hdrBlk.
+	b addIncoming: tvBody -> stepBlk toPhi: tvPhi in: hdrBlk.
+	b addIncoming: curMBody -> stepBlk toPhi: curMPhi in: hdrBlk.
 
 	b positionAtEnd: yieldBlk.
 	b store: accBody to: (b gepI8: (b intToPtr: tvBody type: LLVMType ptr) offset: riOff) align: 8 tbaa: self module tbaaSpurPayloadId.
@@ -1716,7 +1683,7 @@ LLVMAOTFastLoopEmitter >> emitDoAccumMatchAndInitFrom: p2ChkBlk blkNs: blkNs blk
 LLVMAOTFastLoopEmitter >> emitDoPureReadLoopFrom: preEndBlk rcvr0: rcvr0 expArrCi: expArrCi nsVal: nsVal checkPlusOneI1: checkPlusOne [
 	"Emit fast loop for trivial 1-arg pure element-read / no-op blocks: `[:x | ]`, `[:x | x]`, `[:x | x + 1]`."
 
-	| b fn pc6Blk nsSmi hdrBlk iPhi iPhiIdx rcvrPhi rcvrPhiIdx curMPhi curMPhiIdx hb0Blk doneBlk hbCallBlk bodyBlk hbGateBlk hbOkBlk hbBailBlk rlPair reverifyOkBlk revFailBlk rcvrBody curMBody checkBlk el stepBlk yieldBlk i1 i1Smi ovRes ovFl |
+	| b fn pc6Blk nsSmi hdrBlk iPhi rcvrPhi curMPhi hb0Blk doneBlk hbCallBlk bodyBlk hbGateBlk hbOkBlk hbBailBlk rlPair reverifyOkBlk revFailBlk rcvrBody curMBody checkBlk el stepBlk yieldBlk i1 i1Smi ovRes ovFl |
 	b := self builder.
 	fn := self function.
 	pc6Blk := self pcEntryBlockAt: 6.
@@ -1727,11 +1694,8 @@ LLVMAOTFastLoopEmitter >> emitDoPureReadLoopFrom: preEndBlk rcvr0: rcvr0 expArrC
 
 	b positionAtEnd: hdrBlk.
 	iPhi := b phi: LLVMType i64 incoming: { (LLVMValue i64: 0) -> preEndBlk }.
-	iPhiIdx := hdrBlk instructions size.
 	rcvrPhi := b phi: LLVMType i64 incoming: { rcvr0 -> preEndBlk }.
-	rcvrPhiIdx := hdrBlk instructions size.
 	curMPhi := b phi: LLVMType i64 incoming: { self methodArg -> preEndBlk }.
-	curMPhiIdx := hdrBlk instructions size.
 
 	hb0Blk := fn appendBlock: 'fl_do_pr_hb0'.
 	doneBlk := fn appendBlock: 'fl_do_pr_done'.
@@ -1823,15 +1787,9 @@ LLVMAOTFastLoopEmitter >> emitDoPureReadLoopFrom: preEndBlk rcvr0: rcvr0 expArrC
 	i1 := b addNuw: iPhi and: (LLVMValue i64: 1).
 	b br: hdrBlk.
 
-	self builder patchPhiLineAt: iPhiIdx inBlock: hdrBlk reg: iPhi type: LLVMType i64 incoming: {
-			(LLVMValue i64: 0) -> preEndBlk.
-			i1 -> stepBlk }.
-	self builder patchPhiLineAt: rcvrPhiIdx inBlock: hdrBlk reg: rcvrPhi type: LLVMType i64 incoming: {
-			rcvr0 -> preEndBlk.
-			rcvrBody -> stepBlk }.
-	self builder patchPhiLineAt: curMPhiIdx inBlock: hdrBlk reg: curMPhi type: LLVMType i64 incoming: {
-			self methodArg -> preEndBlk.
-			curMBody -> stepBlk }.
+	b addIncoming: i1 -> stepBlk toPhi: iPhi in: hdrBlk.
+	b addIncoming: rcvrBody -> stepBlk toPhi: rcvrPhi in: hdrBlk.
+	b addIncoming: curMBody -> stepBlk toPhi: curMPhi in: hdrBlk.
 
 	b positionAtEnd: doneBlk.
 	self emitFastLoopReturn: rcvrPhi atPc: 26 methodValue: curMPhi prefix: 'fdpr'
@@ -2101,23 +2059,17 @@ LLVMAOTFastLoopEmitter >> emitNumberToDoFastLoopFallbackTo: pc0Block [
 LLVMAOTFastLoopEmitter >> emitNumberToDoGeneralLoopAt: flTodoHdr from: genPreBlk parts: parts bcs: ftBcs rcvr0: rcvr0 stop0: stop0 [
 	"Emit general zero-frame `@llvmir_aot_eval_leaf` loop for Number>>#to:do:."
 
-	| b fn curPhi curPhiIdx cbPhi cbPhiIdx brPhi brPhiIdx c0Phi c0PhiIdx c1Phi c1PhiIdx curMPhi curMPhiIdx hb0Blk doneBlk hbCallBlk bodyBlk hbGateBlk hbOkBlk hbBailBlk hbPartsBlk yieldBlk yieldOvBlk stepBlk rlPair blkRl scanRl rlParts cbBody brBody c0Body c1Body curMBody evalRes iov nxt ifl |
+	| b fn curPhi cbPhi brPhi c0Phi c1Phi curMPhi hb0Blk doneBlk hbCallBlk bodyBlk hbGateBlk hbOkBlk hbBailBlk hbPartsBlk yieldBlk yieldOvBlk stepBlk rlPair blkRl scanRl rlParts cbBody brBody c0Body c1Body curMBody evalRes iov nxt ifl |
 	b := self builder.
 	fn := self function.
 
 	b positionAtEnd: flTodoHdr.
 	curPhi := b phi: LLVMType i64 incoming: { rcvr0 -> genPreBlk }.
-	curPhiIdx := flTodoHdr instructions size.
 	cbPhi := b phi: LLVMType i64 incoming: { parts first -> genPreBlk }.
-	cbPhiIdx := flTodoHdr instructions size.
 	brPhi := b phi: LLVMType i64 incoming: { parts second -> genPreBlk }.
-	brPhiIdx := flTodoHdr instructions size.
 	c0Phi := b phi: LLVMType i64 incoming: { parts third -> genPreBlk }.
-	c0PhiIdx := flTodoHdr instructions size.
 	c1Phi := b phi: LLVMType i64 incoming: { parts fourth -> genPreBlk }.
-	c1PhiIdx := flTodoHdr instructions size.
 	curMPhi := b phi: LLVMType i64 incoming: { self methodArg -> genPreBlk }.
-	curMPhiIdx := flTodoHdr instructions size.
 
 	hb0Blk := fn appendBlock: 'fl_todo_hb0'.
 	doneBlk := fn appendBlock: 'fl_todo_done'.
@@ -2216,24 +2168,12 @@ LLVMAOTFastLoopEmitter >> emitNumberToDoGeneralLoopAt: flTodoHdr from: genPreBlk
 	ifl := b extractValue: iov index: 1.
 	b condBr: ifl then: yieldOvBlk else: flTodoHdr branchWeights: self emitBranchWeightsUnlikely.
 
-	self builder patchPhiLineAt: curPhiIdx inBlock: flTodoHdr reg: curPhi type: LLVMType i64 incoming: {
-			rcvr0 -> genPreBlk.
-			nxt -> stepBlk }.
-	self builder patchPhiLineAt: cbPhiIdx inBlock: flTodoHdr reg: cbPhi type: LLVMType i64 incoming: {
-			parts first -> genPreBlk.
-			cbBody -> stepBlk }.
-	self builder patchPhiLineAt: brPhiIdx inBlock: flTodoHdr reg: brPhi type: LLVMType i64 incoming: {
-			parts second -> genPreBlk.
-			brBody -> stepBlk }.
-	self builder patchPhiLineAt: c0PhiIdx inBlock: flTodoHdr reg: c0Phi type: LLVMType i64 incoming: {
-			parts third -> genPreBlk.
-			c0Body -> stepBlk }.
-	self builder patchPhiLineAt: c1PhiIdx inBlock: flTodoHdr reg: c1Phi type: LLVMType i64 incoming: {
-			parts fourth -> genPreBlk.
-			c1Body -> stepBlk }.
-	self builder patchPhiLineAt: curMPhiIdx inBlock: flTodoHdr reg: curMPhi type: LLVMType i64 incoming: {
-			self methodArg -> genPreBlk.
-			curMBody -> stepBlk }.
+	b addIncoming: nxt -> stepBlk toPhi: curPhi in: flTodoHdr.
+	b addIncoming: cbBody -> stepBlk toPhi: cbPhi in: flTodoHdr.
+	b addIncoming: brBody -> stepBlk toPhi: brPhi in: flTodoHdr.
+	b addIncoming: c0Body -> stepBlk toPhi: c0Phi in: flTodoHdr.
+	b addIncoming: c1Body -> stepBlk toPhi: c1Phi in: flTodoHdr.
+	b addIncoming: curMBody -> stepBlk toPhi: curMPhi in: flTodoHdr.
 
 	b positionAtEnd: yieldOvBlk.
 	self store: curPhi toTempAt: 2.
@@ -2323,18 +2263,14 @@ LLVMAOTFastLoopEmitter >> emitNumberToDoPattern2From: p2ChkBlk parts: parts cbPt
 LLVMAOTFastLoopEmitter >> emitNumberToDoPattern2LoopAt: p2HdrBlk from: p2InitBlk c0: c0 ri: ri riOff: riOff s0: s0 rcvr0: rcvr0 stop0: stop0 [
 	"Emit register loop for Number>>#to:do: Pattern-2 accumulator."
 
-	| b fn curPhi curPhiIdx accPhi accPhiIdx tvPhi tvPhiIdx curMPhi curMPhiIdx hb0Blk doneBlk hbCallBlk bodyBlk hbGateBlk hbOkBlk hbBailBlk rlPair revTvBlk revOkBlk revFailBlk tvAccPair tvBody accBody curMBody sov sum sfl stepBlk iov nxt ifl ovBlk iovBlk |
+	| b fn curPhi accPhi tvPhi curMPhi hb0Blk doneBlk hbCallBlk bodyBlk hbGateBlk hbOkBlk hbBailBlk rlPair revTvBlk revOkBlk revFailBlk tvAccPair tvBody accBody curMBody sov sum sfl stepBlk iov nxt ifl ovBlk iovBlk |
 	b := self builder.
 	fn := self function.
 	b positionAtEnd: p2HdrBlk.
 	curPhi := b phi: LLVMType i64 incoming: { rcvr0 -> p2InitBlk }.
-	curPhiIdx := p2HdrBlk instructions size.
 	accPhi := b phi: LLVMType i64 incoming: { s0 -> p2InitBlk }.
-	accPhiIdx := p2HdrBlk instructions size.
 	tvPhi := b phi: LLVMType i64 incoming: { c0 -> p2InitBlk }.
-	tvPhiIdx := p2HdrBlk instructions size.
 	curMPhi := b phi: LLVMType i64 incoming: { self methodArg -> p2InitBlk }.
-	curMPhiIdx := p2HdrBlk instructions size.
 
 	hb0Blk := fn appendBlock: 'fl_todo_p2_hb0'.
 	doneBlk := fn appendBlock: 'fl_todo_p2_done'.
@@ -2423,18 +2359,10 @@ LLVMAOTFastLoopEmitter >> emitNumberToDoPattern2LoopAt: p2HdrBlk from: p2InitBlk
 	ifl := b extractValue: iov index: 1.
 	b condBr: ifl then: iovBlk else: p2HdrBlk branchWeights: self emitBranchWeightsUnlikely.
 
-	self builder patchPhiLineAt: curPhiIdx inBlock: p2HdrBlk reg: curPhi type: LLVMType i64 incoming: {
-			rcvr0 -> p2InitBlk.
-			nxt -> stepBlk }.
-	self builder patchPhiLineAt: accPhiIdx inBlock: p2HdrBlk reg: accPhi type: LLVMType i64 incoming: {
-			s0 -> p2InitBlk.
-			sum -> stepBlk }.
-	self builder patchPhiLineAt: tvPhiIdx inBlock: p2HdrBlk reg: tvPhi type: LLVMType i64 incoming: {
-			c0 -> p2InitBlk.
-			tvBody -> stepBlk }.
-	self builder patchPhiLineAt: curMPhiIdx inBlock: p2HdrBlk reg: curMPhi type: LLVMType i64 incoming: {
-			self methodArg -> p2InitBlk.
-			curMBody -> stepBlk }.
+	b addIncoming: nxt -> stepBlk toPhi: curPhi in: p2HdrBlk.
+	b addIncoming: sum -> stepBlk toPhi: accPhi in: p2HdrBlk.
+	b addIncoming: tvBody -> stepBlk toPhi: tvPhi in: p2HdrBlk.
+	b addIncoming: curMBody -> stepBlk toPhi: curMPhi in: p2HdrBlk.
 
 	b positionAtEnd: ovBlk.
 	b store: accBody to: (b gepI8: (b intToPtr: tvBody type: LLVMType ptr) offset: riOff) align: 8 tbaa: self module tbaaSpurPayloadId.
@@ -2518,7 +2446,7 @@ LLVMAOTFastLoopEmitter >> emitAdoHeartbeatAt: hbCallBlk rcvr: rcvrPhi darr: darr
 LLVMAOTFastLoopEmitter >> emitAdoPureLeafLoopWithGuards: guards doneBlock: doneBlk pc0Block: pc0Block [
 	"Emit transactional pure-leaf loop for Dictionary>>#associationsDo:."
 
-	| b fn parts hdrBlk phiIdxs iPhi rcvrPhi darrPhi cbPhi brPhi c0Phi c1Phi curMPhi hb0Blk hbCallBlk ldBlk hbGateBlk revInfo rlParts callBlk stepBlk rcvrBody darrBody cbBody brBody c0Body c1Body curMBody el evalRes i1 |
+	| b fn parts hdrBlk iPhi rcvrPhi darrPhi cbPhi brPhi c0Phi c1Phi curMPhi hb0Blk hbCallBlk ldBlk hbGateBlk revInfo rlParts callBlk stepBlk rcvrBody darrBody cbBody brBody c0Body c1Body curMBody el evalRes i1 |
 	b := self builder.
 	fn := self function.
 	parts := guards at: #parts.
@@ -2526,23 +2454,14 @@ LLVMAOTFastLoopEmitter >> emitAdoPureLeafLoopWithGuards: guards doneBlock: doneB
 	b br: hdrBlk.
 
 	b positionAtEnd: hdrBlk.
-	phiIdxs := OrderedCollection new: 8.
 	iPhi := b phi: LLVMType i64 incoming: { (LLVMValue i64: 0) -> parts fifth }.
-	phiIdxs add: hdrBlk instructions size.
 	rcvrPhi := b phi: LLVMType i64 incoming: { (guards at: #rcvr0) -> parts fifth }.
-	phiIdxs add: hdrBlk instructions size.
 	darrPhi := b phi: LLVMType i64 incoming: { (guards at: #darr) -> parts fifth }.
-	phiIdxs add: hdrBlk instructions size.
 	cbPhi := b phi: LLVMType i64 incoming: { parts first -> parts fifth }.
-	phiIdxs add: hdrBlk instructions size.
 	brPhi := b phi: LLVMType i64 incoming: { parts second -> parts fifth }.
-	phiIdxs add: hdrBlk instructions size.
 	c0Phi := b phi: LLVMType i64 incoming: { parts third -> parts fifth }.
-	phiIdxs add: hdrBlk instructions size.
 	c1Phi := b phi: LLVMType i64 incoming: { parts fourth -> parts fifth }.
-	phiIdxs add: hdrBlk instructions size.
 	curMPhi := b phi: LLVMType i64 incoming: { self methodArg -> parts fifth }.
-	phiIdxs add: hdrBlk instructions size.
 
 	hb0Blk := fn appendBlock: 'fl_ado_hb0'.
 	b
@@ -2640,30 +2559,14 @@ LLVMAOTFastLoopEmitter >> emitAdoPureLeafLoopWithGuards: guards doneBlock: doneB
 	i1 := b addNuw: iPhi and: (LLVMValue i64: 1).
 	b br: hdrBlk.
 
-	self builder patchPhiLineAt: (phiIdxs at: 1) inBlock: hdrBlk reg: iPhi type: LLVMType i64 incoming: {
-			(LLVMValue i64: 0) -> parts fifth.
-			i1 -> stepBlk }.
-	self builder patchPhiLineAt: (phiIdxs at: 2) inBlock: hdrBlk reg: rcvrPhi type: LLVMType i64 incoming: {
-			(guards at: #rcvr0) -> parts fifth.
-			rcvrBody -> stepBlk }.
-	self builder patchPhiLineAt: (phiIdxs at: 3) inBlock: hdrBlk reg: darrPhi type: LLVMType i64 incoming: {
-			(guards at: #darr) -> parts fifth.
-			darrBody -> stepBlk }.
-	self builder patchPhiLineAt: (phiIdxs at: 4) inBlock: hdrBlk reg: cbPhi type: LLVMType i64 incoming: {
-			parts first -> parts fifth.
-			cbBody -> stepBlk }.
-	self builder patchPhiLineAt: (phiIdxs at: 5) inBlock: hdrBlk reg: brPhi type: LLVMType i64 incoming: {
-			parts second -> parts fifth.
-			brBody -> stepBlk }.
-	self builder patchPhiLineAt: (phiIdxs at: 6) inBlock: hdrBlk reg: c0Phi type: LLVMType i64 incoming: {
-			parts third -> parts fifth.
-			c0Body -> stepBlk }.
-	self builder patchPhiLineAt: (phiIdxs at: 7) inBlock: hdrBlk reg: c1Phi type: LLVMType i64 incoming: {
-			parts fourth -> parts fifth.
-			c1Body -> stepBlk }.
-	self builder patchPhiLineAt: (phiIdxs at: 8) inBlock: hdrBlk reg: curMPhi type: LLVMType i64 incoming: {
-			self methodArg -> parts fifth.
-			curMBody -> stepBlk }.
+	b addIncoming: i1 -> stepBlk toPhi: iPhi in: hdrBlk.
+	b addIncoming: rcvrBody -> stepBlk toPhi: rcvrPhi in: hdrBlk.
+	b addIncoming: darrBody -> stepBlk toPhi: darrPhi in: hdrBlk.
+	b addIncoming: cbBody -> stepBlk toPhi: cbPhi in: hdrBlk.
+	b addIncoming: brBody -> stepBlk toPhi: brPhi in: hdrBlk.
+	b addIncoming: c0Body -> stepBlk toPhi: c0Phi in: hdrBlk.
+	b addIncoming: c1Body -> stepBlk toPhi: c1Phi in: hdrBlk.
+	b addIncoming: curMBody -> stepBlk toPhi: curMPhi in: hdrBlk.
 
 	b positionAtEnd: doneBlk.
 	self emitFastLoopReturn: rcvrPhi atPc: 14 methodValue: curMPhi prefix: 'fado'
@@ -3100,25 +3003,18 @@ LLVMAOTFastLoopEmitter >> emitKvdPattern2HeartbeatAt: hbCallBlk rcvr: rcvrPhi da
 LLVMAOTFastLoopEmitter >> emitKvdPattern2LoopWithGuards: guards pc0Block: pc0Block [
 	"Emit transactional register loop for Dictionary>>#keysAndValuesDo: Pattern-2 accumulator."
 
-	| b fn p2HdrBlk p2InitBlk iPhi accPhi rcvrPhi darrPhi tvPhi curMPhi phiIdxs hb0Blk commitBlk hbCallBlk ldBlk hbGateBlk revInfo rcvrBody darrBody tvBody accBody curMBody el asBlk ashBlk addBlk sumBlk stepBlk asPtr ash valOff val ovPair sumVal accNext i1 |
+	| b fn p2HdrBlk p2InitBlk iPhi accPhi rcvrPhi darrPhi tvPhi curMPhi hb0Blk commitBlk hbCallBlk ldBlk hbGateBlk revInfo rcvrBody darrBody tvBody accBody curMBody el asBlk ashBlk addBlk sumBlk stepBlk asPtr ash valOff val ovPair sumVal accNext i1 |
 	b := self builder.
 	fn := self function.
 	p2HdrBlk := guards at: #p2HdrBlk.
 	p2InitBlk := guards at: #p2InitBlk.
 	b positionAtEnd: p2HdrBlk.
-	phiIdxs := OrderedCollection new: 6.
 	iPhi := b phi: LLVMType i64 incoming: { (LLVMValue i64: 0) -> p2InitBlk }.
-	phiIdxs add: p2HdrBlk instructions size.
 	accPhi := b phi: LLVMType i64 incoming: { (guards at: #s0) -> p2InitBlk }.
-	phiIdxs add: p2HdrBlk instructions size.
 	rcvrPhi := b phi: LLVMType i64 incoming: { (guards at: #rcvr0) -> p2InitBlk }.
-	phiIdxs add: p2HdrBlk instructions size.
 	darrPhi := b phi: LLVMType i64 incoming: { (guards at: #darr) -> p2InitBlk }.
-	phiIdxs add: p2HdrBlk instructions size.
 	tvPhi := b phi: LLVMType i64 incoming: { (guards at: #c0) -> p2InitBlk }.
-	phiIdxs add: p2HdrBlk instructions size.
 	curMPhi := b phi: LLVMType i64 incoming: { self methodArg -> p2InitBlk }.
-	phiIdxs add: p2HdrBlk instructions size.
 
 	hb0Blk := fn appendBlock: 'fl_kvd_p2_hb0'.
 	commitBlk := fn appendBlock: 'fl_kvd_p2_commit'.
@@ -3221,24 +3117,12 @@ LLVMAOTFastLoopEmitter >> emitKvdPattern2LoopWithGuards: guards pc0Block: pc0Blo
 	i1 := b addNuw: iPhi and: (LLVMValue i64: 1).
 	b br: p2HdrBlk.
 
-	self builder patchPhiLineAt: (phiIdxs at: 1) inBlock: p2HdrBlk reg: iPhi type: LLVMType i64 incoming: {
-			(LLVMValue i64: 0) -> p2InitBlk.
-			i1 -> stepBlk }.
-	self builder patchPhiLineAt: (phiIdxs at: 2) inBlock: p2HdrBlk reg: accPhi type: LLVMType i64 incoming: {
-			(guards at: #s0) -> p2InitBlk.
-			accNext -> stepBlk }.
-	self builder patchPhiLineAt: (phiIdxs at: 3) inBlock: p2HdrBlk reg: rcvrPhi type: LLVMType i64 incoming: {
-			(guards at: #rcvr0) -> p2InitBlk.
-			rcvrBody -> stepBlk }.
-	self builder patchPhiLineAt: (phiIdxs at: 4) inBlock: p2HdrBlk reg: darrPhi type: LLVMType i64 incoming: {
-			(guards at: #darr) -> p2InitBlk.
-			darrBody -> stepBlk }.
-	self builder patchPhiLineAt: (phiIdxs at: 5) inBlock: p2HdrBlk reg: tvPhi type: LLVMType i64 incoming: {
-			(guards at: #c0) -> p2InitBlk.
-			tvBody -> stepBlk }.
-	self builder patchPhiLineAt: (phiIdxs at: 6) inBlock: p2HdrBlk reg: curMPhi type: LLVMType i64 incoming: {
-			self methodArg -> p2InitBlk.
-			curMBody -> stepBlk }.
+	b addIncoming: i1 -> stepBlk toPhi: iPhi in: p2HdrBlk.
+	b addIncoming: accNext -> stepBlk toPhi: accPhi in: p2HdrBlk.
+	b addIncoming: rcvrBody -> stepBlk toPhi: rcvrPhi in: p2HdrBlk.
+	b addIncoming: darrBody -> stepBlk toPhi: darrPhi in: p2HdrBlk.
+	b addIncoming: tvBody -> stepBlk toPhi: tvPhi in: p2HdrBlk.
+	b addIncoming: curMBody -> stepBlk toPhi: curMPhi in: p2HdrBlk.
 
 	b positionAtEnd: commitBlk.
 	b store: accPhi to: (b gepI8: (b intToPtr: tvPhi type: LLVMType ptr) offset: (guards at: #riOff)) align: 8 tbaa: self module tbaaSpurPayloadId.
@@ -3308,7 +3192,7 @@ LLVMAOTFastLoopEmitter >> emitKvdPureLeafHeartbeatAt: hbCallBlk rcvr: rcvrPhi da
 LLVMAOTFastLoopEmitter >> emitKvdPureLeafLoopFrom: chkPureBlk guards: guards doneBlock: doneBlk pc0Block: pc0Block [
 	"Emit transactional pure-leaf loop for Dictionary>>#keysAndValuesDo:."
 
-	| b fn parts pbcs hdrBlk phiIdxs iPhi rcvrPhi darrPhi cbPhi brPhi c0Phi c1Phi curMPhi hb0Blk hbCallBlk hbGateBlk revInfo rlParts ldBlk rcvrBody darrBody cbBody brBody c0Body c1Body curMBody chkAsBlk ashBlk callBlk stepBlk el asPtr ash asK asV evalRes i1 |
+	| b fn parts pbcs hdrBlk iPhi rcvrPhi darrPhi cbPhi brPhi c0Phi c1Phi curMPhi hb0Blk hbCallBlk hbGateBlk revInfo rlParts ldBlk rcvrBody darrBody cbBody brBody c0Body c1Body curMBody chkAsBlk ashBlk callBlk stepBlk el asPtr ash asK asV evalRes i1 |
 	b := self builder.
 	fn := self function.
 	parts := guards at: #parts.
@@ -3331,23 +3215,14 @@ LLVMAOTFastLoopEmitter >> emitKvdPureLeafLoopFrom: chkPureBlk guards: guards don
 		branchWeights: self emitBranchWeightsLikely.
 
 	b positionAtEnd: hdrBlk.
-	phiIdxs := OrderedCollection new: 8.
 	iPhi := b phi: LLVMType i64 incoming: { (LLVMValue i64: 0) -> chkPureBlk }.
-	phiIdxs add: hdrBlk instructions size.
 	rcvrPhi := b phi: LLVMType i64 incoming: { (guards at: #rcvr0) -> chkPureBlk }.
-	phiIdxs add: hdrBlk instructions size.
 	darrPhi := b phi: LLVMType i64 incoming: { (guards at: #darr) -> chkPureBlk }.
-	phiIdxs add: hdrBlk instructions size.
 	cbPhi := b phi: LLVMType i64 incoming: { parts first -> chkPureBlk }.
-	phiIdxs add: hdrBlk instructions size.
 	brPhi := b phi: LLVMType i64 incoming: { parts second -> chkPureBlk }.
-	phiIdxs add: hdrBlk instructions size.
 	c0Phi := b phi: LLVMType i64 incoming: { parts third -> chkPureBlk }.
-	phiIdxs add: hdrBlk instructions size.
 	c1Phi := b phi: LLVMType i64 incoming: { parts fourth -> chkPureBlk }.
-	phiIdxs add: hdrBlk instructions size.
 	curMPhi := b phi: LLVMType i64 incoming: { self methodArg -> chkPureBlk }.
-	phiIdxs add: hdrBlk instructions size.
 
 	hb0Blk := fn appendBlock: 'fl_kvd_hb0'.
 	b
@@ -3462,30 +3337,14 @@ LLVMAOTFastLoopEmitter >> emitKvdPureLeafLoopFrom: chkPureBlk guards: guards don
 	i1 := b addNuw: iPhi and: (LLVMValue i64: 1).
 	b br: hdrBlk.
 
-	self builder patchPhiLineAt: (phiIdxs at: 1) inBlock: hdrBlk reg: iPhi type: LLVMType i64 incoming: {
-			(LLVMValue i64: 0) -> chkPureBlk.
-			i1 -> stepBlk }.
-	self builder patchPhiLineAt: (phiIdxs at: 2) inBlock: hdrBlk reg: rcvrPhi type: LLVMType i64 incoming: {
-			(guards at: #rcvr0) -> chkPureBlk.
-			rcvrBody -> stepBlk }.
-	self builder patchPhiLineAt: (phiIdxs at: 3) inBlock: hdrBlk reg: darrPhi type: LLVMType i64 incoming: {
-			(guards at: #darr) -> chkPureBlk.
-			darrBody -> stepBlk }.
-	self builder patchPhiLineAt: (phiIdxs at: 4) inBlock: hdrBlk reg: cbPhi type: LLVMType i64 incoming: {
-			parts first -> chkPureBlk.
-			cbBody -> stepBlk }.
-	self builder patchPhiLineAt: (phiIdxs at: 5) inBlock: hdrBlk reg: brPhi type: LLVMType i64 incoming: {
-			parts second -> chkPureBlk.
-			brBody -> stepBlk }.
-	self builder patchPhiLineAt: (phiIdxs at: 6) inBlock: hdrBlk reg: c0Phi type: LLVMType i64 incoming: {
-			parts third -> chkPureBlk.
-			c0Body -> stepBlk }.
-	self builder patchPhiLineAt: (phiIdxs at: 7) inBlock: hdrBlk reg: c1Phi type: LLVMType i64 incoming: {
-			parts fourth -> chkPureBlk.
-			c1Body -> stepBlk }.
-	self builder patchPhiLineAt: (phiIdxs at: 8) inBlock: hdrBlk reg: curMPhi type: LLVMType i64 incoming: {
-			self methodArg -> chkPureBlk.
-			curMBody -> stepBlk }.
+	b addIncoming: i1 -> stepBlk toPhi: iPhi in: hdrBlk.
+	b addIncoming: rcvrBody -> stepBlk toPhi: rcvrPhi in: hdrBlk.
+	b addIncoming: darrBody -> stepBlk toPhi: darrPhi in: hdrBlk.
+	b addIncoming: cbBody -> stepBlk toPhi: cbPhi in: hdrBlk.
+	b addIncoming: brBody -> stepBlk toPhi: brPhi in: hdrBlk.
+	b addIncoming: c0Body -> stepBlk toPhi: c0Phi in: hdrBlk.
+	b addIncoming: c1Body -> stepBlk toPhi: c1Phi in: hdrBlk.
+	b addIncoming: curMBody -> stepBlk toPhi: curMPhi in: hdrBlk.
 
 	b positionAtEnd: doneBlk.
 	self emitFastLoopReturn: rcvrPhi atPc: 6 methodValue: curMPhi prefix: 'fkvd'

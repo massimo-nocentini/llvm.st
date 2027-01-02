@@ -1876,10 +1876,24 @@ LLVMIRBuilder >> phi: anLLVMType incoming: pairsArray [
 ]
 
 { #category : 'ssa' }
-LLVMIRBuilder >> patchPhiLineAt: lineIdx inBlock: block reg: reg type: anLLVMType incoming: pairsArray [
-	"Give the phi node reg, emitted as line lineIdx of block, its final incoming pairs."
+LLVMIRBuilder >> addIncoming: aPair toPhi: aRegister in: aBlock [
+	"Add the edge `value -> block` to a phi node that is already in aBlock, usually the back edge of a loop."
 
-	block instructions at: lineIdx put: (self phiLineFor: reg type: anLLVMType incoming: pairsArray)
+	| prefix instructions index line insertAt |
+	prefix := aRegister irOperand , ' = phi '.
+	instructions := aBlock instructions.
+	index := instructions findFirst: [ :each | each beginsWith: prefix ].
+	index = 0 ifTrue: [ self error: aBlock name , ' has no phi ' , aRegister irOperand ].
+	line := instructions at: index.
+	insertAt := line findLastOccurrenceOfString: ' ]' startingAt: 1.
+	instructions at: index put: (line copyFrom: 1 to: insertAt + 1) , ', ' , (self phiEdgeFor: aPair)
+		, (line allButFirst: insertAt + 1)
+]
+
+{ #category : 'private' }
+LLVMIRBuilder >> phiEdgeFor: aPair [
+
+	^ '[ ' , aPair key irOperand , ', ' , (self blockLabelOf: aPair value) , ' ]'
 ]
 
 { #category : 'private' }
@@ -1893,12 +1907,7 @@ LLVMIRBuilder >> phiLineFor: reg type: anLLVMType incoming: pairsArray [
 			  space.
 		  pairsArray withIndexDo: [ :pair :i |
 			  i > 1 ifTrue: [ s nextPutAll: ', ' ].
-			  s
-				  nextPutAll: '[ ';
-				  nextPutAll: pair key irOperand;
-				  nextPutAll: ', ';
-				  nextPutAll: (self blockLabelOf: pair value);
-				  nextPutAll: ' ]' ] ]
+			  s nextPutAll: (self phiEdgeFor: pair) ] ]
 ]
 
 { #category : 'positioning' }

@@ -2791,7 +2791,7 @@ LLVMAOTSpecializationAndVectorPass >> emitVecInductionStartIn: ctx [
 ]
 
 { #category : 'vector codegen' }
-LLVMAOTSpecializationAndVectorPass >> emitVecInnerLoopBodyAndStoresIn: ctx bodyCtx: bodyCtx innerBlk: innerBlk outerBlk: outerBlk outerMd: outerMd innerMd: innerMd [
+LLVMAOTSpecializationAndVectorPass >> emitVecInnerLoopBodyAndStoresIn: ctx bodyCtx: bodyCtx innerBlk: innerBlk outerMd: outerMd innerMd: innerMd [
 
 	| b plan vk vkNext vriCur vriNext vaccOuter vchunk olatchBlk vkMore storeValues reductionValues |
 	b := self builder.
@@ -2850,33 +2850,9 @@ LLVMAOTSpecializationAndVectorPass >> emitVecInnerLoopBodyAndStoresIn: ctx bodyC
 	olatchBlk := self function appendBlock: (ctx at: #prefix) , 'olatch'.
 	b condBr: vkMore then: innerBlk else: olatchBlk loopMetadata: innerMd.
 
-	b
-		patchPhiLineAt: (bodyCtx at: #vkPhiIdx)
-		inBlock: innerBlk
-		reg: vk
-		type: LLVMType i64
-		incoming: {
-				(LLVMValue i64: 0) -> outerBlk.
-				vkNext -> innerBlk }.
+	b addIncoming: vkNext -> innerBlk toPhi: vk in: innerBlk.
 	1 to: (plan at: #reductions) size do: [ :rIdx |
-		| rop isFloatRed use32 initR phiTy |
-		rop := ((plan at: #reductions) at: rIdx) second.
-		isFloatRed := rop = 'fadd'.
-		use32 := (ctx at: #redUseI32) at: rIdx.
-		initR := use32
-			         ifTrue: [ LLVMValue i32: 0 ]
-			         ifFalse: [ vaccOuter at: rIdx ].
-		phiTy := isFloatRed
-			         ifTrue: [ LLVMType double ]
-			         ifFalse: [ use32 ifTrue: [ LLVMType i32 ] ifFalse: [ LLVMType i64 ] ].
-		b
-			patchPhiLineAt: ((bodyCtx at: #vriPhiIdxs) at: rIdx)
-			inBlock: innerBlk
-			reg: (vriCur at: rIdx)
-			type: phiTy
-			incoming: {
-					initR -> outerBlk.
-					(vriNext at: rIdx) -> innerBlk } ].
+		b addIncoming: (vriNext at: rIdx) -> innerBlk toPhi: (vriCur at: rIdx) in: innerBlk ].
 
 	bodyCtx at: #vriNext put: vriNext asArray.
 	^ olatchBlk
@@ -2982,7 +2958,7 @@ LLVMAOTSpecializationAndVectorPass >> emitVecLoadArrayMetaIn: ctx [
 { #category : 'vector codegen' }
 LLVMAOTSpecializationAndVectorPass >> emitVecLoopBodyIn: ctx [
 
-	| b fn plan prefix innerMd outerMd preBlk outerBlk innerBlk vi viPhiIdx vaccOuter vaccPhiIdxs vrem vchunk voff0 chunkBase vk vkPhiIdx vriCur vriPhiIdxs olatchBlk bodyCtx viNext |
+	| b fn plan prefix innerMd outerMd preBlk outerBlk innerBlk vi vaccOuter vrem vchunk voff0 chunkBase vk vriCur olatchBlk bodyCtx viNext |
 	b := self builder.
 	fn := self function.
 	plan := ctx at: #plan.
@@ -2996,16 +2972,13 @@ LLVMAOTSpecializationAndVectorPass >> emitVecLoopBodyIn: ctx [
 	b br: outerBlk.
 
 	b positionAtEnd: outerBlk.
-	vi := b phi: LLVMType i64 incoming: #(  ).
-	viPhiIdx := outerBlk instructions size.
+	vi := b phi: LLVMType i64 incoming: { (ctx at: #i0Val) -> preBlk }.
 	vaccOuter := OrderedCollection new.
-	vaccPhiIdxs := OrderedCollection new.
 	1 to: (plan at: #reductions) size do: [ :rIdx |
 		| rop outerTy |
 		rop := ((plan at: #reductions) at: rIdx) second.
 		outerTy := rop = 'fadd' ifTrue: [ LLVMType double ] ifFalse: [ LLVMType i64 ].
-		vaccOuter add: (b phi: outerTy incoming: #(  )).
-		vaccPhiIdxs add: outerBlk instructions size ].
+		vaccOuter add: (b phi: outerTy incoming: { ((ctx at: #acc0Ssa) at: rIdx) -> preBlk }) ].
 
 	vrem := b add: (b sub: (ctx at: #nVal) and: vi) and: (LLVMValue i64: 1).
 	vchunk := b
@@ -3021,24 +2994,19 @@ LLVMAOTSpecializationAndVectorPass >> emitVecLoopBodyIn: ctx [
 	b br: innerBlk.
 
 	b positionAtEnd: innerBlk.
-	vk := b phi: LLVMType i64 incoming: #(  ).
-	vkPhiIdx := innerBlk instructions size.
+	vk := b phi: LLVMType i64 incoming: { (LLVMValue i64: 0) -> outerBlk }.
 	vriCur := OrderedCollection new.
-	vriPhiIdxs := OrderedCollection new.
 	1 to: (plan at: #reductions) size do: [ :rIdx |
-		| rop ty |
-		rop := ((plan at: #reductions) at: rIdx) second.
-		ty := rop = 'fadd'
-			      ifTrue: [ LLVMType double ]
-			      ifFalse: [ ((ctx at: #redUseI32) at: rIdx) ifTrue: [ LLVMType i32 ] ifFalse: [ LLVMType i64 ] ].
-		vriCur add: (b phi: ty incoming: #(  )).
-		vriPhiIdxs add: innerBlk instructions size ].
+		vriCur add: (((ctx at: #redUseI32) at: rIdx)
+				 ifTrue: [ b phi: LLVMType i32 incoming: { (LLVMValue i32: 0) -> outerBlk } ]
+				 ifFalse: [
+					 b
+						 phi: (vaccOuter at: rIdx) type
+						 incoming: { (vaccOuter at: rIdx) -> outerBlk } ]) ].
 
 	bodyCtx := Dictionary new
 		           at: #vk put: vk;
-		           at: #vkPhiIdx put: vkPhiIdx;
 		           at: #vriCur put: vriCur;
-		           at: #vriPhiIdxs put: vriPhiIdxs;
 		           at: #vaccOuter put: vaccOuter;
 		           at: #vchunk put: vchunk;
 		           at: #chunkBase put: chunkBase;
@@ -3054,7 +3022,6 @@ LLVMAOTSpecializationAndVectorPass >> emitVecLoopBodyIn: ctx [
 		             emitVecInnerLoopBodyAndStoresIn: ctx
 		             bodyCtx: bodyCtx
 		             innerBlk: innerBlk
-		             outerBlk: outerBlk
 		             outerMd: outerMd
 		             innerMd: innerMd.
 
@@ -3065,17 +3032,14 @@ LLVMAOTSpecializationAndVectorPass >> emitVecLoopBodyIn: ctx [
 		bodyCtx: bodyCtx
 		olatchBlk: olatchBlk
 		outerBlk: outerBlk
-		preBlk: preBlk
 		vi: vi
-		viPhiIdx: viPhiIdx
 		viNext: viNext
 		vaccOuter: vaccOuter
-		vaccPhiIdxs: vaccPhiIdxs
 		outerMd: outerMd
 ]
 
 { #category : 'vector codegen' }
-LLVMAOTSpecializationAndVectorPass >> finishVecOuterLatchAndPollIn: ctx bodyCtx: bodyCtx olatchBlk: olatchBlk outerBlk: outerBlk preBlk: preBlk vi: vi viPhiIdx: viPhiIdx viNext: viNext vaccOuter: vaccOuter vaccPhiIdxs: vaccPhiIdxs outerMd: outerMd [
+LLVMAOTSpecializationAndVectorPass >> finishVecOuterLatchAndPollIn: ctx bodyCtx: bodyCtx olatchBlk: olatchBlk outerBlk: outerBlk vi: vi viNext: viNext vaccOuter: vaccOuter outerMd: outerMd [
 
 	| b fn plan prefix vriNext vaccNext vdone exitBlk pollBlk evBlk evStayBlk evBailBlk spCur lim ovf hdrPc hdrDepth evSp curMethod methodPtr evIp evRc evOk |
 	b := self builder.
@@ -3097,26 +3061,9 @@ LLVMAOTSpecializationAndVectorPass >> finishVecOuterLatchAndPollIn: ctx bodyCtx:
 	evStayBlk := fn appendBlock: prefix , 'ev_stay'.
 	evBailBlk := fn appendBlock: prefix , 'ev_bail'.
 
-	b
-		patchPhiLineAt: viPhiIdx
-		inBlock: outerBlk
-		reg: vi
-		type: LLVMType i64
-		incoming: {
-				(ctx at: #i0Val) -> preBlk.
-				viNext -> pollBlk }.
+	b addIncoming: viNext -> pollBlk toPhi: vi in: outerBlk.
 	1 to: (plan at: #reductions) size do: [ :rIdx |
-		| rop outerTy |
-		rop := ((plan at: #reductions) at: rIdx) second.
-		outerTy := rop = 'fadd' ifTrue: [ LLVMType double ] ifFalse: [ LLVMType i64 ].
-		b
-			patchPhiLineAt: (vaccPhiIdxs at: rIdx)
-			inBlock: outerBlk
-			reg: (vaccOuter at: rIdx)
-			type: outerTy
-			incoming: {
-					((ctx at: #acc0Ssa) at: rIdx) -> preBlk.
-					(vaccNext at: rIdx) -> pollBlk } ].
+		b addIncoming: (vaccNext at: rIdx) -> pollBlk toPhi: (vaccOuter at: rIdx) in: outerBlk ].
 
 	vdone := b icmp: #sgt lhs: viNext rhs: (ctx at: #nVal).
 	b condBr: vdone then: exitBlk else: pollBlk.
