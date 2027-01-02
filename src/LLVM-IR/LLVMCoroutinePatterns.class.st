@@ -52,11 +52,13 @@ LLVMCoroutinePatterns class >> asyncAwait [
 	The task page needs two numbers. For each it calls the task fetch and awaits it. fetch leaves its handle and its
 	question in the event loop, and suspends; then page leaves its own handle in the promise of fetch and suspends too. So
 	control is back in main, which plays the event loop: it answers the question and resumes fetch. When fetch ends, it
-	stores its result into its promise and goes on with the one who waits there, which is page.
+	stores its result into its promise and goes on with the one who waits there, which is page. If fetch had the answer at
+	once, page would not suspend at all.
 
 	I print 'page: await 1', 'fetch: ask for 1', 'main: answer 10', 'fetch: return 10' and 'fetch: close', the same for 2,
-	and at the end 'page: return 30', 'main: got 30' and 'page: close'. Nobody awaits page, so it goes on with coroNoop, a coroutine that
-	does nothing.
+	and at the end 'page: return 30', 'main: got 30' and 'page: close'. Nobody awaits page, so when it
+	ends it goes on with coroNoop, a coroutine that does nothing.
+
 	These are switched-resume coroutines, as in C++. The async ABI of Swift does the same in another way."
 
 	<script: 'self asyncAwait inspect'>
@@ -67,12 +69,10 @@ LLVMCoroutinePatterns class >> asyncAwait [
 		defineFetchIn: module;
 		definePageIn: module.
 	self mainIn: module do: [ :b |
-		| loop page promise |
+		| loop page |
 		loop := b alloca: self pairType name: 'loop' align: 8.
 		b printLine: 'main: open the page'.
 		page := b call: 'page' returnType: LLVMType ptr args: { loop }.
-		promise := b coroPromise: page align: 8.
-		b store: b coroNoop to: (self waiterIn: promise on: b) align: 8.
 		b
 			while: [ self isNotDone: page on: b ]
 			do: [
@@ -84,20 +84,20 @@ LLVMCoroutinePatterns class >> asyncAwait [
 					store: answer to: number align: 4;
 					coroResume: (b load: LLVMType ptr from: (self waiterIn: loop on: b) align: 8) ].
 		b
-			printLine: 'main: got %d' with: { b load: LLVMType i32 from: (self numberIn: promise on: b) align: 4 };
+			printLine: 'main: got %d' with: { self resultOf: page on: b };
 			coroDestroy: page ].
 	^ module
 ]
 
 { #category : 'coroutines' }
 LLVMCoroutinePatterns class >> await: task in: coroutine on: b [
-	"Emit what 'await' means in other languages: the coroutine suspends until the task is done. Answer the result of the
-	task, which is destroyed."
+	"Emit what 'await' means in other languages: unless the task is done already, the coroutine suspends until it is.
+	Answer the result of the task, which is destroyed."
 
-	| promise result |
-	promise := b coroPromise: task align: 8.
-	coroutine suspendAfterSave: [ b coroAwaitSuspendVoid: 'wait' awaiter: promise handle: coroutine handle ].
-	result := b load: LLVMType i32 from: (self numberIn: promise on: b) align: 4.
+	| result |
+	b if: (self isNotDone: task on: b) then: [
+		coroutine suspendAfterSave: [ b coroAwaitSuspendVoid: 'wait' awaiter: (b coroPromise: task align: 8) handle: coroutine handle ] ].
+	result := self resultOf: task on: b.
 	b coroDestroy: task.
 	^ result
 ]
@@ -160,13 +160,15 @@ LLVMCoroutinePatterns class >> count: counter on: b below: limitValue do: aBlock
 LLVMCoroutinePatterns class >> defineAsync: aName in: module parameters: types do: aBlock [
 	"Emit what an 'async' function is in other languages: a task, a coroutine that others can await. aBlock emits its work
 	and answers the result, an i32. It gets the builder, the function and the coroutine. The promise is a pair: the one who
-	awaits the task, which goes on when the task ends, and the result."
+	awaits the task, which goes on when the task ends, and the result. At first that is coroNoop, a coroutine that does
+	nothing, because the task may end before anyone awaits it."
 
 	module defineFunction: aName returnType: LLVMType ptr paramTypes: types do: [ :b :function |
 		| coroutine promise result |
 		coroutine := LLVMCoroutine on: b.
 		promise := coroutine promise: self pairType align: 8.
 		coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
+		b store: b coroNoop to: (self waiterIn: promise on: b) align: 8.
 		result := aBlock value: b value: function value: coroutine.
 		b
 			printLine: aName , ': return %d' with: { result };
@@ -643,6 +645,13 @@ LLVMCoroutinePatterns class >> queueType [
 	"How many handles were taken, how many were put, and places for 4 of them, which are used again and again."
 
 	^ LLVMType struct: { LLVMType i32. LLVMType i32. (LLVMType array: 4 of: LLVMType ptr) }
+]
+
+{ #category : 'private' }
+LLVMCoroutinePatterns class >> resultOf: task on: b [
+	"The number in the promise of a task that is done."
+
+	^ b load: LLVMType i32 from: (self numberIn: (b coroPromise: task align: 8) on: b) align: 4
 ]
 
 { #category : 'patterns' }

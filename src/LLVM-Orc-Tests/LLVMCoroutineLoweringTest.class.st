@@ -776,6 +776,34 @@ LLVMCoroutineLoweringTest >> testPatternAsyncAwait [
 ]
 
 { #category : 'tests - patterns' }
+LLVMCoroutineLoweringTest >> testPatternAwaitsAnAnswerThatIsThere [
+	"The tasks of asyncAwait with a fetch that never suspends, such as one with a cache."
+
+	| patterns |
+	patterns := LLVMCoroutinePatterns.
+	patterns
+		defineAwaitIn: module;
+		defineAsync: 'fetch' in: module parameters: { LLVMType ptr. LLVMType i32 } do: [ :b :function :coroutine | function argumentAt: 2 ];
+		definePageIn: module;
+		mainIn: module do: [ :b |
+			| page |
+			page := b call: 'page' returnType: LLVMType ptr args: { LLVMValue nullPtr }.
+			b
+				printLine: 'main: got %d' with: { patterns resultOf: page on: b };
+				coroDestroy: page ].
+	self assertProgram: module prints: #(
+		'page: await 1'
+		'fetch: return 1'
+		'fetch: close'
+		'page: await 2'
+		'fetch: return 2'
+		'fetch: close'
+		'page: return 3'
+		'main: got 3'
+		'page: close' )
+]
+
+{ #category : 'tests - patterns' }
 LLVMCoroutineLoweringTest >> testPatternCooperativeScheduler [
 
 	self assertProgram: LLVMCoroutinePatterns cooperativeScheduler prints: #(
