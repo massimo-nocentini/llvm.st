@@ -71,6 +71,19 @@ LLVMCoroutineIntrinsicsTest >> testAddAttributeKeepsTheOthersAndAddsOnce [
 ]
 
 { #category : 'tests - switched-resume' }
+LLVMCoroutineIntrinsicsTest >> testCoroAllocTakesTheTokenOfCoroId [
+
+	| id |
+	id := builder coroIdAlign: 0 promise: nil.
+	self assert: (builder coroAlloc: id) type equals: LLVMType i1.
+	self assertLast: '%alloc.1 = call i1 @llvm.coro.alloc(token %id.0)'.
+	self assertDeclared: 'declare i1 @llvm.coro.alloc(token)'.
+	self should: [ builder coroAlloc: LLVMValue noneToken ] refuseWith: 'needs the token of llvm.coro.id, got token none'.
+	self should: [ builder coroAlloc: (function argumentAt: 1) ] refuseWith: 'needs the token of llvm.coro.id, got ptr %a'.
+	self should: [ builder coroAlloc: nil ] refuseWith: 'needs the token of llvm.coro.id, got nil'
+]
+
+{ #category : 'tests - switched-resume' }
 LLVMCoroutineIntrinsicsTest >> testCoroIdMarksTheFunctionPresplit [
 
 	| promise id |

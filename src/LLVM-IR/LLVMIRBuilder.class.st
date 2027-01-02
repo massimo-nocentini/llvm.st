@@ -64,6 +64,20 @@ LLVMIRBuilder >> coroAlign: anIntegerType [
 	^ self coroFrameConstant: 'align' type: anIntegerType
 ]
 
+{ #category : 'coroutines - switched-resume' }
+LLVMIRBuilder >> coroAlloc: idToken [
+	"Emit `@llvm.coro.alloc`: an i1, whether the frame needs memory. It becomes false where LLVM puts the frame into the
+	stack frame of the caller."
+
+	self coroCheckToken: idToken from: #( 'llvm.coro.id' ) for: 'llvm.coro.alloc'.
+	^ self
+		  callIntrinsic: 'llvm.coro.alloc'
+		  returnType: LLVMType i1
+		  paramTypes: { LLVMType token }
+		  args: { idToken }
+		  name: 'alloc'
+]
+
 { #category : 'private - coroutines' }
 LLVMIRBuilder >> coroCheckAlign: anInteger orZero: aBoolean [
 
@@ -80,6 +94,18 @@ LLVMIRBuilder >> coroCheckNoOther: aNamePrefix [
 		block instructions do: [ :each |
 			(each includesSubstring: '@' , aNamePrefix) ifTrue: [
 				self error: 'Function ' , self currentFunction name , ' already has a ' , aNamePrefix ] ] ]
+]
+
+{ #category : 'private - coroutines' }
+LLVMIRBuilder >> coroCheckToken: aValue from: intrinsicNames for: aName [
+
+	(aValue isNotNil and: [
+		 | definition |
+		 definition := self coroDefinitionOf: aValue.
+		 intrinsicNames anySatisfy: [ :each |
+			 (definition beginsWith: 'call token @' , each , '(') or: [ definition beginsWith: 'call token (...) @' , each , '(' ] ] ]) ifFalse: [
+		self error: aName , ' needs the token of ' , (' or ' join: intrinsicNames) , ', got '
+			, (aValue ifNil: [ 'nil' ] ifNotNil: [ aValue typedOperand ]) ]
 ]
 
 { #category : 'private - coroutines' }
