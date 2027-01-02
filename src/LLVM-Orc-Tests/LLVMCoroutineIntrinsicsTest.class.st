@@ -140,6 +140,30 @@ LLVMCoroutineIntrinsicsTest >> testCoroAllocTakesTheTokenOfCoroId [
 	self should: [ builder coroAlloc: nil ] refuseWith: 'needs the token of llvm.coro.id, got nil'
 ]
 
+{ #category : 'tests - returned continuation' }
+LLVMCoroutineIntrinsicsTest >> testCoroAllocaInTheCoroutine [
+
+	| size memory |
+	self beginRetconReturning: LLVMType ptr resumedWith: {  }.
+	size := LLVMValue i64: 100.
+	memory := builder coroAllocaAlloc: size align: 16.
+	self assert: memory type equals: LLVMType token.
+	self assertLast: '%alloca.2 = call token @llvm.coro.alloca.alloc.i64(i64 100, i32 16)'.
+	self assertDeclared: 'declare token @llvm.coro.alloca.alloc.i64(i64, i32)'.
+	self assert: (builder coroAllocaGet: memory) type equals: LLVMType ptr.
+	self assertLast: '%address.3 = call ptr @llvm.coro.alloca.get(token %alloca.2)'.
+	self assertDeclared: 'declare ptr @llvm.coro.alloca.get(token)'.
+	builder coroAllocaFree: memory.
+	self assertLast: 'call void @llvm.coro.alloca.free(token %alloca.2)'.
+	self assertDeclared: 'declare void @llvm.coro.alloca.free(token)'.
+	builder coroAllocaAlloc: (function argumentAt: 2) align: 1.
+	self assertLast: '%alloca.4 = call token @llvm.coro.alloca.alloc.i32(i32 %n, i32 1)'.
+	self should: [ builder coroAllocaAlloc: handle align: 8 ] refuseWith: 'llvm.coro.alloca.alloc needs an i32 or i64 size, got ptr %hdl.1'.
+	self should: [ builder coroAllocaAlloc: size align: 3 ] refuseWith: 'alignment must be a power of two, got 3'.
+	self should: [ builder coroAllocaGet: id ] refuseWith: 'llvm.coro.alloca.get needs the token of llvm.coro.alloca.alloc'.
+	self should: [ builder coroAllocaFree: id ] refuseWith: 'llvm.coro.alloca.free needs the token of llvm.coro.alloca.alloc'
+]
+
 { #category : 'tests - switched-resume' }
 LLVMCoroutineIntrinsicsTest >> testCoroAwaitSuspend [
 

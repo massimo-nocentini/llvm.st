@@ -86,6 +86,57 @@ LLVMIRBuilder >> coroAlloc: idToken [
 ]
 
 { #category : 'private - coroutines' }
+LLVMIRBuilder >> coroAlloca: allocaToken intrinsic: aName returning: aType [
+
+	self coroCheckToken: allocaToken from: #( 'llvm.coro.alloca.alloc.i32' 'llvm.coro.alloca.alloc.i64' ) for: aName.
+	^ self
+		  callIntrinsic: aName
+		  returnType: aType
+		  paramTypes: { LLVMType token }
+		  args: { allocaToken }
+		  name: 'address'
+]
+
+{ #category : 'coroutines - returned continuation' }
+LLVMIRBuilder >> coroAllocaAlloc: sizeValue align: alignInteger [
+	"Emit `@llvm.coro.alloca.alloc`: memory of a size known only when the coroutine runs. Answer the token for
+	coroAllocaGet: and coroAllocaFree:, which must follow on every path. When it lives across a suspend it comes from the
+	allocator of the coroutine, and that works in returned-continuation coroutines only: opt crashes in the others."
+
+	| name |
+	name := 'llvm.coro.alloca.alloc'.
+	self
+		coroCheckIn: #( 'llvm.coro.id' 'llvm.coro.id.retcon' 'llvm.coro.id.retcon.once' 'llvm.coro.id.async' ) for: name;
+		coroCheckAlign: alignInteger orZero: false.
+	(sizeValue isNotNil and: [ { LLVMType i32. LLVMType i64 } includes: sizeValue type ]) ifFalse: [
+		self error: name , ' needs an i32 or i64 size, got ' , (sizeValue ifNil: [ 'nil' ] ifNotNil: [ sizeValue typedOperand ]) ].
+	^ self
+		  callIntrinsic: name , '.' , sizeValue type intrinsicSuffix
+		  returnType: LLVMType token
+		  paramTypes: {
+				  sizeValue type.
+				  LLVMType i32 }
+		  args: {
+				  sizeValue.
+				  (LLVMValue i32: alignInteger) }
+		  name: 'alloca'
+]
+
+{ #category : 'coroutines - returned continuation' }
+LLVMIRBuilder >> coroAllocaFree: allocaToken [
+	"Emit `@llvm.coro.alloca.free` for the token of coroAllocaAlloc:align:."
+
+	^ self coroAlloca: allocaToken intrinsic: 'llvm.coro.alloca.free' returning: LLVMType void
+]
+
+{ #category : 'coroutines - returned continuation' }
+LLVMIRBuilder >> coroAllocaGet: allocaToken [
+	"Emit `@llvm.coro.alloca.get`: the address of the memory of coroAllocaAlloc:align:."
+
+	^ self coroAlloca: allocaToken intrinsic: 'llvm.coro.alloca.get' returning: LLVMType ptr
+]
+
+{ #category : 'private - coroutines' }
 LLVMIRBuilder >> coroAwaitSuspend: aSuffix returning: aType function: aNameOrValue awaiter: awaiterValue handle: handleValue wrapperReturning: wrapperType [
 
 	| name wrapper |
