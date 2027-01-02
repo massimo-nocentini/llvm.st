@@ -229,6 +229,22 @@ LLVMCoroutinePictureTest >> testPictureOfNothing [
 	self assert: (self boxesIn: canvas) isEmpty
 ]
 
+{ #category : 'tests - modules' }
+LLVMCoroutinePictureTest >> testProgramForAPictureHasLittleTime [
+	"The image waits for the program."
+
+	| module text |
+	self skipWithoutTools.
+	module := LLVMModule named: 'endless'.
+	module defineFunction: 'main' returnType: LLVMType i32 paramTypes: {  } do: [ :b |
+		b while: [ LLVMValue i1: true ] do: [  ].
+		b ret: (LLVMValue i32: 0) ].
+	text := [
+	        module coroutinePicture.
+	        'no error' ] on: Error do: [ :error | error messageText ].
+	self assert: text equals: 'The program was stopped after 2 s of processor time'
+]
+
 { #category : 'tests - picture' }
 LLVMCoroutinePictureTest >> testSavePng [
 	"The file has the size of the canvas, a white background and something on it."
