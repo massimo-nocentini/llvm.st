@@ -79,6 +79,7 @@ LLVMCoroutinePicture >> canvas [
 	canvas := RSCanvas new.
 	canvas addAll: self titles.
 	names do: [ :each | canvas addShape: (each translateTo: (columns at: each model) center x @ (self rowOf: 0)) ].
+	columns keysAndValuesDo: [ :lane :column | canvas addShape: (self lineIn: column of: lane) ].
 	labels withIndexDo: [ :each :i | each translateTo: (columns at: each model key) center x @ (self rowOf: i) ].
 	boxes := labels collect: [ :each | self boxAround: each in: (columns at: each model key) ].
 	self moves do: [ :i | canvas addShape: (self arrowFrom: (boxes at: i) to: (boxes at: i + 1)) ].
@@ -146,6 +147,16 @@ LLVMCoroutinePicture >> lanes [
 	"Everyone who does something, in the order of their first event."
 
 	^ (events collect: [ :each | each key ]) asOrderedCollection removeDuplicates asArray
+]
+
+{ #category : 'drawing' }
+LLVMCoroutinePicture >> lineIn: aColumn of: aLane [
+
+	^ RSLine new
+		  startPoint: aColumn center x @ (aColumn top + 14);
+		  endPoint: aColumn bottomCenter;
+		  color: ((self colorOf: aLane) alphaMixed: 0.4 with: Color white);
+		  yourself
 ]
 
 { #category : 'accessing' }

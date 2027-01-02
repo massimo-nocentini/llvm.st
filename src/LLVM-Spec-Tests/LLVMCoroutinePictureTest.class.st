@@ -121,6 +121,23 @@ LLVMCoroutinePictureTest >> testEventsHaveTheColourOfTheirLane [
 ]
 
 { #category : 'tests - picture' }
+LLVMCoroutinePictureTest >> testLanesAreVisible [
+	"A line under the name of each lane, from there to the last event, in a colour of its own."
+
+	| canvas lines names boxes |
+	canvas := self canvasOf: #( 'main: a' 'squares: b' 'main: c' ).
+	lines := canvas shapes asArray select: [ :each | each class = RSLine ].
+	self assert: lines size = 2 description: lines size asString , ' lines'.
+	names := #( 'main' 'squares' ) collect: [ :each | self labelOf: each in: canvas ].
+	boxes := self boxesIn: canvas.
+	lines with: names do: [ :line :name |
+		self assert: line startPoint x rounded equals: name position x rounded.
+		self assert: (line startPoint y between: name encompassingRectangle bottom and: boxes first encompassingRectangle top).
+		self assert: line endPoint y >= boxes last encompassingRectangle bottom ].
+	self deny: lines first color equals: lines second color
+]
+
+{ #category : 'tests - picture' }
 LLVMCoroutinePictureTest >> testLanesHaveTheirName [
 	"Over the first event, and the lane is wide enough for the name too."
 
