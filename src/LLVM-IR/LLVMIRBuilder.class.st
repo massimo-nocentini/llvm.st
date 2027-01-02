@@ -57,6 +57,41 @@ LLVMIRBuilder >> address32: aBoolean [
 	address32 := aBoolean == true
 ]
 
+{ #category : 'coroutines - switched-resume' }
+LLVMIRBuilder >> coroIdAlign: alignInteger promise: allocaOrNil [
+	"Emit `@llvm.coro.id`, which makes the current function a switched-resume coroutine, and answer its token.
+	alignInteger is the alignment of the memory given to coroBegin:memory:, where 0 stands for twice the size of a pointer.
+	The promise is an alloca of the coroutine that its users can reach with coroPromise:align:from:."
+
+	self currentFunction addAttribute: 'presplitcoroutine'.
+	^ self
+		  coroIdAlign: alignInteger
+		  promise: allocaOrNil
+		  function: nil
+		  info: nil
+]
+
+{ #category : 'coroutines - switched-resume' }
+LLVMIRBuilder >> coroIdAlign: alignInteger promise: allocaOrNil function: functionOrNil info: globalOrNil [
+	"Emit `@llvm.coro.id` with the two arguments that the passes fill in: CoroEarly the function, CoroSplit the constant
+	array of the resume, destroy and cleanup functions. A frontend leaves them nil, see coroIdAlign:promise:."
+
+	^ self
+		  callIntrinsic: 'llvm.coro.id'
+		  returnType: LLVMType token
+		  paramTypes: {
+				  LLVMType i32.
+				  LLVMType ptr.
+				  LLVMType ptr.
+				  LLVMType ptr }
+		  args: {
+				  (LLVMValue i32: alignInteger).
+				  (allocaOrNil ifNil: [ LLVMValue nullPtr ]).
+				  (functionOrNil ifNil: [ LLVMValue nullPtr ]).
+				  (globalOrNil ifNil: [ LLVMValue nullPtr ]) }
+		  name: 'id'
+]
+
 { #category : 'accessing' }
 LLVMIRBuilder >> emitInvariantGroupOnSpurHeaders [
 

@@ -6,9 +6,41 @@ I need no LLVM tools. `LLVMCoroutineLoweringTest` gives the same intrinsics to L
 Class {
 	#name : 'LLVMCoroutineIntrinsicsTest',
 	#superclass : 'TestCase',
+	#instVars : [
+		'module',
+		'function',
+		'builder'
+	],
 	#category : 'LLVM-Orc-Tests',
 	#package : 'LLVM-Orc-Tests'
 }
+
+{ #category : 'helpers' }
+LLVMCoroutineIntrinsicsTest >> assertDeclared: aLine [
+
+	self assert: (module declarations includes: aLine) description: [ aLine , ' is not in ' , module declarations printString ]
+]
+
+{ #category : 'helpers' }
+LLVMCoroutineIntrinsicsTest >> assertLast: aLine [
+
+	self assert: builder currentBlock instructions last equals: aLine
+]
+
+{ #category : 'running' }
+LLVMCoroutineIntrinsicsTest >> setUp [
+	"A function ptr @f(ptr %a, i32 %n) with the builder at the end of its first block."
+
+	super setUp.
+	module := LLVMModule named: 'coro'.
+	function := module
+		            defineFunction: 'f'
+		            returnType: LLVMType ptr
+		            paramTypes: { LLVMType ptr. LLVMType i32 }
+		            paramNames: #( 'a' 'n' ).
+	builder := LLVMIRBuilder new.
+	builder positionAtEnd: (function appendBlock: 'entry')
+]
 
 { #category : 'tests - types' }
 LLVMCoroutineIntrinsicsTest >> testAddAttributeKeepsTheOthersAndAddsOnce [
@@ -25,6 +57,18 @@ LLVMCoroutineIntrinsicsTest >> testAddAttributeKeepsTheOthersAndAddsOnce [
 		attributes: nil;
 		addAttribute: 'noinline'.
 	self assert: fn attributes equals: 'noinline'
+]
+
+{ #category : 'tests - switched-resume' }
+LLVMCoroutineIntrinsicsTest >> testCoroIdMarksTheFunctionPresplit [
+
+	| promise id |
+	promise := builder alloca: LLVMType i32 name: 'promise' align: 4.
+	id := builder coroIdAlign: 16 promise: promise.
+	self assert: id type equals: LLVMType token.
+	self assertLast: '%id.0 = call token @llvm.coro.id(i32 16, ptr %promise, ptr null, ptr null)'.
+	self assertDeclared: 'declare token @llvm.coro.id(i32, ptr, ptr, ptr)'.
+	self assert: function attributes equals: 'nounwind presplitcoroutine'
 ]
 
 { #category : 'tests - types' }
