@@ -99,34 +99,20 @@ LLVMCoroutinePatterns class >> cooperativeScheduler [
 	queue, and main destroys it.
 
 	I print the steps of three tasks of 1, 3 and 2 steps: 'task 1: step 0', 'task 2: step 0', 'task 3: step 0', and then
-	'task 1: done', while the other two go on in turns."
+	'task 1: done' and 'task 1: close', while the other two go on in turns."
 
 	<script: 'self cooperativeScheduler inspect'>
 	| module |
 	module := LLVMModule named: 'cooperativeScheduler'.
-	self defineQueueIn: module.
-	module defineFunction: 'task' returnType: LLVMType ptr paramTypes: { LLVMType ptr. LLVMType i32. LLVMType i32 } do: [ :b :function |
-		| name coroutine counter enqueue |
-		name := function argumentAt: 2.
-		coroutine := LLVMCoroutine on: b.
-		enqueue := [ b coroAwaitSuspendVoid: 'enqueue' awaiter: (function argumentAt: 1) handle: coroutine handle ].
-		counter := b alloca: LLVMType i32 name: 'counter' align: 4.
-		coroutine
-			beginAllocatingWith: 'malloc' sizeType: LLVMType i64;
-			suspendAfterSave: enqueue.
-		self count: counter on: b below: (function argumentAt: 3) do: [ :step |
-			b printLine: 'task %d: step %d' with: { name. step }.
-			coroutine suspendAfterSave: enqueue ].
-		b printLine: 'task %d: done' with: { name }.
-		coroutine
-			finalSuspend;
-			endFreeingWith: 'free' ].
+	self
+		defineQueueIn: module;
+		defineTaskIn: module.
 	self mainIn: module do: [ :b |
 		| queue |
 		queue := b alloca: self queueType name: 'queue' align: 8.
 		b store: (LLVMValue zeroInitializer: self queueType) to: queue align: 8.
-		#( 1 3 2 ) doWithIndex: [ :steps :name |
-			b call: 'task' returnType: LLVMType ptr args: { queue. LLVMValue i32: name. LLVMValue i32: steps } ].
+		#( 1 3 2 ) doWithIndex: [ :steps :number |
+			b call: 'task' returnType: LLVMType ptr args: { queue. LLVMValue i32: number. LLVMValue i32: steps } ].
 		b printLine: 'main: run the queue'.
 		b
 			while: [ self isFilled: queue on: b ]
@@ -253,6 +239,29 @@ LLVMCoroutinePatterns class >> defineStage: aName in: module do: aBlock [
 				b
 					coroDestroy: source;
 					printLine: aName , ': close' ] ]
+]
+
+{ #category : 'private' }
+LLVMCoroutinePatterns class >> defineTaskIn: module [
+	"Emit the task ptr task(ptr queue, i32 number, i32 steps), which waits in the queue before each step and behind the
+	last one."
+
+	module defineFunction: 'task' returnType: LLVMType ptr paramTypes: { LLVMType ptr. LLVMType i32. LLVMType i32 } do: [ :b :function |
+		| number coroutine counter enqueue |
+		number := function argumentAt: 2.
+		coroutine := LLVMCoroutine on: b.
+		enqueue := [ b coroAwaitSuspendVoid: 'enqueue' awaiter: (function argumentAt: 1) handle: coroutine handle ].
+		counter := b alloca: LLVMType i32 name: 'counter' align: 4.
+		coroutine
+			beginAllocatingWith: 'malloc' sizeType: LLVMType i64;
+			suspendAfterSave: enqueue.
+		self count: counter on: b below: (function argumentAt: 3) do: [ :step |
+			b printLine: 'task %d: step %d' with: { number. step }.
+			coroutine suspendAfterSave: enqueue ].
+		b printLine: 'task %d: done' with: { number }.
+		coroutine
+			finalSuspend;
+			endFreeingWith: 'free' after: [ b printLine: 'task %d: close' with: { number } ] ]
 ]
 
 { #category : 'private' }

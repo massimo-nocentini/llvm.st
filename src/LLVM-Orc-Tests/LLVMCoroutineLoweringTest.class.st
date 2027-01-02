@@ -781,11 +781,14 @@ LLVMCoroutineLoweringTest >> testPatternCooperativeScheduler [
 		'task 2: step 0'
 		'task 3: step 0'
 		'task 1: done'
+		'task 1: close'
 		'task 2: step 1'
 		'task 3: step 1'
 		'task 2: step 2'
 		'task 3: done'
+		'task 3: close'
 		'task 2: done'
+		'task 2: close'
 		'main: the queue is empty' )
 ]
 
