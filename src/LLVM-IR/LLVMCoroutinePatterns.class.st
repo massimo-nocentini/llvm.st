@@ -55,7 +55,7 @@ LLVMCoroutinePatterns class >> asyncAwait [
 	stores its result into its promise and goes on with the one who waits there, which is page.
 
 	I print 'page: await 1', 'fetch: ask for 1', 'main: answer 10', 'fetch: return 10' and 'fetch: close', the same for 2,
-	and at the end 'page: return 30' and 'main: got 30'. Nobody awaits page, so it goes on with coroNoop, a coroutine that
+	and at the end 'page: return 30', 'main: got 30' and 'page: close'. Nobody awaits page, so it goes on with coroNoop, a coroutine that
 	does nothing.
 	These are switched-resume coroutines, as in C++. The async ABI of Swift does the same in another way."
 
@@ -87,6 +87,19 @@ LLVMCoroutinePatterns class >> asyncAwait [
 			printLine: 'main: got %d' with: { b load: LLVMType i32 from: (self numberIn: promise on: b) align: 4 };
 			coroDestroy: page ].
 	^ module
+]
+
+{ #category : 'coroutines' }
+LLVMCoroutinePatterns class >> await: task in: coroutine on: b [
+	"Emit what 'await' means in other languages: the coroutine suspends until the task is done. Answer the result of the
+	task, which is destroyed."
+
+	| promise result |
+	promise := b coroPromise: task align: 8.
+	coroutine suspendAfterSave: [ b coroAwaitSuspendVoid: 'wait' awaiter: promise handle: coroutine handle ].
+	result := b load: LLVMType i32 from: (self numberIn: promise on: b) align: 4.
+	b coroDestroy: task.
+	^ result
 ]
 
 { #category : 'patterns' }
@@ -144,6 +157,26 @@ LLVMCoroutinePatterns class >> count: counter on: b below: limitValue do: aBlock
 ]
 
 { #category : 'coroutines' }
+LLVMCoroutinePatterns class >> defineAsync: aName in: module parameters: types do: aBlock [
+	"Emit what an 'async' function is in other languages: a task, a coroutine that others can await. aBlock emits its work
+	and answers the result, an i32. It gets the builder, the function and the coroutine. The promise is a pair: the one who
+	awaits the task, which goes on when the task ends, and the result."
+
+	module defineFunction: aName returnType: LLVMType ptr paramTypes: types do: [ :b :function |
+		| coroutine promise result |
+		coroutine := LLVMCoroutine on: b.
+		promise := coroutine promise: self pairType align: 8.
+		coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
+		result := aBlock value: b value: function value: coroutine.
+		b
+			printLine: aName , ': return %d' with: { result };
+			store: result to: (self numberIn: promise on: b) align: 4.
+		coroutine
+			finalSuspendAfterSave: [ b coroAwaitSuspendHandle: 'waiter' awaiter: promise handle: coroutine handle ];
+			endFreeingWith: 'free' after: [ b printLine: aName , ': close' ] ]
+]
+
+{ #category : 'coroutines' }
 LLVMCoroutinePatterns class >> defineAwaitIn: module [
 	"Emit the functions that run when a coroutine suspends: void wait(ptr pair, ptr handle) leaves the coroutine in a pair,
 	and ptr waiter(ptr pair, ptr handle) answers the one that waits there, to go on with it."
@@ -182,54 +215,33 @@ LLVMCoroutinePatterns class >> defineConsumerIn: module [
 
 { #category : 'coroutines' }
 LLVMCoroutinePatterns class >> defineFetchIn: module [
-	"Emit the task ptr fetch(ptr loop, i32 key). Its promise is a pair: the one who awaits it, and its result."
+	"Emit the task ptr fetch(ptr loop, i32 key), which asks the event loop and suspends until the answer is there."
 
-	module defineFunction: 'fetch' returnType: LLVMType ptr paramTypes: { LLVMType ptr. LLVMType i32 } do: [ :b :function |
-		| loop key coroutine promise number answer |
+	self defineAsync: 'fetch' in: module parameters: { LLVMType ptr. LLVMType i32 } do: [ :b :function :coroutine |
+		| loop key number |
 		loop := function argumentAt: 1.
 		key := function argumentAt: 2.
-		coroutine := LLVMCoroutine on: b.
-		promise := coroutine promise: self pairType align: 8.
-		coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
 		number := self numberIn: loop on: b.
 		b
 			printLine: 'fetch: ask for %d' with: { key };
 			store: key to: number align: 4.
 		coroutine suspendAfterSave: [ b coroAwaitSuspendVoid: 'wait' awaiter: loop handle: coroutine handle ].
-		answer := b load: LLVMType i32 from: number align: 4.
-		b
-			printLine: 'fetch: return %d' with: { answer };
-			store: answer to: (self numberIn: promise on: b) align: 4.
-		coroutine
-			finalSuspendAfterSave: [ b coroAwaitSuspendHandle: 'waiter' awaiter: promise handle: coroutine handle ];
-			endFreeingWith: 'free' after: [ b printLine: 'fetch: close' ] ]
+		b load: LLVMType i32 from: number align: 4 ]
 ]
 
 { #category : 'coroutines' }
 LLVMCoroutinePatterns class >> definePageIn: module [
-	"Emit the task ptr page(ptr loop). The block await is what 'await fetch(key)' means in other languages."
+	"Emit the task ptr page(ptr loop), which answers fetch(1) + fetch(2)."
 
-	module defineFunction: 'page' returnType: LLVMType ptr paramTypes: { LLVMType ptr } do: [ :b :function |
-		| coroutine promise await sum |
-		coroutine := LLVMCoroutine on: b.
-		promise := coroutine promise: self pairType align: 8.
-		coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
-		await := [ :key |
-		         | task pair result |
+	self defineAsync: 'page' in: module parameters: { LLVMType ptr } do: [ :b :function :coroutine |
+		| fetch |
+		fetch := [ :key |
 		         b printLine: 'page: await %d' with: { key }.
-		         task := b call: 'fetch' returnType: LLVMType ptr args: { function argumentAt: 1. key }.
-		         pair := b coroPromise: task align: 8.
-		         coroutine suspendAfterSave: [ b coroAwaitSuspendVoid: 'wait' awaiter: pair handle: coroutine handle ].
-		         result := b load: LLVMType i32 from: (self numberIn: pair on: b) align: 4.
-		         b coroDestroy: task.
-		         result ].
-		sum := b add: (await value: (LLVMValue i32: 1)) and: (await value: (LLVMValue i32: 2)).
-		b
-			printLine: 'page: return %d' with: { sum };
-			store: sum to: (self numberIn: promise on: b) align: 4.
-		coroutine
-			finalSuspendAfterSave: [ b coroAwaitSuspendHandle: 'waiter' awaiter: promise handle: coroutine handle ];
-			endFreeingWith: 'free' ]
+		         self
+			         await: (b call: 'fetch' returnType: LLVMType ptr args: { function argumentAt: 1. key })
+			         in: coroutine
+			         on: b ].
+		b add: (fetch value: (LLVMValue i32: 1)) and: (fetch value: (LLVMValue i32: 2)) ]
 ]
 
 { #category : 'coroutines' }

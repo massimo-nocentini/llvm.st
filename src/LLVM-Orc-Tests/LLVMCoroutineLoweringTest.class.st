@@ -771,7 +771,8 @@ LLVMCoroutineLoweringTest >> testPatternAsyncAwait [
 		'fetch: return 20'
 		'fetch: close'
 		'page: return 30'
-		'main: got 30' )
+		'main: got 30'
+		'page: close' )
 ]
 
 { #category : 'tests - patterns' }
