@@ -12,6 +12,7 @@ LLVMCompiler jitAnnotatedMethods.
 LLVMCompiler inlineSelfAnnotatedMethods.
 LLVMCompiler callCCAnnotatedMethods.
 LLVMCompiler tailRecursiveAnnotatedMethods.
+LLVMCompiler generatorAnnotatedMethods.
 LLVMCompiler recompileInlineSelfMethods.
 LLVMCompiler recompileInlineSelfMethodsInPackage: 'MyPackage'.
 LLVMCompiler recompileInlineSelfMethodsInClass: MyClass.
@@ -142,6 +143,7 @@ LLVMCompiler class >> coBootstrapSummary [
 		  at: #inlineSelfMethodCount put: self inlineSelfAnnotatedMethods size;
 		  at: #callCCMethodCount put: self callCCAnnotatedMethods size;
 		  at: #tailRecursiveMethodCount put: self tailRecursiveAnnotatedMethods size;
+		  at: #generatorMethodCount put: self generatorAnnotatedMethods size;
 		  yourself
 ]
 
@@ -250,38 +252,39 @@ LLVMCompiler class >> plugins [
 
 { #category : 'compiling' }
 LLVMCompiler class >> recompileAnnotatedMethods [
-	"Recompile all installed local methods carrying <llvmInlineSelf:>, <llvmInlineSelf:mode:>, <llvmTailRecursive>, or <llvmTailRecursive:> in dependency-safe order with all LLVMCompiler parse plugins enabled (even if LLVMCompiler is not globally installed). Note that <llvmInlineSelf:> is intentionally unsupported on traits (enforced by LLVMInlineSelfPlugin), so only <llvmTailRecursive> / <llvmTailRecursive:> methods are recompiled on traits. Answer the OrderedCollection of recompiled CompiledMethods."
+	"Recompile all installed local methods carrying <llvmInlineSelf:>, <llvmInlineSelf:mode:>, <llvmCallCC>, <llvmTailRecursive>, <llvmTailRecursive:>, or <llvmGenerator> in dependency-safe order with all LLVMCompiler parse plugins enabled (even if LLVMCompiler is not globally installed). Note that <llvmInlineSelf:> is intentionally unsupported on traits (enforced by LLVMInlineSelfPlugin), so only the methods with the other pragmas are recompiled on traits. Answer the OrderedCollection of recompiled CompiledMethods."
 
 	| recompiled |
 	recompiled := OrderedCollection withAll: LLVMInlineSelfPlugin recompileInlineSelfMethods.
 	self
-		recompileRemainingTailRecursiveMethods: self callCCAnnotatedMethods
+		recompileRemainingMethods: self callCCAnnotatedMethods
+		appendingTo: recompiled.
+	self
+		recompileRemainingMethods: self tailRecursiveAnnotatedMethods
 		appendingTo: recompiled.
 	^ self
-		  recompileRemainingTailRecursiveMethods: self tailRecursiveAnnotatedMethods
+		  recompileRemainingMethods: self generatorAnnotatedMethods
 		  appendingTo: recompiled
 ]
 
 { #category : 'compiling' }
 LLVMCompiler class >> recompileAnnotatedMethodsInClass: aBehavior [
-	"Recompile all installed local <llvmInlineSelf:> / <llvmInlineSelf:mode:> and <llvmTailRecursive> / <llvmTailRecursive:> methods on aBehavior (and its class side when passed an instance-side class or trait) in dependency-safe order with all LLVMCompiler parse plugins enabled (even if LLVMCompiler is not globally installed). Answer the OrderedCollection of recompiled CompiledMethods."
+	"Recompile all installed local <llvmInlineSelf:> / <llvmInlineSelf:mode:>, <llvmCallCC>, <llvmTailRecursive> / <llvmTailRecursive:>, and <llvmGenerator> methods on aBehavior (and its class side when passed an instance-side class or trait) in dependency-safe order with all LLVMCompiler parse plugins enabled (even if LLVMCompiler is not globally installed). Answer the OrderedCollection of recompiled CompiledMethods."
 
-	| recompiled behaviors tailMethods |
+	| recompiled behaviors otherMethods |
 	aBehavior ifNil: [ ^ OrderedCollection new ].
 	recompiled := OrderedCollection withAll:
 		              (LLVMInlineSelfPlugin recompileInlineSelfMethodsInClass: aBehavior).
 	behaviors := aBehavior isClassSide
 		             ifTrue: [ { aBehavior } ]
 		             ifFalse: [ { aBehavior. aBehavior classSide } ].
-	tailMethods := OrderedCollection new.
+	otherMethods := OrderedCollection new.
 	behaviors do: [ :behavior |
 		behavior localMethods do: [ :method |
-			(((LLVMTailRecursionPlugin tailRecursiveModeForMethod: method) notNil
-				or: [ LLVMCallCCPlugin isCallCCMethod: method ])
-				and: [ method hasSourceCode ]) ifTrue: [
-				tailMethods add: method ] ] ].
+			((self isRewrittenMethod: method) and: [ method hasSourceCode ]) ifTrue: [
+				otherMethods add: method ] ] ].
 	^ self
-		  recompileRemainingTailRecursiveMethods: (tailMethods sorted: [ :a :b |
+		  recompileRemainingMethods: (otherMethods sorted: [ :a :b |
 				   (LLVMAOTProfileExporter methodDisplayNameFor: a)
 				   <= (LLVMAOTProfileExporter methodDisplayNameFor: b) ])
 		  appendingTo: recompiled
@@ -289,23 +292,21 @@ LLVMCompiler class >> recompileAnnotatedMethodsInClass: aBehavior [
 
 { #category : 'compiling' }
 LLVMCompiler class >> recompileAnnotatedMethodsInPackage: aPackageName [
-	"Recompile all installed local <llvmInlineSelf:> / <llvmInlineSelf:mode:> and <llvmTailRecursive> / <llvmTailRecursive:> methods defined in the package named aPackageName (or Package/RPackage instance) in dependency-safe order with all LLVMCompiler parse plugins enabled (even if LLVMCompiler is not globally installed). Answer the OrderedCollection of recompiled CompiledMethods."
+	"Recompile all installed local <llvmInlineSelf:> / <llvmInlineSelf:mode:>, <llvmCallCC>, <llvmTailRecursive> / <llvmTailRecursive:>, and <llvmGenerator> methods defined in the package named aPackageName (or Package/RPackage instance) in dependency-safe order with all LLVMCompiler parse plugins enabled (even if LLVMCompiler is not globally installed). Answer the OrderedCollection of recompiled CompiledMethods."
 
-	| pkg recompiled tailMethods |
+	| pkg recompiled otherMethods |
 	pkg := LLVMInlineSelfPlugin findPackageNamed: aPackageName.
 	recompiled := OrderedCollection withAll:
 		              (LLVMInlineSelfPlugin recompileInlineSelfMethodsInPackage: pkg).
-	tailMethods := OrderedCollection new.
+	otherMethods := OrderedCollection new.
 	pkg methods do: [ :method |
 		(method isCompiledMethod and: [
 			 method hasSourceCode and: [
 				 method methodClass notNil and: [
-					 method origin == method methodClass and: [
-						 (LLVMTailRecursionPlugin tailRecursiveModeForMethod: method) notNil
-							 or: [ LLVMCallCCPlugin isCallCCMethod: method ] ] ] ] ])
-			ifTrue: [ tailMethods add: method ] ].
+					 method origin == method methodClass and: [ self isRewrittenMethod: method ] ] ] ])
+			ifTrue: [ otherMethods add: method ] ].
 	^ self
-		  recompileRemainingTailRecursiveMethods: (tailMethods sorted: [ :a :b |
+		  recompileRemainingMethods: (otherMethods sorted: [ :a :b |
 				   (LLVMAOTProfileExporter methodDisplayNameFor: a)
 				   <= (LLVMAOTProfileExporter methodDisplayNameFor: b) ])
 		  appendingTo: recompiled
@@ -400,7 +401,7 @@ LLVMCompiler class >> recompileMethodWithPlugins: aCompiledMethod [
 ]
 
 { #category : 'private' }
-LLVMCompiler class >> recompileRemainingTailRecursiveMethods: aMethodCollection appendingTo: aRecompiledCollection [
+LLVMCompiler class >> recompileRemainingMethods: aMethodCollection appendingTo: aRecompiledCollection [
 	"Recompile each method in aMethodCollection not already recompiled in aRecompiledCollection with all LLVMCompiler parse plugins enabled, skipping methods without source code or with compile errors. Answer aRecompiledCollection."
 
 	| alreadyRecompiled compileErrorClass |
@@ -449,4 +450,13 @@ LLVMCompiler class >> uninstall [
 LLVMCompiler class >> unload [
 
 	self uninstall
+]
+
+{ #category : 'private' }
+LLVMCompiler class >> isRewrittenMethod: aCompiledMethod [
+	"Answer whether aCompiledMethod carries a pragma, other than <llvmInlineSelf:>, whose plugin rewrites the method"
+
+	^ (LLVMTailRecursionPlugin tailRecursiveModeForMethod: aCompiledMethod) notNil or: [
+		  (LLVMCallCCPlugin isCallCCMethod: aCompiledMethod) or: [
+			  LLVMGeneratorPlugin isGeneratorMethod: aCompiledMethod ] ]
 ]

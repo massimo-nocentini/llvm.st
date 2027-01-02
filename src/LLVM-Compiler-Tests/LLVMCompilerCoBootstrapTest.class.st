@@ -111,7 +111,7 @@ LLVMCompilerCoBootstrapTest >> testCoBootstrapSummaryCountsAndInstallState [
 	baseline := LLVMCompiler coBootstrapSummary.
 	self assert: (baseline isKindOf: Dictionary).
 	self assert: (baseline at: #compilerInstalled) equals: false.
-	#( #aotMethodCount #jitMethodCount #inlineSelfMethodCount #tailRecursiveMethodCount ) do: [ :k |
+	#( #aotMethodCount #jitMethodCount #inlineSelfMethodCount #tailRecursiveMethodCount #generatorMethodCount ) do: [ :k |
 		self assert: (baseline includesKey: k).
 		self assert: ((baseline at: k) isInteger and: [ (baseline at: k) >= 0 ]) ].
 
@@ -135,12 +135,17 @@ LLVMCompilerCoBootstrapTest >> testCoBootstrapSummaryCountsAndInstallState [
 	n = 0 ifTrue: [ ^ acc ].
 	^ self tailOne: n - 1 acc: acc + n'.
 
+	cls compile: 'generatorOne: n
+	<llvmGenerator>
+	1 to: n do: [ :i | self yield: i ]'.
+
 	after := LLVMCompiler coBootstrapSummary.
 	self assert: (after at: #compilerInstalled) equals: false.
 	self assert: (after at: #aotMethodCount) equals: (baseline at: #aotMethodCount) + 1.
 	self assert: (after at: #jitMethodCount) equals: (baseline at: #jitMethodCount) + 1.
 	self assert: (after at: #inlineSelfMethodCount) equals: (baseline at: #inlineSelfMethodCount) + 1.
 	self assert: (after at: #tailRecursiveMethodCount) equals: (baseline at: #tailRecursiveMethodCount) + 1.
+	self assert: (after at: #generatorMethodCount) equals: (baseline at: #generatorMethodCount) + 1.
 
 	LLVMCompiler install.
 	summaryInstalled := LLVMCompiler coBootstrapSummary.
@@ -385,4 +390,29 @@ LLVMCompilerCoBootstrapTest >> testTailRecursiveAnnotatedMethodsDiscoveryAndSort
 	names := methods collect: [ :m | LLVMAOTProfileExporter methodDisplayNameFor: m ].
 	1 to: names size - 1 do: [ :i |
 		self assert: (names at: i) <= (names at: i + 1) ]
+]
+
+{ #category : 'tests' }
+LLVMCompilerCoBootstrapTest >> testRecompileAnnotatedMethodsIncludesGenerators [
+	"A generator compiled before the plugins are there sends the undefined message yield:, until one of the three forms compiles it again"
+
+	| pkgName cls source recompile |
+	self deny: LLVMCompiler isInstalled.
+	pkgName := 'LLVM-Compiler-Tests-CoBootstrapTemp'.
+	cls := self newNamedSubclassOf: Object named: #LLVMCoBootGeneratorFixture package: pkgName.
+	source := 'numbers: n
+	<llvmGenerator>
+	1 to: n do: [ :i | self yield: i ]'.
+	recompile := [ :aBlock |
+	             | recompiled |
+	             { cls. cls class } do: [ :each | each compile: source ].
+	             self should: [ cls new numbers: 3 ] raise: MessageNotUnderstood.
+	             recompiled := aBlock value.
+	             self assert: (recompiled includes: cls >> #numbers:).
+	             self assert: (recompiled includes: cls class >> #numbers:).
+	             { cls new. cls } do: [ :each |
+		             self assert: (each numbers: 3) asArray equals: #( 1 2 3 ) ] ].
+	recompile value: [ LLVMCompiler recompileAnnotatedMethodsInClass: cls ].
+	recompile value: [ LLVMCompiler recompileAnnotatedMethodsInPackage: pkgName ].
+	recompile value: [ LLVMCompiler recompileAnnotatedMethods ]
 ]
