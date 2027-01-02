@@ -171,6 +171,15 @@ LLVMCoroutinePictureTest >> testLongTextsDoNotOverlap [
 ]
 
 { #category : 'tests - picture' }
+LLVMCoroutinePictureTest >> testPictureOfNothing [
+
+	| canvas |
+	canvas := self canvasOf: #(  ).
+	self assert: (self labelOf: 'The program printed nothing.' in: canvas) notNil.
+	self assert: (self boxesIn: canvas) isEmpty
+]
+
+{ #category : 'tests - picture' }
 LLVMCoroutinePictureTest >> testSavePng [
 	"The file has the size of the canvas, a white background and something on it."
 

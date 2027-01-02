@@ -135,6 +135,15 @@ LLVMCoroutinePicture >> events [
 	^ events
 ]
 
+{ #category : 'accessing' }
+LLVMCoroutinePicture >> explanation [
+	"The line under the title."
+
+	^ events
+		  ifEmpty: [ 'The program printed nothing.' ]
+		  ifNotEmpty: [ 'Time goes down. An arrow shows where control moves to another lane.' ]
+]
+
 { #category : 'private' }
 LLVMCoroutinePicture >> fit: aCanvas [
 	"Without a zoom everything is visible, with a margin."
@@ -229,16 +238,17 @@ LLVMCoroutinePicture >> text: aString model: anObject [
 LLVMCoroutinePicture >> titles [
 	"The title and how to read the picture."
 
-	| titleLabel explanation |
+	| titleLabel note |
 	titleLabel := (self text: title model: nil)
 		              fontSize: 18;
 		              bold;
 		              yourself.
-	explanation := self text: 'Time goes down. An arrow shows where control moves to another lane.' model: nil.
-	explanation color: self quietInk.
+	note := (self text: self explanation model: nil)
+		        color: self quietInk;
+		        yourself.
 	titleLabel translateTopLeftTo: 0 @ ((self rowOf: -2) - 16).
-	explanation translateTopLeftTo: 0 @ (titleLabel encompassingRectangle bottom + 2).
+	note translateTopLeftTo: 0 @ (titleLabel encompassingRectangle bottom + 2).
 	^ {
 		  titleLabel.
-		  explanation }
+		  note }
 ]
