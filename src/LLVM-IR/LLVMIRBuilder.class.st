@@ -1019,7 +1019,10 @@ LLVMIRBuilder >> coroSuspendAsync: resumeValue projection: projectionNameOrValue
 { #category : 'coroutines - returned continuation' }
 LLVMIRBuilder >> coroSuspendRetcon: valuesArray [
 	"Emit `@llvm.coro.suspend.retcon`: return the next continuation and the values to the caller. It answers what the resume
-	passes after the buffer: an integer that is not 0 to unwind or, if the prototype takes more, a struct of that and the rest."
+	passes after the buffer: an integer that is not 0 to unwind or, if the prototype takes more, a struct of that and the rest.
+	A coroutine with coroIdRetconOnce:... must suspend exactly once on each path, which nothing here checks. LLVM accepts a
+	second suspend, but there the first continuation ends in unreachable, and nobody gets the second one. On a path
+	without a suspend opt crashes."
 
 	| name resumed type |
 	name := 'llvm.coro.suspend.retcon'.
