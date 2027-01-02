@@ -271,10 +271,100 @@ LLVMCoroutinePatterns class >> nodeType [
 ]
 
 { #category : 'private' }
+LLVMCoroutinePatterns class >> numberIn: pairValue on: b [
+	"The address of the number in a pairType."
+
+	^ b gepStruct: self pairType ptr: pairValue indices: #( 0 1 )
+]
+
+{ #category : 'private' }
+LLVMCoroutinePatterns class >> pairType [
+	"What two coroutines share: the handle of the one that waits, and a number that goes from one to the other."
+
+	^ LLVMType struct: { LLVMType ptr. LLVMType i32 }
+]
+
+{ #category : 'private' }
 LLVMCoroutinePatterns class >> printValueOf: handle on: b [
 	"Main takes one value."
 
 	b printLine: 'main: got %d' with: { b load: LLVMType i32 fromPromiseOf: handle align: 4 }
+]
+
+{ #category : 'patterns' }
+LLVMCoroutinePatterns class >> producerAndConsumer [
+	"Two coroutines that work in turns. Each is written as if it were the main program, and none calls the other. Use it
+	between two parts that both want to have the loop, such as a reader of packets and a writer of files.
+
+	They share a channel, which holds a number and the one who waits. The producer puts a number there, suspends, and at the
+	same moment the consumer goes on. This is a symmetric transfer: the function swap leaves the coroutine that suspends in
+	the channel and answers the one that waited, and LLVM jumps there. That is a jump and not a call, so the stack does not
+	grow, however many numbers there are.
+
+	I print 'producer: put 0', 'consumer: got 0' and so on. main only starts the producer, and is back when the consumer
+	ends. The producer ends with a transfer too, after it put -1, which tells the consumer that there is no more."
+
+	<script: 'self producerAndConsumer inspect'>
+	| module |
+	module := LLVMModule named: 'producerAndConsumer'.
+	module defineFunction: 'swap' returnType: LLVMType ptr paramTypes: { LLVMType ptr. LLVMType ptr } do: [ :b :function |
+		| waiter next |
+		waiter := self waiterIn: (function argumentAt: 1) on: b.
+		next := b load: LLVMType ptr from: waiter align: 8.
+		b
+			store: (function argumentAt: 2) to: waiter align: 8;
+			ret: next ].
+	module defineFunction: 'producer' returnType: LLVMType ptr paramTypes: { LLVMType ptr } do: [ :b :function |
+		| coroutine counter number transfer |
+		number := self numberIn: (function argumentAt: 1) on: b.
+		coroutine := LLVMCoroutine on: b.
+		transfer := [ b coroAwaitSuspendHandle: 'swap' awaiter: (function argumentAt: 1) handle: coroutine handle ].
+		counter := b alloca: LLVMType i32 name: 'counter' align: 4.
+		coroutine
+			beginAllocatingWith: 'malloc' sizeType: LLVMType i64;
+			suspend.
+		self count: counter on: b below: (LLVMValue i32: 3) do: [ :value |
+			b
+				printLine: 'producer: put %d' with: { value };
+				store: value to: number align: 4.
+			coroutine suspendAfterSave: transfer ].
+		b
+			printLine: 'producer: done';
+			store: (LLVMValue i32: -1) to: number align: 4.
+		coroutine
+			finalSuspendAfterSave: transfer;
+			endFreeingWith: 'free' ].
+	module defineFunction: 'consumer' returnType: LLVMType ptr paramTypes: { LLVMType ptr } do: [ :b :function |
+		| coroutine value transfer |
+		coroutine := LLVMCoroutine on: b.
+		transfer := [ b coroAwaitSuspendHandle: 'swap' awaiter: (function argumentAt: 1) handle: coroutine handle ].
+		coroutine
+			beginAllocatingWith: 'malloc' sizeType: LLVMType i64;
+			suspend.
+		b
+			while: [
+				value := b load: LLVMType i32 from: (self numberIn: (function argumentAt: 1) on: b) align: 4.
+				b icmp: #sge lhs: value rhs: (LLVMValue i32: 0) ]
+			do: [
+				b printLine: 'consumer: got %d' with: { value }.
+				coroutine suspendAfterSave: transfer ].
+		b printLine: 'consumer: done'.
+		coroutine
+			finalSuspend;
+			endFreeingWith: 'free' ].
+	self mainIn: module do: [ :b |
+		| channel producer consumer |
+		channel := b alloca: self pairType name: 'channel' align: 8.
+		producer := b call: 'producer' returnType: LLVMType ptr args: { channel }.
+		consumer := b call: 'consumer' returnType: LLVMType ptr args: { channel }.
+		b
+			store: consumer to: (self waiterIn: channel on: b) align: 8;
+			printLine: 'main: start the producer';
+			coroResume: producer;
+			printLine: 'main: destroy both';
+			coroDestroy: producer;
+			coroDestroy: consumer ].
+	^ module
 ]
 
 { #category : 'patterns' }
@@ -371,6 +461,13 @@ LLVMCoroutinePatterns class >> valuesOf: handle on: b do: aBlock [
 		do: [
 			aBlock value: (b load: LLVMType i32 fromPromiseOf: handle align: 4).
 			b coroResume: handle ]
+]
+
+{ #category : 'private' }
+LLVMCoroutinePatterns class >> waiterIn: pairValue on: b [
+	"The address of the handle in a pairType."
+
+	^ b gepStruct: self pairType ptr: pairValue indices: #( 0 0 )
 ]
 
 { #category : 'private' }

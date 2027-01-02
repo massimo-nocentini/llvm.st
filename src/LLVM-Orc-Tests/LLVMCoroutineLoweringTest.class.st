@@ -788,6 +788,22 @@ LLVMCoroutineLoweringTest >> testPatternLazyPipeline [
 ]
 
 { #category : 'tests - patterns' }
+LLVMCoroutineLoweringTest >> testPatternProducerAndConsumer [
+
+	self assertProgram: LLVMCoroutinePatterns producerAndConsumer prints: #(
+		'main: start the producer'
+		'producer: put 0'
+		'consumer: got 0'
+		'producer: put 1'
+		'consumer: got 1'
+		'producer: put 2'
+		'consumer: got 2'
+		'producer: done'
+		'consumer: done'
+		'main: destroy both' )
+]
+
+{ #category : 'tests - patterns' }
 LLVMCoroutineLoweringTest >> testPatternSameFringe [
 
 	self assertProgram: LLVMCoroutinePatterns sameFringe prints: #(
