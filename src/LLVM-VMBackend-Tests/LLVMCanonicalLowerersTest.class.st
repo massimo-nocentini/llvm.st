@@ -32,8 +32,77 @@ LLVMCanonicalLowerersTest >> assertPhisNamePredecessorsIn: lines description: aS
 ]
 
 { #category : 'helpers' }
+LLVMCanonicalLowerersTest >> exitOf: machine compiler: aWasmCompilerOrNil [
+	"Answer how the handler or the stencil was left: #next, #jump or the kind of cold code, and the stack there, top first."
+
+	| state name ip sp tosInRegister stack kind |
+	state := self stateOf: machine compiler: aWasmCompilerOrNil.
+	name := machine target.
+	ip := state first.
+	sp := state second.
+	tosInRegister := (name includesSubstring: '_s1') or: [
+		                 (#( '@__vm_hole_fallthrough' '@__vm_hole_target' ) includes: name) and: [ state third ~= #poison ] ].
+	kind := name.
+	name = '@__vm_hole_fallthrough' ifTrue: [ kind := #next ].
+	name = '@__vm_hole_target' ifTrue: [ kind := #jump ].
+	((name beginsWith: '@vm_dispatch_s') or: [ name = 'dispatch' ]) ifTrue: [
+		| bytecode |
+		bytecode := machine integerAt: ip size: 1.
+		name = 'dispatch'
+			ifTrue: [
+				self assert: state last \\ 256 equals: bytecode.
+				tosInRegister := state last >= 256 ]
+			ifFalse: [ self assert: (name copyAfter: $+) equals: (bytecode * 8) printString ].
+		kind := ip = (self ipAddress + 2)
+			        ifTrue: [ #next ]
+			        ifFalse: [
+				        ip = (self ipAddress + 6)
+					        ifTrue: [ #jump ]
+					        ifFalse: [ ip ] ] ].
+	(#( 'generic' 'arith' ) select: [ :each | name includesSubstring: each ]) do: [ :each |
+		self assert: ip equals: self ipAddress.
+		kind := each asSymbol ].
+	stack := (sp to: self stackBottom - 8 by: 8) collect: [ :address | machine wordAt: address ].
+	tosInRegister ifTrue: [ stack := { state third } , stack ].
+	^ kind -> stack
+]
+
+{ #category : 'helpers' }
+LLVMCanonicalLowerersTest >> exitsOf: irText function: fnName stack: anArray do: aBlock [
+	"Run what each lowerer makes of fnName, a bytecode of two bytes, on a stack that holds anArray, top first. Evaluate
+	 aBlock with the exit, the machine and the name of the lowerer."
+
+	self
+		lowerersDo: [ :lines :description :compilerOrNil |
+			| machine |
+			machine := self machineWithStack: anArray tosInRegister: (description endsWith: 's1').
+			compilerOrNil
+				ifNil: [ machine run: lines ]
+				ifNotNil: [ machine run: lines from: lines first allButLast ].
+			aBlock
+				cull: (self exitOf: machine compiler: compilerOrNil)
+				cull: machine
+				cull: description ]
+		on: irText
+		function: fnName
+]
+
+{ #category : 'helpers' }
+LLVMCanonicalLowerersTest >> falseOop [
+
+	^ 16r7010
+]
+
+{ #category : 'helpers' }
+LLVMCanonicalLowerersTest >> ipAddress [
+
+	^ 16r6010
+]
+
+{ #category : 'helpers' }
 LLVMCanonicalLowerersTest >> lowerersDo: aBlock on: irText function: fnName [
-	"Evaluate aBlock with the lines each lowerer makes of fnName, and with the name of the lowerer and its mode."
+	"Evaluate aBlock with the lines each lowerer makes of fnName, with the name of the lowerer and its mode, and with the
+	 WebAssembly compiler, which knows the values of the exits."
 
 	| module function |
 	module := LLVMCanonicalModule fromString: irText.
@@ -42,7 +111,7 @@ LLVMCanonicalLowerersTest >> lowerersDo: aBlock on: irText function: fnName [
 		| state |
 		state := ' s' , inTos printString.
 		aBlock
-			value: (LLVMPass1HandlerLowerer
+			cull: (LLVMPass1HandlerLowerer
 					 lowerHandlerNamed: 'h'
 					 function: function
 					 profMap: module profMap
@@ -50,7 +119,8 @@ LLVMCanonicalLowerersTest >> lowerersDo: aBlock on: irText function: fnName [
 					 immVal: 0
 					 opcode: 10
 					 jit: false) lines
-			value: 'native' , state.
+			cull: 'native' , state
+			cull: nil.
 		#( false true ) do: [ :address32 |
 			| compiler |
 			compiler := LLVMPass1WasmCompiler new
@@ -59,15 +129,16 @@ LLVMCanonicalLowerersTest >> lowerersDo: aBlock on: irText function: fnName [
 				            initializeCompilerState;
 				            yourself.
 			aBlock
-				value: (compiler
+				cull: (compiler
 						 lowerCaseHandlerTag: 'op10'
 						 function: function
 						 inTos: inTos
 						 slotSpec: 0) second
-				value: 'wasm address32: ' , address32 printString , state ].
+				cull: 'wasm address32: ' , address32 printString , state
+				cull: compiler ].
 		#( 'x86_64' 'aarch64' ) do: [ :target |
 			aBlock
-				value: (LLVMPass2StencilCompiler
+				cull: (LLVMPass2StencilCompiler
 						 lowerStencilNamed: 'x'
 						 function: function
 						 profMap: module profMap
@@ -79,7 +150,38 @@ LLVMCanonicalLowerersTest >> lowerersDo: aBlock on: irText function: fnName [
 						 fixedNargs: nil
 						 flushOnBranch: false
 						 splitColdGeneric: false) lines
-				value: 'pass 2 ' , target , state ] ]
+				cull: 'pass 2 ' , target , state
+				cull: nil ] ]
+]
+
+{ #category : 'helpers' }
+LLVMCanonicalLowerersTest >> machineWithStack: anArray tosInRegister: aBoolean [
+
+	| machine top |
+	machine := LLVMIrMachine new.
+	top := self stackBottom - (anArray size * 8).
+	anArray withIndexDo: [ :each :i | machine wordAt: top + (i - 1 * 8) put: each ].
+	aBoolean ifTrue: [
+		machine
+			wordAt: top put: 999;
+			valueOf: '%tos' put: anArray first ].
+	0 to: 15 do: [ :i | machine integerAt: self ipAddress + i size: 1 put: 100 + i ].
+	machine
+		valueOf: '%sp' put: (aBoolean
+				 ifTrue: [ top + 8 ]
+				 ifFalse: [ top ]);
+		valueOf: '%ip' put: self ipAddress;
+		valueOf: '%fp' put: 16r5000;
+		valueOf: '%fpb' put: 16r5000;
+		valueOf: '%method' put: self ipAddress - 16;
+		valueOf: '%vm' put: self vmAddress;
+		immediate: 'cur_ip_off' put: 16;
+		valueOf: '%vm_true' put: self trueOop;
+		valueOf: '%vm_false' put: self falseOop;
+		wordAt: self vmAddress + LLVMHotStateOffsets offTrue put: self trueOop;
+		wordAt: self vmAddress + LLVMHotStateOffsets offFalse put: self falseOop.
+	aBoolean ifFalse: [ machine valueOf: '%tos' put: #poison ].
+	^ machine
 ]
 
 { #category : 'helpers' }
@@ -125,6 +227,31 @@ LLVMCanonicalLowerersTest >> stackAfter: lines startingWith: anArray tosInRegist
 				  ifTrue: [ rest ]
 				  ifFalse: [ { (valueOf value: arguments fifth) } , rest ] ] ].
 	self fail: 'no tail call'
+]
+
+{ #category : 'helpers' }
+LLVMCanonicalLowerersTest >> stackBottom [
+	"The address after the last slot."
+
+	^ 16r3000
+]
+
+{ #category : 'helpers' }
+LLVMCanonicalLowerersTest >> stateOf: machine compiler: aWasmCompilerOrNil [
+	"Answer ip, sp and tos at the exit, and for the dispatch of the WebAssembly interpreter the number of the next case."
+
+	| values |
+	aWasmCompilerOrNil ifNil: [
+		^ { machine arguments second. machine arguments third. machine arguments fifth } ].
+	values := #( mDispatch mColdGenS0 mColdGenS1 mColdArithS0 mColdArithS1 )
+		          collect: [ :each | aWasmCompilerOrNil perform: each ].
+	values := values detect: [ :each | each first = machine target ].
+	values := (values third detect: [ :each | each first = machine block ]) second collect: [ :each |
+		          machine valueOf: each ].
+	values size < 5 ifTrue: [ ^ values first: 2 ].
+	^ values size = 5
+		  ifTrue: [ { values first. values second. values fifth } ]
+		  ifFalse: [ { values first. values second. values fourth. values sixth } ]
 ]
 
 { #category : 'tests' }
@@ -182,6 +309,35 @@ entry:
 			           on: Error
 			           do: [ :error | error messageText includesSubstring: 'requires flushed stack' ] ].
 	self assert: refused equals: #( true true true )
+]
+
+{ #category : 'tests' }
+LLVMCanonicalLowerersTest >> testConditionalJumpsDropTheirOperand [
+	"Taken or not, the jump removes the Boolean. Anything else is left for #mustBeBoolean, with ip and stack as they were."
+
+	#( 'vm_branch_if_true' 'vm_branch_if_false' ) do: [ :name |
+		{
+			(self trueOop -> (name = 'vm_branch_if_true')).
+			(self falseOop -> (name = 'vm_branch_if_false')).
+			(77 -> nil) } do: [ :each |
+			self
+				exitsOf: 'define dso_local i64 @bc_jump() {
+entry:
+  %v = tail call i64 @vm_stack_peek(i32 0)
+  %r = tail call i64 @' , name , '(i64 %v, i32 4, i32 2)
+  ret i64 %r
+}'
+				function: 'bc_jump'
+				stack: { each key. 1001. 1002 }
+				do: [ :exit :machine :description |
+					self
+						assert: description , ' ' , exit printString
+						equals: description , ' ' , (each value
+								 ifNil: [ #generic -> { 77. 1001. 1002 } ]
+								 ifNotNil: [ :jumps |
+									 (jumps
+										  ifTrue: [ #jump ]
+										  ifFalse: [ #next ]) -> #( 1001 1002 ) ]) printString ] ] ]
 ]
 
 { #category : 'tests' }
@@ -310,4 +466,16 @@ entry:
 					recorded add: mergeTarget first -> incoming first ] ].
 			self deny: recorded isEmpty.
 			self assert: recorded equals: branches ] ]
+]
+
+{ #category : 'helpers' }
+LLVMCanonicalLowerersTest >> trueOop [
+
+	^ 16r7000
+]
+
+{ #category : 'helpers' }
+LLVMCanonicalLowerersTest >> vmAddress [
+
+	^ 16r4000
 ]

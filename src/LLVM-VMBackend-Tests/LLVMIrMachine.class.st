@@ -1,0 +1,367 @@
+"
+Runs a piece of generated IR, without LLVM, so that a test can check what the code does and not how it is written.
+
+I know the integer instructions of the lowerers and the stencils. Anything else is an error, and so is reading a name or
+a byte of memory that nobody wrote. I stop at a tail call, or at a branch to a block that is not in my lines. Then
+- `target` is the name of the function or of the block;
+- `arguments` are those of the tail call;
+- `block` is the block I left from.
+
+A global that nobody wrote holds its own address. So a call through a hole or through a dispatch table names the hole, or the
+table and the offset in it, as its target. Other calls only go to `calls`, and answer `callResult`.
+"
+Class {
+	#name : 'LLVMIrMachine',
+	#superclass : 'Object',
+	#instVars : [
+		'memory',
+		'globals',
+		'names',
+		'block',
+		'previousBlock',
+		'target',
+		'arguments',
+		'calls',
+		'callResult'
+	],
+	#category : 'LLVM-VMBackend-Tests',
+	#package : 'LLVM-VMBackend-Tests'
+}
+
+{ #category : 'accessing' }
+LLVMIrMachine >> arguments [
+
+	^ arguments
+]
+
+{ #category : 'private' }
+LLVMIrMachine >> binary: operator with: a with: b bits: bits [
+
+	operator = 'add' ifTrue: [ ^ a + b ].
+	operator = 'sub' ifTrue: [ ^ a - b ].
+	operator = 'and' ifTrue: [ ^ a bitAnd: b ].
+	operator = 'or' ifTrue: [ ^ a bitOr: b ].
+	operator = 'xor' ifTrue: [ ^ a bitXor: b ].
+	operator = 'shl' ifTrue: [ ^ a bitShift: b ].
+	operator = 'lshr' ifTrue: [ ^ a bitShift: b negated ].
+	operator = 'ashr' ifTrue: [ ^ (self signed: a bits: bits) bitShift: b negated ].
+	self error: 'unknown instruction: ' , operator
+]
+
+{ #category : 'private' }
+LLVMIrMachine >> bitsOf: aType [
+
+	^ aType = 'ptr'
+		  ifTrue: [ 64 ]
+		  ifFalse: [ aType allButFirst asInteger ]
+]
+
+{ #category : 'accessing' }
+LLVMIrMachine >> block [
+
+	^ block
+]
+
+{ #category : 'accessing' }
+LLVMIrMachine >> callResult: anArray [
+	"What the calls that are not tail calls answer, one value for each field."
+
+	callResult := anArray
+]
+
+{ #category : 'accessing' }
+LLVMIrMachine >> calls [
+	"The arguments of each call that was not a tail call."
+
+	^ calls
+]
+
+{ #category : 'private' }
+LLVMIrMachine >> compare: predicate with: a with: b bits: bits [
+
+	| x y operator |
+	predicate = 'eq' ifTrue: [ ^ a = b ].
+	predicate = 'ne' ifTrue: [ ^ a ~= b ].
+	x := a.
+	y := b.
+	predicate first = $s ifTrue: [
+		x := self signed: a bits: bits.
+		y := self signed: b bits: bits ].
+	operator := predicate allButFirst.
+	operator = 'lt' ifTrue: [ ^ x < y ].
+	operator = 'le' ifTrue: [ ^ x <= y ].
+	operator = 'gt' ifTrue: [ ^ x > y ].
+	operator = 'ge' ifTrue: [ ^ x >= y ].
+	self error: 'unknown comparison: ' , predicate
+]
+
+{ #category : 'private' }
+LLVMIrMachine >> globalAt: aName [
+
+	^ globals at: aName ifAbsentPut: [ 16r700000000000 + (globals size * 4096) ]
+]
+
+{ #category : 'accessing' }
+LLVMIrMachine >> immediate: aName put: anInteger [
+	"The value the JIT patches into the hole: an address on x86-64, a word of the pool on AArch64."
+
+	globals at: '@__vm_imm_' , aName put: anInteger.
+	self integerAt: (self globalAt: '@__vm_hole_' , aName) size: 4 put: anInteger
+]
+
+{ #category : 'private' }
+LLVMIrMachine >> indexOfLabel: aLabel in: lines [
+	"0 when the block is somewhere else."
+
+	previousBlock := block.
+	block := aLabel.
+	^ lines findFirst: [ :line | (LLVMCanonicalModule parseLabelLine: line) = aLabel ]
+]
+
+{ #category : 'initialization' }
+LLVMIrMachine >> initialize [
+
+	super initialize.
+	memory := Dictionary new.
+	globals := Dictionary new.
+	names := Dictionary new.
+	calls := OrderedCollection new
+]
+
+{ #category : 'memory' }
+LLVMIrMachine >> integerAt: address size: size [
+
+	(memory includesKey: address) ifFalse: [
+		(self nameOfAddress: address) ifNotNil: [ ^ address ] ].
+	^ (size - 1 to: 0 by: -1)
+		  inject: 0
+		  into: [ :sum :i |
+			  (sum bitShift: 8) + (memory
+				   at: address + i
+				   ifAbsent: [ self error: 'nothing was written at ' , address printString ]) ]
+]
+
+{ #category : 'memory' }
+LLVMIrMachine >> integerAt: address size: size put: anInteger [
+
+	0 to: size - 1 do: [ :i |
+		memory at: address + i put: ((anInteger bitShift: i * -8) bitAnd: 255) ]
+]
+
+{ #category : 'private' }
+LLVMIrMachine >> nameOfAddress: address [
+	"A global and the offset in it, or nil."
+
+	^ globals associations
+		  detect: [ :each |
+			  each value >= 16r700000000000 and: [ address between: each value and: each value + 4095 ] ]
+		  ifFound: [ :each |
+			  address = each value
+				  ifTrue: [ each key ]
+				  ifFalse: [ each key , '+' , (address - each value) printString ] ]
+		  ifNone: [ nil ]
+]
+
+{ #category : 'running' }
+LLVMIrMachine >> run: lines [
+	"Run a whole function, its first line included. The names of its parameters must have values."
+
+	(lines first beginsWith: 'define ') ifFalse: [ self error: 'not a function: ' , lines first ].
+	block := 'the entry'.
+	self runLines: lines index: 2
+]
+
+{ #category : 'running' }
+LLVMIrMachine >> run: lines from: aLabel [
+
+	self runLines: lines index: 1 + (self indexOfLabel: aLabel in: lines).
+	^ self
+]
+
+{ #category : 'private' }
+LLVMIrMachine >> runCall: line result: resultOrNil [
+	"Answer whether the code goes on after the call."
+
+	| start passed callee |
+	start := (line includes: $")
+		         ifTrue: [ 2 + (line findLastOccurrenceOfString: '"(' startingAt: 1) ]
+		         ifFalse: [ 1 + (line indexOf: $() ].
+	passed := ((line copyFrom: start to: (line lastIndexOf: $)) - 1) splitOn: ', ') collect: [ :each |
+		          self valueOf: each substrings last bits: (self bitsOf: each substrings first) ].
+	(line includesSubstring: 'asm ""') ifTrue: [
+		names at: resultOrNil put: passed first.
+		^ true ].
+	(line includesSubstring: 'musttail ') ifFalse: [
+		calls add: passed.
+		names at: resultOrNil put: callResult.
+		^ true ].
+	callee := (line copyFrom: 1 to: start - 2) substrings last.
+	target := callee first = $@
+		          ifTrue: [ callee ]
+		          ifFalse: [ self nameOfAddress: (self valueOf: callee bits: 64) ].
+	arguments := passed.
+	^ false
+]
+
+{ #category : 'private' }
+LLVMIrMachine >> runInstruction: tokens result: resultOrNil [
+
+	| operator type bits |
+	operator := tokens first.
+	type := tokens second.
+	operator = 'load' ifTrue: [
+		^ names
+			  at: resultOrNil
+			  put: (self integerAt: (self valueOf: tokens fourth bits: 64) size: (self bitsOf: type) + 7 // 8) ].
+	operator = 'store' ifTrue: [
+		^ self
+			  integerAt: (self valueOf: tokens fifth bits: 64)
+			  size: (self bitsOf: type) + 7 // 8
+			  put: (self valueOf: tokens third bits: (self bitsOf: type)) ].
+	operator = 'getelementptr' ifTrue: [
+		| element |
+		element := (type first = $[
+			            ifTrue: [ tokens fourth ]
+			            ifFalse: [ type ]) copyWithout: $].
+		^ names
+			  at: resultOrNil
+			  put: (self valueOf: (tokens at: 1 + (tokens lastIndexOf: 'ptr')) bits: 64)
+				  + ((self signed: (self valueOf: tokens last bits: 64) bits: 64) * ((self bitsOf: element) // 8)) ].
+	operator = 'extractvalue' ifTrue: [
+		^ names
+			  at: resultOrNil
+			  put: ((names at: (tokens at: tokens size - 1)) at: tokens last asInteger + 1) ].
+	operator = 'phi' ifTrue: [
+		| pair |
+		pair := 4 to: tokens size by: 4.
+		pair := pair detect: [ :i | (tokens at: i + 1) = ('%' , previousBlock) ].
+		^ names at: resultOrNil put: (self valueOf: (tokens at: pair) bits: (self bitsOf: type)) ].
+	operator = 'select' ifTrue: [
+		^ names
+			  at: resultOrNil
+			  put: ((self valueOf: tokens third bits: 1) = 1
+					   ifTrue: [ self valueOf: tokens fifth bits: (self bitsOf: tokens fourth) ]
+					   ifFalse: [ self valueOf: (tokens at: 7) bits: (self bitsOf: (tokens at: 6)) ]) ].
+	operator = 'icmp' ifTrue: [
+		bits := self bitsOf: tokens third.
+		^ names at: resultOrNil put: ((self
+				   compare: type
+				   with: (self valueOf: tokens fourth bits: bits)
+				   with: (self valueOf: tokens fifth bits: bits)
+				   bits: bits)
+				   ifTrue: [ 1 ]
+				   ifFalse: [ 0 ]) ].
+	bits := self bitsOf: type.
+	(tokens size = 5 and: [ tokens fourth = 'to' ]) ifTrue: [
+		| value to |
+		to := self bitsOf: tokens fifth.
+		value := self valueOf: tokens third bits: bits.
+		operator = 'sext' ifTrue: [ value := self signed: value bits: bits ].
+		(#( 'sext' 'zext' 'trunc' 'inttoptr' 'ptrtoint' ) includes: operator) ifFalse: [
+			self error: 'unknown instruction: ' , operator ].
+		^ names at: resultOrNil put: (value bitAnd: (1 bitShift: to) - 1) ].
+	names
+		at: resultOrNil
+		put: ((self
+				  binary: operator
+				  with: (self valueOf: tokens third bits: bits)
+				  with: (self valueOf: tokens fourth bits: bits)
+				  bits: bits) bitAnd: (1 bitShift: bits) - 1)
+]
+
+{ #category : 'private' }
+LLVMIrMachine >> runLines: lines index: start [
+
+	| index |
+	index := start.
+	[
+		| line tokens result |
+		line := lines at: index.
+		index := index + 1.
+		tokens := self tokensOf: line.
+		(tokens size > 2 and: [ tokens second = '=' ]) ifTrue: [
+			result := tokens first.
+			tokens := tokens allButFirst: 2 ].
+		(tokens includes: 'call')
+			ifTrue: [ (self runCall: line result: result) ifFalse: [ ^ self ] ]
+			ifFalse: [
+				(tokens isNotEmpty and: [ tokens first = 'br' ])
+					ifTrue: [
+						| label from |
+						label := tokens size = 3
+							         ifTrue: [ tokens third ]
+							         ifFalse: [
+								         (self valueOf: tokens third bits: 1) = 1
+									         ifTrue: [ tokens fifth ]
+									         ifFalse: [ tokens at: 7 ] ].
+						from := block.
+						index := 1 + (self indexOfLabel: label allButFirst in: lines).
+						index = 1 ifTrue: [
+							target := block.
+							block := from.
+							^ self ] ]
+					ifFalse: [
+						(tokens isEmpty or: [ tokens first endsWith: ':' ]) ifFalse: [
+							self runInstruction: tokens result: result ] ] ] ] repeat
+]
+
+{ #category : 'private' }
+LLVMIrMachine >> signed: anInteger bits: bits [
+
+	^ (anInteger bitAt: bits) = 1
+		  ifTrue: [ anInteger - (1 bitShift: bits) ]
+		  ifFalse: [ anInteger ]
+]
+
+{ #category : 'accessing' }
+LLVMIrMachine >> target [
+
+	^ target
+]
+
+{ #category : 'private' }
+LLVMIrMachine >> tokensOf: line [
+	"The words of the line, without commas, metadata and the flags that change no result."
+
+	| code |
+	code := line copyReplaceAll: ', !' with: ' !'.
+	code := (code copyUpTo: $!) copyReplaceAll: ',' with: ' '.
+	^ code substrings reject: [ :each |
+		  #( 'inbounds' 'nuw' 'nsw' 'samesign' 'disjoint' 'volatile' ) includes: each ]
+]
+
+{ #category : 'accessing' }
+LLVMIrMachine >> valueOf: aToken [
+
+	^ self valueOf: aToken bits: 64
+]
+
+{ #category : 'private' }
+LLVMIrMachine >> valueOf: aToken bits: bits [
+
+	aToken first = $% ifTrue: [
+		^ names at: aToken ifAbsent: [ self error: 'no value for ' , aToken ] ].
+	aToken first = $@ ifTrue: [ ^ self globalAt: aToken ].
+	aToken = 'poison' ifTrue: [ ^ #poison ].
+	(#( 'null' 'false' ) includes: aToken) ifTrue: [ ^ 0 ].
+	aToken = 'true' ifTrue: [ ^ 1 ].
+	^ aToken asInteger bitAnd: (1 bitShift: bits) - 1
+]
+
+{ #category : 'accessing' }
+LLVMIrMachine >> valueOf: aName put: anInteger [
+
+	names at: aName put: anInteger
+]
+
+{ #category : 'memory' }
+LLVMIrMachine >> wordAt: address [
+
+	^ self integerAt: address size: 8
+]
+
+{ #category : 'memory' }
+LLVMIrMachine >> wordAt: address put: anInteger [
+
+	self integerAt: address size: 8 put: anInteger
+]
