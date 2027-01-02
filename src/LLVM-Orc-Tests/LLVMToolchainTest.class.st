@@ -64,12 +64,10 @@ LLVMToolchainTest >> testLowersAModule [
 { #category : 'tests - finding' }
 LLVMToolchainTest >> testMissingToolIsReported [
 
-	self
-		withEnvironment: { 'LLVMIR_OPT' -> '/bin/sh'. 'LLVMIR_LLC' -> nil. 'PATH' -> '/nowhere'. 'HOME' -> '/nowhere' }
-		do: [
-			self assert: toolchain missingTools equals: 'opt/llc not available on PATH: no llc'.
-			OSEnvironment current at: 'LLVMIR_LLC' put: '/bin/sh'.
-			self assert: toolchain missingTools isNil ]
+	#( #( ) 'opt' #( 'opt' ) 'llc' #( 'llc' ) 'opt' ) pairsDo: [ :present :missing |
+		self withTools: present do: [
+			self assert: toolchain missingTools equals: 'opt/llc not available on PATH: no ' , missing ] ].
+	self withTools: #( 'opt' 'llc' ) do: [ self assert: toolchain missingTools isNil ]
 ]
 
 { #category : 'tests - lowering' }
@@ -78,6 +76,17 @@ LLVMToolchainTest >> testReleaseDeletesTheFiles [
 	self assert: toolchain directory exists.
 	toolchain release.
 	self deny: toolchain directory exists
+]
+
+{ #category : 'tests - finding' }
+LLVMToolchainTest >> testRunWithoutTheTool [
+
+	self withTools: #(  ) do: [
+		self
+			should: [ toolchain lower: (LLVMModule named: 'm') passes: 'instcombine' ]
+			raise: Error
+			whoseDescriptionIncludes: 'There is no opt'
+			description: 'no error' ]
 ]
 
 { #category : 'tests - finding' }
@@ -112,4 +121,17 @@ LLVMToolchainTest >> withEnvironment: associations do: aBlock [
 	old := associations collect: [ :each | each key -> (environment at: each key ifAbsent: [ nil ]) ].
 	set value: associations.
 	^ aBlock ensure: [ set value: old ]
+]
+
+{ #category : 'helpers' }
+LLVMToolchainTest >> withTools: toolNames do: aBlock [
+	"This machine has only these tools while aBlock runs."
+
+	| given others |
+	given := toolNames collect: [ :each | 'LLVMIR_' , each asUppercase -> '/bin/sh' ].
+	others := #( 'opt' 'llc' 'clang' 'cc' ) reject: [ :each | toolNames includes: each ].
+	^ self
+		  withEnvironment: given , (others collect: [ :each | 'LLVMIR_' , each asUppercase -> nil ])
+			  , { 'PATH' -> '/nowhere'. 'HOME' -> '/nowhere' }
+		  do: aBlock
 ]
