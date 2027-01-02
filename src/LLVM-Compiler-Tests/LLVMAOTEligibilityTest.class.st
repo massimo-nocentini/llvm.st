@@ -130,6 +130,20 @@ LLVMAOTEligibilityTest >> testKeyOfAMethodIsItsHeaderOopAndBytecodes [
 ]
 
 { #category : 'tests' }
+LLVMAOTEligibilityTest >> testUint64FromAcceptsIntegersAndHexStringsOnly [
+
+	| parse |
+	parse := [ :value | LLVMAOTEligibility uint64From: value ifInvalid: [ #invalid ] ].
+	{ 0. 16r8000000000000001. 16rFFFFFFFFFFFFFFFF } do: [ :each |
+		self assert: (parse value: each) equals: each.
+		self assert: (parse value: (LLVMAOTEligibility hex64: each)) equals: each ].
+	self assert: (parse value: '0XaB') equals: 16rAB.
+	{ -1. 1 << 64. '0x10000000000000000'. '0x'. 'ab'. '12'. '0xg'. '0x-1'. ''. nil. 1.0.
+	'0x' , (String with: (Character codePoint: 16r0661)) } do: [ :each |
+		self assert: (parse value: each) equals: #invalid ]
+]
+
+{ #category : 'tests' }
 LLVMAOTEligibilityTest >> testUninitializedInstancePrintsSafely [
 
 	self assert: (LLVMAOTEligibility new printString includesSubstring: 'LLVMAOTEligibility')

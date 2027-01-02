@@ -107,6 +107,19 @@ LLVMAOTEligibility class >> hex64: anInteger [
 	^ '0x' , (anInteger printStringBase: 16 length: 16 padded: true) asLowercase
 ]
 
+{ #category : 'profile key' }
+LLVMAOTEligibility class >> hexDigitValue: aCharacter [
+
+	"Answer -1 if aCharacter is not one of 0-9, a-f and A-F"
+
+	| cp |
+	cp := aCharacter codePoint.
+	(cp >= 48 and: [ cp <= 57 ]) ifTrue: [ ^ cp - 48 ].
+	(cp >= 65 and: [ cp <= 70 ]) ifTrue: [ ^ cp - 55 ].
+	(cp >= 97 and: [ cp <= 102 ]) ifTrue: [ ^ cp - 87 ].
+	^ -1
+]
+
 { #category : 'constants' }
 LLVMAOTEligibility class >> maxBytecodeLength [
 
@@ -165,6 +178,31 @@ LLVMAOTEligibility class >> supportedOpcodes [
 	#( 226 227 228 229 231 232 233 234 235 237 238 239 240 242 243 245 249 251 252 253 )
 		do: [ :op | set add: op ].
 	^ set
+]
+
+{ #category : 'profile key' }
+LLVMAOTEligibility class >> uint64From: aValue ifInvalid: aBlock [
+
+	"Answer the integer aValue, or the one that the hex string aValue stands for (see hex64:)"
+
+	| val |
+	aValue isInteger ifTrue: [
+		(aValue >= 0 and: [ aValue <= 16rFFFFFFFFFFFFFFFF ]) ifTrue: [
+			^ aValue ].
+		^ aBlock value ].
+	aValue isString ifFalse: [ ^ aBlock value ].
+	(aValue size >= 3 and: [
+		 (aValue at: 1) = $0 and: [
+			 (aValue at: 2) = $x or: [ (aValue at: 2) = $X ] ] ])
+		ifFalse: [ ^ aBlock value ].
+	val := 0.
+	3 to: aValue size do: [ :i |
+		| d |
+		d := self hexDigitValue: (aValue at: i).
+		d < 0 ifTrue: [ ^ aBlock value ].
+		val := (val bitShift: 4) + d.
+		val > 16rFFFFFFFFFFFFFFFF ifTrue: [ ^ aBlock value ] ].
+	^ val
 ]
 
 { #category : 'analyzing' }

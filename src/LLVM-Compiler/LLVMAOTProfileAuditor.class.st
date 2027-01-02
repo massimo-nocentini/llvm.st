@@ -494,7 +494,7 @@ LLVMAOTProfileAuditor >> compareCuratedBytecodes: aByteArray withProfileEntry: p
 		                   bytecodes: aByteArray.
 	expectedHash := LLVMAOTEligibility hex64: expectedHashInt.
 	profHash := profEntry at: 'fnv1a_64' ifAbsent: [ nil ].
-	profHashInt := self parseUint64: profHash ifInvalid: [ nil ].
+	profHashInt := LLVMAOTEligibility uint64From: profHash ifInvalid: [ nil ].
 	(profHashInt notNil and: [ profHashInt = expectedHashInt ]) ifFalse: [
 		reasons add:
 			'fnv1a_64 mismatch (expected ' , expectedHash , ', profile has '
@@ -531,9 +531,9 @@ LLVMAOTProfileAuditor >> compareExportedEntry: expEntry withProfileEntry: profEn
 		                   fnv1a64ForHeaderOop: headerInt
 		                   bytecodes: (expEntry at: 'bytecodes').
 	expectedHash := LLVMAOTEligibility hex64: expectedHashInt.
-	expHashInt := self parseUint64: (expEntry at: 'fnv1a_64') ifInvalid: [ nil ].
+	expHashInt := LLVMAOTEligibility uint64From: (expEntry at: 'fnv1a_64') ifInvalid: [ nil ].
 	profHash := profEntry at: 'fnv1a_64' ifAbsent: [ nil ].
-	profHashInt := self parseUint64: profHash ifInvalid: [ nil ].
+	profHashInt := LLVMAOTEligibility uint64From: profHash ifInvalid: [ nil ].
 	(profHashInt notNil and: [
 		 profHashInt = expectedHashInt and: [ expHashInt = expectedHashInt ] ])
 		ifFalse: [
@@ -620,17 +620,6 @@ LLVMAOTProfileAuditor >> curatedMatchedCount [
 LLVMAOTProfileAuditor >> drifted [
 
 	^ drifted copy
-]
-
-{ #category : 'private' }
-LLVMAOTProfileAuditor >> hexDigitValue: aCharacter [
-
-	| cp |
-	cp := aCharacter codePoint.
-	(cp >= 48 and: [ cp <= 57 ]) ifTrue: [ ^ cp - 48 ].
-	(cp >= 65 and: [ cp <= 70 ]) ifTrue: [ ^ cp - 55 ].
-	(cp >= 97 and: [ cp <= 102 ]) ifTrue: [ ^ cp - 87 ].
-	^ -1
 ]
 
 { #category : 'accessing' }
@@ -839,7 +828,7 @@ LLVMAOTProfileAuditor >> parseFourHexDigits [
 	val := 0.
 	4 timesRepeat: [
 		| d |
-		d := self hexDigitValue: (jsonSource at: jsonPos).
+		d := LLVMAOTEligibility hexDigitValue: (jsonSource at: jsonPos).
 		d < 0 ifTrue: [
 			self jsonError:
 				'Invalid hex digit in \uXXXX escape at position ' , jsonPos asString ].
@@ -851,33 +840,10 @@ LLVMAOTProfileAuditor >> parseFourHexDigits [
 { #category : 'private' }
 LLVMAOTProfileAuditor >> parseUint64: aValue [
 
-	^ self parseUint64: aValue ifInvalid: [
+	^ LLVMAOTEligibility uint64From: aValue ifInvalid: [
 		  self error:
 			  'Expected 0x-prefixed hex string or 64-bit unsigned integer, got '
 			  , aValue printString ]
-]
-
-{ #category : 'private' }
-LLVMAOTProfileAuditor >> parseUint64: aValue ifInvalid: aBlock [
-
-	| val |
-	aValue isInteger ifTrue: [
-		(aValue >= 0 and: [ aValue <= 16rFFFFFFFFFFFFFFFF ]) ifTrue: [
-			^ aValue ].
-		^ aBlock value ].
-	aValue isString ifFalse: [ ^ aBlock value ].
-	(aValue size >= 3 and: [
-		 (aValue at: 1) = $0 and: [
-			 (aValue at: 2) = $x or: [ (aValue at: 2) = $X ] ] ])
-		ifFalse: [ ^ aBlock value ].
-	val := 0.
-	3 to: aValue size do: [ :i |
-		| d |
-		d := self hexDigitValue: (aValue at: i).
-		d < 0 ifTrue: [ ^ aBlock value ].
-		val := (val bitShift: 4) + d.
-		val > 16rFFFFFFFFFFFFFFFF ifTrue: [ ^ aBlock value ] ].
-	^ val
 ]
 
 { #category : 'private' }

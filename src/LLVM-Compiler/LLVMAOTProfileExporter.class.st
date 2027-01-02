@@ -699,17 +699,6 @@ LLVMAOTProfileExporter >> finalizeEntry: entry fromState: state [
 		ifNil: [ entry removeKey: 'known_send_literals' ifAbsent: [  ] ]
 ]
 
-{ #category : 'private' }
-LLVMAOTProfileExporter >> hexDigitValue: aCharacter [
-
-	| cp |
-	cp := aCharacter codePoint.
-	(cp >= 48 and: [ cp <= 57 ]) ifTrue: [ ^ cp - 48 ].
-	(cp >= 65 and: [ cp <= 70 ]) ifTrue: [ ^ cp - 55 ].
-	(cp >= 97 and: [ cp <= 102 ]) ifTrue: [ ^ cp - 87 ].
-	^ -1
-]
-
 { #category : 'initialization' }
 LLVMAOTProfileExporter >> initialize [
 
@@ -1064,28 +1053,6 @@ LLVMAOTProfileExporter >> parseCanonicalArgIndex: aString numArgs: numArgs [
 ]
 
 { #category : 'private' }
-LLVMAOTProfileExporter >> parseUint64: aValue ifInvalid: aBlock [
-
-	| val |
-	aValue isInteger ifTrue: [
-		(aValue >= 0 and: [ aValue <= 16rFFFFFFFFFFFFFFFF ]) ifTrue: [ ^ aValue ].
-		^ aBlock value ].
-	aValue isString ifFalse: [ ^ aBlock value ].
-	(aValue size >= 3 and: [
-		 (aValue at: 1) = $0 and: [
-			 (aValue at: 2) = $x or: [ (aValue at: 2) = $X ] ] ])
-		ifFalse: [ ^ aBlock value ].
-	val := 0.
-	3 to: aValue size do: [ :i |
-		| d |
-		d := self hexDigitValue: (aValue at: i).
-		d < 0 ifTrue: [ ^ aBlock value ].
-		val := (val bitShift: 4) + d.
-		val > 16rFFFFFFFFFFFFFFFF ifTrue: [ ^ aBlock value ] ].
-	^ val
-]
-
-{ #category : 'private' }
 LLVMAOTProfileExporter >> processMethod: aCompiledMethod [
 
 	| invalidReason rawTarget declaredTarget hints report headerOop headerHex bytecodes key name state effectiveTag ksels kselSet |
@@ -1332,7 +1299,7 @@ LLVMAOTProfileExporter >> validateAndNormalizeProfileEntry: rawEntry ifInvalid: 
 
 	rawHeader := rawEntry at: 'header_oop' ifAbsent: [
 		             ^ invalidBlock value: 'missing header_oop' ].
-	headerOop := self parseUint64: rawHeader ifInvalid: [
+	headerOop := LLVMAOTEligibility uint64From: rawHeader ifInvalid: [
 		             ^ invalidBlock value: 'malformed header_oop: ' , rawHeader printString ].
 	(headerOop bitAnd: 7) = 1 ifFalse: [
 		^ invalidBlock value: 'header_oop missing Spur64 SmallInteger tag' ].
@@ -1373,7 +1340,7 @@ LLVMAOTProfileExporter >> validateAndNormalizeProfileEntry: rawEntry ifInvalid: 
 	(rawEntry includesKey: 'fnv1a_64') ifTrue: [
 		| rawHash gotHashInt |
 		rawHash := rawEntry at: 'fnv1a_64'.
-		gotHashInt := self parseUint64: rawHash ifInvalid: [
+		gotHashInt := LLVMAOTEligibility uint64From: rawHash ifInvalid: [
 			              ^ invalidBlock value: 'invalid fnv1a_64: ' , rawHash printString ].
 		gotHashInt = expHashInt ifFalse: [
 			^ invalidBlock value:
