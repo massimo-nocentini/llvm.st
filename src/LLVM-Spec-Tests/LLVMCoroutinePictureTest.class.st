@@ -171,6 +171,17 @@ LLVMCoroutinePictureTest >> testCanvasIsAsLargeAsThePicture [
 ]
 
 { #category : 'tests - inspector' }
+LLVMCoroutinePictureTest >> testCoroutinesAreTheFirstTab [
+	"The inspector opens with the first one, so the icon of a pattern shows its picture."
+
+	| tabs |
+	tabs := (LLVMModule methods flatCollect: [ :each | each pragmas ]) select: [ :each | each selector = #inspectorPresentationOrder:title: ].
+	self
+		assert: ((tabs sorted: [ :a :b | a arguments first < b arguments first ]) collect: [ :each | each arguments second ]) asArray
+		equals: #( 'Coroutines' 'LLVM IR' )
+]
+
+{ #category : 'tests - inspector' }
 LLVMCoroutinePictureTest >> testInspectorPrintsTheLinesWithoutCairo [
 
 	| presenter |
