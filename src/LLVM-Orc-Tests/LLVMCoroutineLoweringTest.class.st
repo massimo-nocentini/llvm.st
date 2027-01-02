@@ -165,6 +165,17 @@ LLVMCoroutineLoweringTest >> defineTracingAllocator [
 ]
 
 { #category : 'helpers - tools' }
+LLVMCoroutineLoweringTest >> linesOf: aFunctionName in: irString [
+	"Without the first line and the last."
+
+	| lines start |
+	lines := irString lines.
+	start := lines findFirst: [ :each | (each beginsWith: 'define ') and: [ each includesSubstring: '@' , aFunctionName , '(' ] ].
+	self assert: start > 0 description: 'No function ' , aFunctionName.
+	^ (lines allButFirst: start) copyUpTo: '}'
+]
+
+{ #category : 'helpers - tools' }
 LLVMCoroutineLoweringTest >> lower: irString [
 	"The module after the coroutine passes."
 
@@ -255,9 +266,7 @@ LLVMCoroutineLoweringTest >> testAllocaOutsideOfTheFrame [
 			finalSuspend;
 			endFreeingWith: 'free' ].
 	self assert: (module printIR includesSubstring: '%outside = alloca i32, align 4, !coro.outside.frame !0').
-	resume := (self lower: module printIR) lines.
-	resume := resume allButFirst: (resume findFirst: [ :each | each includesSubstring: '@f.resume(ptr' ]).
-	resume := resume copyUpTo: '}'.
+	resume := self linesOf: 'f.resume' in: (self lower: module printIR).
 	self assert: (resume anySatisfy: [ :each | each includesSubstring: '%outside = alloca i32' ]).
 	self deny: (resume anySatisfy: [ :each | each includesSubstring: '%inside = alloca i32' ])
 ]
@@ -638,6 +647,20 @@ LLVMCoroutineLoweringTest >> testGeneratorRuns [
 	self assertOutput: 'alloc 0 1 2 0 1 free end' optimized: '0 1 2 0 1 end'
 ]
 
+{ #category : 'tests - helpers' }
+LLVMCoroutineLoweringTest >> testLinesOfAFunction [
+
+	| text |
+	text := String lf join: #( 'declare void @g()' 'define void @f.resume(ptr %0) {' '  ret void' '}' 'define ptr @f() {' 'entry:' '  ret ptr null' '}' ).
+	self assert: (self linesOf: 'f' in: text) equals: #( 'entry:' '  ret ptr null' ).
+	#( 'g' 'f.' ) do: [ :each |
+		self
+			should: [ self linesOf: each in: text ]
+			raise: TestFailure
+			whoseDescriptionIncludes: 'No function ' , each
+			description: 'not found, and no error' ]
+]
+
 { #category : 'tests - switched-resume' }
 LLVMCoroutineLoweringTest >> testNoopFrameRampAndSubfunction [
 
@@ -679,7 +702,7 @@ LLVMCoroutineLoweringTest >> testNoopFrameRampAndSubfunction [
 { #category : 'tests - attributes' }
 LLVMCoroutineLoweringTest >> testOnlyDestroyWhenComplete [
 
-	| define cleanups |
+	| define lowered cleanups |
 	define := [ :name :isMarked |
 	          self defineFunction: name returning: LLVMType ptr parameters: {  } do: [ :b :function |
 		          | coroutine early resume |
@@ -703,11 +726,9 @@ LLVMCoroutineLoweringTest >> testOnlyDestroyWhenComplete [
 	define value: 'marked' value: true.
 	define value: 'plain' value: false.
 	self deny: ((module functions detect: [ :each | each name = 'plain' ]) hasAttribute: 'coro_only_destroy_when_complete').
-	cleanups := (self lower: module printIR) lines.
+	lowered := self lower: module printIR.
 	cleanups := #( 'marked' 'plain' ) collect: [ :name |
-		            | start |
-		            start := cleanups findFirst: [ :each | each includesSubstring: '@' , name , '.destroy(ptr' ].
-		            ((cleanups allButFirst: start) copyUpTo: '}') anySatisfy: [ :each | each includesSubstring: '@printf' ] ].
+		            (self linesOf: name , '.destroy' in: lowered) anySatisfy: [ :each | each includesSubstring: '@printf' ] ].
 	self assert: cleanups equals: #( false true )
 ]
 
