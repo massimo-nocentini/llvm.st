@@ -73,17 +73,6 @@ LLVMPass1WasmRuntimeHelpers >> assembleModuleHeaderInto: moduleOut [
 			add: '' ]
 ]
 
-{ #category : 'cold helpers' }
-LLVMPass1WasmRuntimeHelpers >> coldPtrsIp: ipA sp: spA fpb: fpbA into: out [
-
-	| tg pIp pSp pFp |
-	tg := compiler tgTop.
-	pIp := compiler addrToPtr: ipA offset: 0 tg: tg into: out.
-	pSp := compiler addrToPtr: spA offset: 0 tg: tg into: out.
-	pFp := compiler addrToPtr: fpbA offset: compiler fpBias tg: tg into: out.
-	^ { pIp. pSp. pFp }
-]
-
 { #category : 'accessing' }
 LLVMPass1WasmRuntimeHelpers >> compiler: anLLVMPass1WasmCompiler [
 
@@ -279,7 +268,7 @@ LLVMPass1WasmRuntimeHelpers >> emitColdArithInto: sharedBlocks [
 { #category : 'cold helpers' }
 LLVMPass1WasmRuntimeHelpers >> emitColdBlocksInto: coldBlocks [
 
-	| tg ptrs pmc |
+	| tg |
 	tg := compiler tgTop.
 
 	(compiler emitMergeHeader: compiler mColdGenS1 into: coldBlocks) ifTrue: [
@@ -304,52 +293,31 @@ LLVMPass1WasmRuntimeHelpers >> emitColdBlocksInto: coldBlocks [
 			into: coldBlocks ].
 
 	(compiler emitMergeHeader: compiler mColdGenS0 into: coldBlocks) ifTrue: [
-		ptrs := self coldPtrsIp: '%gs0_ip' sp: '%gs0_sp' fpb: '%gs0_fpb' into: coldBlocks.
-		coldBlocks add:
-			'  call void @llvmir_rt_generic(ptr %vm, ptr ' , ptrs first , ', ptr ' , ptrs second
-			, ', ptr ' , ptrs third , ', i64 %gs0_m)'.
+		self emitColdCall: 'generic' state: 'gs0' moreArguments: '' into: coldBlocks.
 		compiler emitReloadAndDispatchFrom: 'cold_generic_s0' outTos: 0 tg: tg into: coldBlocks ].
 
 	(compiler emitMergeHeader: compiler mColdFbox into: coldBlocks) ifTrue: [
-		ptrs := self coldPtrsIp: '%fb_ip' sp: '%fb_sp' fpb: '%fb_fpb' into: coldBlocks.
-		coldBlocks add:
-			'  call void @llvmir_rt_float_box(ptr %vm, ptr ' , ptrs first , ', ptr ' , ptrs second
-			, ', ptr ' , ptrs third , ', i64 %fb_m, double %fb_val)'.
+		self emitColdCall: 'float_box' state: 'fb' moreArguments: ', double %fb_val' into: coldBlocks.
 		compiler emitReloadAndDispatchFrom: 'cold_float_box' outTos: 1 tg: tg into: coldBlocks ].
 
 	(compiler emitMergeHeader: compiler mColdMarryTc into: coldBlocks) ifTrue: [
-		ptrs := self coldPtrsIp: '%mt_ip' sp: '%mt_sp' fpb: '%mt_fpb' into: coldBlocks.
-		coldBlocks add:
-			'  call void @llvmir_rt_marry_this_context(ptr %vm, ptr ' , ptrs first , ', ptr '
-			, ptrs second , ', ptr ' , ptrs third , ', i64 %mt_m)'.
+		self emitColdCall: 'marry_this_context' state: 'mt' moreArguments: '' into: coldBlocks.
 		compiler emitReloadAndDispatchFrom: 'cold_marry_tc' outTos: 1 tg: tg into: coldBlocks ].
 
 	(compiler emitMergeHeader: compiler mColdMarryCl into: coldBlocks) ifTrue: [
-		ptrs := self coldPtrsIp: '%mc_ip' sp: '%mc_sp' fpb: '%mc_fpb' into: coldBlocks.
-		coldBlocks add:
-			'  call void @llvmir_rt_marry_for_closure(ptr %vm, ptr ' , ptrs first , ', ptr '
-			, ptrs second , ', ptr ' , ptrs third , ', i64 %mc_m, i32 %mc_nc)'.
+		self emitColdCall: 'marry_for_closure' state: 'mc' moreArguments: ', i32 %mc_nc' into: coldBlocks.
 		compiler emitReloadAndDispatchFrom: 'cold_marry_cl' outTos: 0 tg: tg into: coldBlocks ].
 
 	(compiler emitMergeHeader: compiler mColdCtxIvar into: coldBlocks) ifTrue: [
-		ptrs := self coldPtrsIp: '%ci_ip' sp: '%ci_sp' fpb: '%ci_fpb' into: coldBlocks.
-		coldBlocks add:
-			'  call void @llvmir_rt_context_ivar(ptr %vm, ptr ' , ptrs first , ', ptr '
-			, ptrs second , ', ptr ' , ptrs third , ', i64 %ci_m, i32 %ci_idx)'.
+		self emitColdCall: 'context_ivar' state: 'ci' moreArguments: ', i32 %ci_idx' into: coldBlocks.
 		compiler emitReloadAndDispatchFrom: 'cold_ctx_ivar' outTos: 1 tg: tg into: coldBlocks ].
 
 	(compiler emitMergeHeader: compiler mColdOverflow into: coldBlocks) ifTrue: [
-		ptrs := self coldPtrsIp: '%ov_ip' sp: '%ov_sp' fpb: '%ov_fpb' into: coldBlocks.
-		coldBlocks add:
-			'  call void @llvmir_rt_overflow(ptr %vm, ptr ' , ptrs first , ', ptr ' , ptrs second
-			, ', ptr ' , ptrs third , ', i64 %ov_m)'.
+		self emitColdCall: 'overflow' state: 'ov' moreArguments: '' into: coldBlocks.
 		compiler emitReloadAndDispatchFrom: 'cold_overflow' outTos: 0 tg: tg into: coldBlocks ].
 
 	(compiler emitMergeHeader: compiler mColdEvents into: coldBlocks) ifTrue: [
-		ptrs := self coldPtrsIp: '%ev_ip' sp: '%ev_sp' fpb: '%ev_fpb' into: coldBlocks.
-		coldBlocks add:
-			'  call void @llvmir_rt_events(ptr %vm, ptr ' , ptrs first , ', ptr ' , ptrs second
-			, ', ptr ' , ptrs third , ', i64 %ev_m)'.
+		self emitColdCall: 'events' state: 'ev' moreArguments: '' into: coldBlocks.
 		compiler withAOT
 			ifTrue: [
 				coldBlocks
@@ -383,17 +351,11 @@ LLVMPass1WasmRuntimeHelpers >> emitColdBlocksInto: coldBlocks [
 				compiler emitReloadAndDispatchFrom: 'cold_events' outTos: 0 tg: tg into: coldBlocks ] ].
 
 	(compiler emitMergeHeader: compiler mColdReturn into: coldBlocks) ifTrue: [
-		ptrs := self coldPtrsIp: '%cr_ip' sp: '%cr_sp' fpb: '%cr_fpb' into: coldBlocks.
-		coldBlocks add:
-			'  call void @llvmir_rt_return(ptr %vm, ptr ' , ptrs first , ', ptr ' , ptrs second
-			, ', ptr ' , ptrs third , ', i64 %cr_m, i64 %cr_val, i32 %cr_is_caller)'.
+		self emitColdCall: 'return' state: 'cr' moreArguments: ', i64 %cr_val, i32 %cr_is_caller' into: coldBlocks.
 		compiler emitReloadAndDispatchFrom: 'cold_return' outTos: 0 tg: tg into: coldBlocks ].
 
 	(compiler emitMergeHeader: compiler mColdSendMiss into: coldBlocks) ifTrue: [
-		ptrs := self coldPtrsIp: '%sm_ip' sp: '%sm_sp' fpb: '%sm_fpb' into: coldBlocks.
-		coldBlocks add:
-			'  call void @llvmir_rt_send_miss(ptr %vm, ptr ' , ptrs first , ', ptr ' , ptrs second
-			, ', ptr ' , ptrs third , ', i64 %sm_m, i64 %sm_sel, i32 %sm_tag, i32 %sm_nargs)'.
+		self emitColdCall: 'send_miss' state: 'sm' moreArguments: ', i64 %sm_sel, i32 %sm_tag, i32 %sm_nargs' into: coldBlocks.
 		compiler withAOT
 			ifTrue: [
 				coldBlocks
@@ -435,20 +397,34 @@ LLVMPass1WasmRuntimeHelpers >> emitColdBlocksInto: coldBlocks [
 		compiler emitReloadAndDispatchFrom: 'ae_ret_s0' outTos: 0 tg: tg into: coldBlocks ].
 
 	(compiler emitMergeHeader: compiler mColdCallPrim into: coldBlocks) ifTrue: [
-		ptrs := self coldPtrsIp: '%cp_ip' sp: '%cp_sp' fpb: '%cp_fpb' into: coldBlocks.
-		pmc := compiler addrToPtr: '%cp_mc' offset: 0 tg: tg into: coldBlocks.
-		coldBlocks add:
-			'  call void @llvmir_rt_call_prim(ptr %vm, ptr ' , ptrs first , ', ptr ' , ptrs second
-			, ', ptr ' , ptrs third , ', i64 %cp_m, ptr ' , pmc , ', i32 %cp_nargs)'.
+		self
+			emitColdCall: 'call_prim'
+			state: 'cp'
+			moreArguments: [ ', ptr ' , (compiler addrToPtr: '%cp_mc' offset: 0 tg: tg into: coldBlocks) , ', i32 %cp_nargs' ]
+			into: coldBlocks.
 		compiler emitReloadAndDispatchFrom: 'cold_call_prim' outTos: 0 tg: tg into: coldBlocks ].
 
 	(compiler emitMergeHeader: compiler mColdExecMethod into: coldBlocks) ifTrue: [
-		ptrs := self coldPtrsIp: '%em_ip' sp: '%em_sp' fpb: '%em_fpb' into: coldBlocks.
-		pmc := compiler addrToPtr: '%em_mc' offset: 0 tg: tg into: coldBlocks.
-		coldBlocks add:
-			'  call void @llvmir_rt_exec_method(ptr %vm, ptr ' , ptrs first , ', ptr '
-			, ptrs second , ', ptr ' , ptrs third , ', i64 %em_m, ptr ' , pmc , ', i32 %em_nargs)'.
+		self
+			emitColdCall: 'exec_method'
+			state: 'em'
+			moreArguments: [ ', ptr ' , (compiler addrToPtr: '%em_mc' offset: 0 tg: tg into: coldBlocks) , ', i32 %em_nargs' ]
+			into: coldBlocks.
 		compiler emitReloadAndDispatchFrom: 'cold_exec_method' outTos: 0 tg: tg into: coldBlocks ]
+]
+
+{ #category : 'private' }
+LLVMPass1WasmRuntimeHelpers >> emitColdCall: functionName state: p moreArguments: aValuable into: out [
+	"Call the runtime function with the ip, sp, fp and method that the phis %<p>_ip, %<p>_sp, %<p>_fpb and %<p>_m hold.
+	 aValuable answers the other arguments; a block may emit what they need, after the four."
+
+	| tg ip sp fp |
+	tg := compiler tgTop.
+	ip := compiler addrToPtr: '%' , p , '_ip' offset: 0 tg: tg into: out.
+	sp := compiler addrToPtr: '%' , p , '_sp' offset: 0 tg: tg into: out.
+	fp := compiler addrToPtr: '%' , p , '_fpb' offset: compiler fpBias tg: tg into: out.
+	out add: '  call void @llvmir_rt_' , functionName , '(ptr %vm, ptr ' , ip , ', ptr ' , sp , ', ptr ' , fp
+		, ', i64 %' , p , '_m' , aValuable value , ')'
 ]
 
 { #category : 'shared helpers' }

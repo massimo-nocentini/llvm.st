@@ -641,6 +641,40 @@ LLVMPass1WasmCompilerTest >> testAddress32NativeI32LocalsVsPtr64Mode [
 ]
 
 { #category : 'tests' }
+LLVMPass1WasmCompilerTest >> testColdCallsPassTheStateOfTheirBlock [
+	"Every cold exit leaves ip, sp, fp and method in phis of its own; the runtime function it calls must get these four."
+
+	#( true false ) do: [ :address32 |
+		| definitions phis calls |
+		definitions := Dictionary new.
+		calls := 0.
+		(LLVMPass1WasmCompiler compileCanonicalString: self miniCanonicalIr address32: address32 withAOT: false) linesDo: [ :line |
+			(LLVMCanonicalModule parseLabelLine: line) ifNotNil: [ phis := OrderedCollection new ].
+			(line beginsWith: '  %') ifTrue: [
+				| name |
+				name := LLVMCanonicalModule extractIdentifierFrom: line startingAt: 4.
+				definitions at: name put: line.
+				(line includesSubstring: ' = phi ') ifTrue: [ phis add: name ] ].
+			((line beginsWith: '  call void @llvmir_rt_') and: [ line includesSubstring: '(ptr %vm, ptr ' ]) ifTrue: [
+				| arguments |
+				calls := calls + 1.
+				arguments := (line copyAfter: $,) substrings: ','.
+				(arguments first: 4) with: (phis first: 4) do: [ :argument :phi |
+					| name definition |
+					name := LLVMCanonicalModule
+						        extractIdentifierFrom: argument
+						        startingAt: (argument indexOf: $%) + 1.
+					[
+						definition := definitions at: name.
+						definition includesSubstring: ' = phi ' ] whileFalse: [
+						name := LLVMCanonicalModule
+							        extractIdentifierFrom: definition
+							        startingAt: (definition indexOf: $% startingAt: 4) + 1 ].
+					self assert: name equals: phi ] ] ].
+		self assert: calls equals: 11 ]
+]
+
+{ #category : 'tests' }
 LLVMPass1WasmCompilerTest >> testFpBias128PositiveOffsetFolding [
 
 	| ir64 ir32 entry64 entry32 rcvr64 temp0 temp11 tempDyn ctxHave retMethod coldGen |
@@ -912,6 +946,31 @@ LLVMPass1WasmCompilerTest >> testSingleLoopDispatchGroupedSlotMaskingAndPushOneA
 ]
 
 { #category : 'tests' }
+LLVMPass1WasmCompilerTest >> testSubsetCanonicalModuleLowering [
+
+	| subsetIr ir sw |
+	subsetIr := 'define hidden i64 @bc_push_nil() {
+  %1 = tail call i64 @vm_nil()
+  tail call void @vm_stack_push(i64 %1)
+  %2 = tail call i64 @vm_dispatch_next(i32 1)
+  ret i64 %2
+}
+define hidden i64 @bc_return_top() {
+  %1 = tail call i64 @vm_stack_pop()
+  %2 = tail call i64 @vm_return_method(i64 %1)
+  ret i64 %2
+}'.
+	ir := LLVMPass1WasmCompiler
+		      compilePartialCanonicalString: subsetIr
+		      address32: true
+		      withAOT: false.
+	sw := self parseDispatchSwitchFrom: ir lines.
+	self assert: (sw at: #cases) size equals: 4.
+	self assert: (ir includesSubstring: 'hot_ret_method:').
+	self deny: (ir includesSubstring: 'hot_send_tag:')
+]
+
+{ #category : 'tests' }
 LLVMPass1WasmCompilerTest >> testTargetHeaderInheritanceAndIncrementalFileWrite [
 
 	| customWasmHeader x64Header snippet irCustom irFallback tmpDir inFile outFile written1 written2 |
@@ -974,31 +1033,6 @@ LLVMPass1WasmCompilerTest >> testTargetHeaderInheritanceAndIncrementalFileWrite 
 		self assert: ((outFile readStreamEncoded: 'utf8' do: [ :rs | rs contents ])
 				 includesSubstring: 'llvmir_rt_wasm_aot_enter') ]
 		ensure: [ tmpDir exists ifTrue: [ tmpDir ensureDeleteAll ] ]
-]
-
-{ #category : 'tests' }
-LLVMPass1WasmCompilerTest >> testSubsetCanonicalModuleLowering [
-
-	| subsetIr ir sw |
-	subsetIr := 'define hidden i64 @bc_push_nil() {
-  %1 = tail call i64 @vm_nil()
-  tail call void @vm_stack_push(i64 %1)
-  %2 = tail call i64 @vm_dispatch_next(i32 1)
-  ret i64 %2
-}
-define hidden i64 @bc_return_top() {
-  %1 = tail call i64 @vm_stack_pop()
-  %2 = tail call i64 @vm_return_method(i64 %1)
-  ret i64 %2
-}'.
-	ir := LLVMPass1WasmCompiler
-		      compilePartialCanonicalString: subsetIr
-		      address32: true
-		      withAOT: false.
-	sw := self parseDispatchSwitchFrom: ir lines.
-	self assert: (sw at: #cases) size equals: 4.
-	self assert: (ir includesSubstring: 'hot_ret_method:').
-	self deny: (ir includesSubstring: 'hot_send_tag:')
 ]
 
 { #category : 'tests' }
