@@ -228,7 +228,7 @@ LLVMIrMachine >> integerAt: address size: size put: anInteger [
 		memory at: address + i put: ((anInteger bitShift: i * -8) bitAnd: 255) ]
 ]
 
-{ #category : 'private' }
+{ #category : 'accessing' }
 LLVMIrMachine >> nameOfAddress: address [
 	"A global and the offset in it, or nil."
 

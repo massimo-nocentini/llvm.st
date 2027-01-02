@@ -64,6 +64,24 @@ LLVMPass2SpecializedStencilsTest >> extractFunctionNamed: stencilFuncName from: 
 ]
 
 { #category : 'helpers' }
+LLVMPass2SpecializedStencilsTest >> prepareObjectAt: address classIndex: classIndex format: format slots: slots on: machine [
+
+	machine
+		integerAt: address size: 4 put: classIndex + (format bitShift: 24);
+		integerAt: address + 7 size: 1 put: (slots min: 255).
+	slots >= 255 ifTrue: [ machine wordAt: address - 8 put: slots + (255 bitShift: 56) ].
+	{
+		(LLVMHotStateOffsets offBstrAtCi -> 52).
+		(LLVMHotStateOffsets offBstrApCi -> 52).
+		(LLVMHotStateOffsets offBarrAtCi -> 50).
+		(LLVMHotStateOffsets offBarrApCi -> 50).
+		(LLVMHotStateOffsets offBarrSzCi -> 50).
+		(LLVMHotStateOffsets offInt32AtMatch -> 0).
+		(LLVMHotStateOffsets offInt32ApMatch -> 0) } do: [ :each |
+		machine integerAt: LLVMIrMachine vmAddress + each key size: 4 put: each value ]
+]
+
+{ #category : 'helpers' }
 LLVMPass2SpecializedStencilsTest >> run: stencilName in: irString stack: anArray prepare: aBlock [
 	"Run the stencil, whose name ends with the state of the tos register, on a stack that holds anArray, top first."
 
@@ -287,6 +305,64 @@ LLVMPass2SpecializedStencilsTest >> testHardwareRsbInlineAsmAndZeroCAbiCallInvar
 					description: 'Zero C ABI calls allowed inside Pass 2 stencils: ' , trimmed ].
 			trimmed isEmpty ifFalse: [ prevLine := trimmed ] ].
 		self assert: rsbCount >= 30 ]
+]
+
+{ #category : 'tests' }
+LLVMPass2SpecializedStencilsTest >> testMegamorphicSendsPassTheirSelector [
+	"The cold stencils send their special selector to a receiver of any other class. The callee finds the arguments and the
+	 receiver of a send with arguments on the stack, and the caller goes on with what the callee leaves."
+
+	#( 'x86_64' 'aarch64' ) do: [ :target |
+		| ir |
+		ir := self emittedIrForTarget: target.
+		#( #( 'send_add_cold_s1' #+ ) #( 'send_sub_cold_s1' #- ) #( 'send_mul_cold_s1' #* ) #( 'send_at_cold_s1' #at: )
+		   #( 'send_at_put_cold_s1' #at:put: ) #( 'send_at_put_pop_cold_s1' #at:put: ) #( 'send_size_cold_s0' #size )
+		   #( 'send_size_cold_s1' #size ) #( 'fused_add_temp_cold_s1' #+ ) #( 'fused_sub_temp_cold_s1' #- ) ) do: [ :spec |
+			| receiver arguments isFused machine call index |
+			receiver := 16r8000.
+			arguments := (1 to: spec second numArgs) collect: [ :i | self smallIntegerOop: i ].
+			isFused := spec first beginsWith: 'fused_'.
+			machine := self
+				           run: spec first
+				           in: ir
+				           stack: (isFused
+						            ifTrue: [ { receiver. 1001 } ]
+						            ifFalse: [ arguments reversed , { receiver. 1001 } ])
+				           prepare: [ :m |
+					           self prepareObjectAt: receiver classIndex: 1000 format: 1 slots: 2 on: m.
+					           m
+						           immediate: 'imm0' put: 40;
+						           wordAt: (m valueOf: '%fp') + 40 put: (self smallIntegerOop: 1);
+						           vmFieldAt: LLVMHotStateOffsets offSplSels put: 16r9000;
+						           callResult: #( 16r2FF8 16r5100 77 16r6100 0 0 ).
+					           0 to: 31 do: [ :i | m wordAt: 16r9000 + 8 + (i * 16) put: 16rA000 + i ] ].
+			self assert: machine calls size equals: 1.
+			call := machine calls first.
+			index := call last - 16rA000.
+			self assert: spec first , ' ' , (Smalltalk specialSelectorAt: index + 1) equals: spec first , ' ' , spec second.
+			self
+				assert: (machine nameOfAddress: call first)
+				equals: '@__vm_hole_thunk_mega_send_' , arguments size printString.
+			self assert: call third equals: LLVMIrMachine ipAddress + (isFused
+					 ifTrue: [ 2 ]
+					 ifFalse: [ 0 ]).
+			self
+				assert: (machine stackFrom: call fourth)
+				equals: (arguments isEmpty
+						 ifTrue: [ #( 1001 ) ]
+						 ifFalse: [ arguments reversed , { receiver. 1001 } ]).
+			self assert: (call at: 6) equals: receiver.
+			self assert: machine target equals: '@__vm_hole_fallthrough'.
+			self
+				assert: machine arguments allButFirst asArray
+				equals: {
+						#poison.
+						16r2FF8.
+						16r5100.
+						((spec first includesSubstring: '_pop_')
+							 ifTrue: [ #poison ]
+							 ifFalse: [ 77 ]).
+						16r6100 } ] ]
 ]
 
 { #category : 'tests' }
