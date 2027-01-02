@@ -690,6 +690,38 @@ LLVMCoroutineLoweringTest >> testLargestAlignmentOfAPromise [
 	self assert: offsets equals: #( '1073741824' '-1073741824' )
 ]
 
+{ #category : 'tests - lowering' }
+LLVMCoroutineLoweringTest >> testLargestAlignmentOfAnAllocaReachesLLVM [
+	"With the next power of two the alloca has the alignment 1. The memory does not live across the suspend, so it stays an alloca."
+
+	| types |
+	types := { LLVMType ptr. LLVMType i1 }.
+	self defineTracingAllocator.
+	module
+		declareFunction: 'proto' returnType: LLVMType ptr paramTypes: types;
+		declareFunction: 'use' returnType: LLVMType void paramTypes: { LLVMType ptr }.
+	self defineFunction: 'co' returning: LLVMType ptr parameters: { LLVMType ptr } do: [ :b :function |
+		| id handle token |
+		id := b
+			      coroIdRetcon: (function argumentAt: 1)
+			      align: 8
+			      prototype: 'proto'
+			      allocator: 'allocate'
+			      deallocator: 'release'
+			      size: 8.
+		handle := b coroBegin: id memory: nil.
+		token := b coroAllocaAlloc: (LLVMValue i64: 16) align: 2147483648.
+		b
+			call: 'use' returnType: LLVMType void args: { b coroAllocaGet: token };
+			coroAllocaFree: token;
+			coroSuspendRetcon: {  };
+			coroEnd: handle unwind: false;
+			unreachable ].
+	self
+		assert: ((self linesOf: 'co' in: self lowered) detect: [ :each | each includesSubstring: '= alloca ' ]) trimLeft
+		equals: '%0 = alloca i8, i64 16, align 2147483648'
+]
+
 { #category : 'tests - helpers' }
 LLVMCoroutineLoweringTest >> testLinesOfAFunction [
 
