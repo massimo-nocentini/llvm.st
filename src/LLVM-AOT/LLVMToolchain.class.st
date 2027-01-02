@@ -1,5 +1,22 @@
 "
-I give modules to the LLVM tools of this machine: `opt` lowers them. My files are in a directory of my own, which `release` deletes.
+I give modules to the LLVM tools of this machine:
+- `lower:passes:` answers the text after the passes of `opt`;
+- `outputOf:passes:` makes a program with `llc` and the C compiler and answers what it prints, `assemblyOf:passes:` stops after `llc`.
+
+Ask `missingTools` or `missingToolsToRun` before: they answer a text for the user, or nil. A tool or a program that fails is an `Error` with what it wrote to stderr. The image waits for a program, so that has limits: `secondsToRun:` of processor time, and 10 MB of output.
+
+My files are in a directory of my own. Send `release` to delete them:
+
+```smalltalk
+| module toolchain |
+module := LLVMModule named: 'answer'.
+module defineFunction: 'main' returnType: LLVMType i32 paramTypes: {  } do: [ :b |
+	b
+		printLine: 'the answer is %d' with: { LLVMValue i32: 42 };
+		ret: (LLVMValue i32: 0) ].
+toolchain := LLVMToolchain new.
+[ toolchain missingToolsToRun ifNil: [ toolchain outputOf: module passes: 'default<O2>' ] ] ensure: [ toolchain release ]
+```
 "
 Class {
 	#name : 'LLVMToolchain',
@@ -100,7 +117,8 @@ LLVMToolchain >> linkerName [
 LLVMToolchain >> lower: aModule passes: passes [
 	"The module after the verifier, which has to accept it, and these passes of opt."
 
-	self run: 'opt' with: '-passes="verify,' , passes , '" -S ' , (self write: aModule printIR to: 'input.ll') , ' -o lowered.ll'.
+	self run: 'opt' with: '-passes="verify,' , passes , '" -S' , self targetFlags , ' ' , (self write: aModule printIR to: 'input.ll')
+		, ' -o lowered.ll'.
 	^ (directory / 'lowered.ll') contents
 ]
 

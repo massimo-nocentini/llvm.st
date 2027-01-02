@@ -20,6 +20,15 @@ LLVMWasmToolchainTest >> newToolchain [
 	^ LLVMWasmToolchain new
 ]
 
+{ #category : 'tests - lowering' }
+LLVMWasmToolchainTest >> testLowersForWebAssembly [
+
+	| lowered |
+	self skipWithout: toolchain missingTools.
+	lowered := toolchain lower: (LLVMModule named: 'm') passes: 'instcombine'.
+	self assert: (lowered includesSubstring: 'target triple = "wasm32-unknown-unknown"') description: 'no target triple in ' , lowered
+]
+
 { #category : 'tests - finding' }
 LLVMWasmToolchainTest >> testMissingLinkerIsReportedForAProgram [
 	"No C compiler is needed."
