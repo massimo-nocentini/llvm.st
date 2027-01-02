@@ -61,14 +61,14 @@ LLVMWasmToolchainTest >> testMemoryOfMallocIsNotZero [
 
 { #category : 'tests - running' }
 LLVMWasmToolchainTest >> testMemoryThatIsFreedTwiceIsAnError [
-	"Such as the frame of a coroutine that is destroyed twice. free accepts a null pointer."
+	"Such as the frame of a coroutine that is destroyed twice."
 
 	self
 		shouldRun: (self programDoing: [ :b |
 				 | block |
 				 block := self callMallocOn: b.
 				 b loadVolatile: LLVMType i32 from: block align: 4.
-				 { LLVMValue nullPtr. block. block } do: [ :each | self freeBlock: each on: b ] ])
+				 2 timesRepeat: [ self freeBlock: block on: b ] ])
 		failWith: 'failed with exit code 1: free of a block that is not in use'
 ]
 
@@ -103,4 +103,19 @@ LLVMWasmToolchainTest >> testMissingToolIsReported [
 	self withTools: #( 'wasm-ld' 'node' 'opt' ) do: [
 		OSEnvironment current at: 'LLVMIR_LLC' put: '/bin/echo'.
 		self assert: toolchain missingTools equals: 'WebAssembly tools not available: llc has no target wasm32' ]
+]
+
+{ #category : 'tests - running' }
+LLVMWasmToolchainTest >> testNullPointerCanBeFreed [
+	"As llvm.coro.free answers when the frame was not allocated."
+
+	self skipWithout: toolchain missingToolsToRun.
+	self
+		assert: (toolchain
+				 outputOf: (self programDoing: [ :b |
+						  self freeBlock: (self callMallocOn: b) on: b.
+						  self freeBlock: LLVMValue nullPtr on: b.
+						  b printLine: 'done' ])
+				 passes: toolchain coroutinePasses)
+		equals: 'done' , String lf
 ]
