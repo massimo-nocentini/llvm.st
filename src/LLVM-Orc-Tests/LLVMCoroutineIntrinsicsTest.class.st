@@ -30,6 +30,17 @@ LLVMCoroutineIntrinsicsTest >> assert: aBlock emits: lines [
 ]
 
 { #category : 'helpers' }
+LLVMCoroutineIntrinsicsTest >> assertAlignmentIn: aBlock isAtMost: largest [
+	"The block emits an intrinsic with the alignment that it gets."
+
+	self should: [ aBlock value: largest * 2 ] refuseWith: 'alignment must be at most ' , largest printString , ', got ' , (largest * 2) printString.
+	aBlock value: largest.
+	self
+		assert: (builder currentBlock instructions last includesSubstring: 'i32 ' , largest printString)
+		description: builder currentBlock instructions last
+]
+
+{ #category : 'helpers' }
 LLVMCoroutineIntrinsicsTest >> assertDeclared: aLine [
 
 	self assert: (module declarations includes: aLine) description: [ aLine , ' is not in ' , module declarations printString ]
@@ -185,6 +196,22 @@ LLVMCoroutineIntrinsicsTest >> testAddAttributeKeepsTheOthersAndAddsOnce [
 		attributes: nil;
 		addAttribute: 'noinline'.
 	self assert: fn attributes equals: 'noinline'
+]
+
+{ #category : 'tests - types' }
+LLVMCoroutineIntrinsicsTest >> testAlignmentsFitIntoAnI32 [
+	"LLVM reads 2 ** 32 as 0 and says nothing. An alignment has no sign, so 2 ** 31 is right."
+
+	| largest pointer |
+	largest := 1 bitShift: 31.
+	self assertAlignmentIn: [ :align | builder coroIdAlign: align promise: nil ] isAtMost: largest.
+	pointer := self beginAsyncFunctionReturning: LLVMType void.
+	self
+		assertAlignmentIn: [ :align | builder coroIdAsync: (function argumentAt: 2) align: align functionPointer: pointer size: 16 ]
+		isAtMost: largest.
+	self beginRetconFunctionReturning: LLVMType ptr prototype: LLVMType ptr parameters: { LLVMType ptr. LLVMType i1 }.
+	self assertAlignmentIn: [ :align | self idRetconWith: { #align -> align } asDictionary ] isAtMost: largest.
+	self assertAlignmentIn: [ :align | builder coroAllocaAlloc: (LLVMValue i64: 100) align: align ] isAtMost: largest
 ]
 
 { #category : 'tests - async' }

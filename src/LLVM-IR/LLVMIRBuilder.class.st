@@ -349,10 +349,15 @@ LLVMIRBuilder >> coroCallingConvOf: aGlobal [
 
 { #category : 'private - coroutines' }
 LLVMIRBuilder >> coroCheckAlign: anInteger orZero: aBoolean [
+	"LLVM reads only the lower 32 bits, without an error."
 
+	| largest |
 	((anInteger isInteger and: [ anInteger > 0 and: [ anInteger isPowerOfTwo ] ]) or: [ aBoolean and: [ anInteger = 0 ] ]) ifFalse: [
 		self error: 'Coroutine alignment must be ' , (aBoolean ifTrue: [ '0 or ' ] ifFalse: [ '' ]) , 'a power of two, got '
-			, anInteger printString ]
+			, anInteger printString ].
+	largest := 1 bitShift: 31.
+	anInteger > largest ifTrue: [
+		self error: 'Coroutine alignment must be at most ' , largest printString , ', got ' , anInteger printString ]
 ]
 
 { #category : 'private - coroutines' }
