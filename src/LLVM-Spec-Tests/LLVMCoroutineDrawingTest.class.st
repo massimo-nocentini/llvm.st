@@ -14,6 +14,13 @@ LLVMCoroutineDrawingTest class >> isAbstract [
 	^ self == LLVMCoroutineDrawingTest
 ]
 
+{ #category : 'running' }
+LLVMCoroutineDrawingTest >> defaultTimeLimit [
+	"The pictures of all patterns need about ten seconds, because Pharo compresses a PNG file slowly."
+
+	^ 60 seconds
+]
+
 { #category : 'helpers' }
 LLVMCoroutineDrawingTest >> directoryDo: aBlock [
 

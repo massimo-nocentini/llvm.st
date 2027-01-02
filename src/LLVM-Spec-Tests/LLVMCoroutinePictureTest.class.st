@@ -158,19 +158,6 @@ LLVMCoroutinePictureTest >> testCoroutinesAreTheFirstTab [
 		equals: #( 'Coroutines' 'LLVM IR' )
 ]
 
-{ #category : 'tests - inspector' }
-LLVMCoroutinePictureTest >> testInspectorPrintsTheLinesWithoutCairo [
-
-	| presenter |
-	self skipWithoutTools.
-	presenter := self withoutCairoDo: [ self numbersProgram inspectionCoroutines: SpPresenter new ].
-	self assert: presenter class equals: SpTextPresenter.
-	self deny: presenter isEditable.
-	self
-		assert: presenter text asString lines asArray
-		equals: #( 'The picture needs the library cairo, which is not on this machine. The program printed:' '' 'numbers: yields 0' 'main: got 0' 'numbers: yields 1' 'main: got 1' )
-]
-
 { #category : 'tests - events' }
 LLVMCoroutinePictureTest >> testEmptyLineIsNoEvent [
 
@@ -260,6 +247,19 @@ LLVMCoroutinePictureTest >> testIRHasItsCoroutineLinesMarked [
 		end < text size ifTrue: [ self deny: (isMarkedAt value: end + 1) description: 'the mark goes on after ' , line ].
 		start := end + 2 ].
 	self assert: marked > 5
+]
+
+{ #category : 'tests - inspector' }
+LLVMCoroutinePictureTest >> testInspectorPrintsTheLinesWithoutCairo [
+
+	| presenter |
+	self skipWithoutTools.
+	presenter := self withoutCairoDo: [ self numbersProgram inspectionCoroutines: SpPresenter new ].
+	self assert: presenter class equals: SpTextPresenter.
+	self deny: presenter isEditable.
+	self
+		assert: presenter text asString lines asArray
+		equals: #( 'The picture needs the library cairo, which is not on this machine. The program printed:' '' 'numbers: yields 0' 'main: got 0' 'numbers: yields 1' 'main: got 1' )
 ]
 
 { #category : 'tests - inspector' }
