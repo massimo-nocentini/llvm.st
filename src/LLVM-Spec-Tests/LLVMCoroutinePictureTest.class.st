@@ -35,7 +35,7 @@ LLVMCoroutinePictureTest >> exportedFilesDo: aBlock [
 		skipWithoutTools;
 		skipWithoutCairo.
 	self directoryDo: [ :directory |
-		LLVMCoroutinePicture exportAllTo: directory.
+		LLVMCoroutinePicture export: self shortPatterns to: directory.
 		aBlock value: (directory files asArray sort: [ :a :b | a basename <= b basename ]) ]
 ]
 
@@ -93,6 +93,14 @@ LLVMCoroutinePictureTest >> numbersProgram [
 LLVMCoroutinePictureTest >> pictureOf: lines [
 
 	^ LLVMCoroutinePicture of: (String lf join: lines) title: 'test'
+]
+
+{ #category : 'helpers' }
+LLVMCoroutinePictureTest >> shortPatterns [
+	"Pharo needs a second or more to compress each picture of the others. testPicturesOfThePatternsDiffer draws all
+	patterns, and LLVMCoroutineGalleryTest>>testUpdateInADirectory exports all."
+
+	^ #( #earlyCancel #producerAndConsumer )
 ]
 
 { #category : 'tests - picture' }
@@ -196,7 +204,7 @@ LLVMCoroutinePictureTest >> testExportMakesAPictureOfEachPattern [
 	self exportedFilesDo: [ :files |
 		self
 			assert: (files collect: [ :each | each basename ])
-			equals: ((LLVMCoroutinePatterns class selectorsInProtocol: #patterns) collect: [ :each | 'coroutine-' , each , '.png' ]) asArray sort.
+			equals: (self shortPatterns collect: [ :each | 'coroutine-' , each , '.png' ]).
 		files do: [ :each |
 			self deny: (self isBlank: (PNGReadWriter formFromFileNamed: each fullName)) description: each basename , ' is blank' ] ]
 ]

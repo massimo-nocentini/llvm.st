@@ -35,11 +35,17 @@ LLVMCoroutinePicture class >> boldFontOfSize: aNumber [
 ]
 
 { #category : 'saving' }
-LLVMCoroutinePicture class >> exportAllTo: aDirectory [
-	"Run all patterns and save their pictures, as coroutine-generator.png and so on."
+LLVMCoroutinePicture class >> export: patterns to: aDirectory [
+	"Run these LLVMCoroutinePatterns and save their pictures, as coroutine-generator.png and so on."
 
-	(LLVMCoroutinePatterns class selectorsInProtocol: #patterns) do: [ :each |
+	patterns do: [ :each |
 		(LLVMCoroutinePatterns perform: each) coroutinePicture savePngTo: aDirectory / ('coroutine-' , each , '.png') ]
+]
+
+{ #category : 'saving' }
+LLVMCoroutinePicture class >> exportAllTo: aDirectory [
+
+	self export: (LLVMCoroutinePatterns class selectorsInProtocol: #patterns) to: aDirectory
 ]
 
 { #category : 'fonts' }
