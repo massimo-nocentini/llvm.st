@@ -17,6 +17,30 @@ Class {
 	#package : 'LLVM-Orc-Tests'
 }
 
+{ #category : 'helpers - running' }
+LLVMCoroutineLoweringTest >> assertOutput: aString [
+
+	self assertOutput: aString optimized: aString
+]
+
+{ #category : 'helpers - running' }
+LLVMCoroutineLoweringTest >> assertOutput: aString optimized: anotherString [
+	"Lower the module with the coroutine passes alone and with a whole pipeline, link a native program of each, run it."
+
+	{ self coroutinePasses -> aString. 'default<O2>' -> anotherString } do: [ :each |
+		| output |
+		output := self outputWithPasses: each key.
+		self assert: output = each value description: [
+			'Expected ' , each value printString , ' with ' , each key , ', got ' , output printString ] ]
+]
+
+{ #category : 'helpers - tools' }
+LLVMCoroutineLoweringTest >> compilerName [
+	"Only to link, with the C library of this machine."
+
+	^ [ self toolNamed: 'clang' ] on: TestSkipped do: [ :skip | skip return: (self toolNamed: 'cc') ]
+]
+
 { #category : 'helpers - tools' }
 LLVMCoroutineLoweringTest >> coroutinePasses [
 
@@ -48,7 +72,7 @@ LLVMCoroutineLoweringTest >> defineGenerator [
 		  coroutine := LLVMCoroutine on: b.
 		  promise := coroutine promise: LLVMType i32 align: 4.
 		  counter := b alloca: LLVMType i32 name: 'counter' align: 4.
-		  coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
+		  coroutine beginAllocatingWith: 'allocate' sizeType: LLVMType i64.
 		  b store: (LLVMValue i32: 0) to: counter align: 4.
 		  loop := function appendBlock: 'loop'.
 		  body := function appendBlock: 'body'.
@@ -68,7 +92,31 @@ LLVMCoroutineLoweringTest >> defineGenerator [
 			  positionAtEnd: done.
 		  coroutine
 			  finalSuspend;
-			  endFreeingWith: 'free' ]
+			  endFreeingWith: 'release' ]
+]
+
+{ #category : 'helpers - modules' }
+LLVMCoroutineLoweringTest >> defineMain: aBlock [
+
+	^ self defineFunction: 'main' returning: LLVMType i32 parameters: {  } do: [ :b |
+		  aBlock value: b.
+		  b ret: (LLVMValue i32: 0) ]
+]
+
+{ #category : 'helpers - modules' }
+LLVMCoroutineLoweringTest >> defineTracingAllocator [
+	"malloc and free of the C library behind functions that print what they do."
+
+	self defineFunction: 'allocate' returning: LLVMType ptr parameters: { LLVMType i64 } do: [ :b :function |
+		self print: 'alloc' on: b.
+		module declareFunction: 'malloc' returnType: LLVMType ptr paramTypes: { LLVMType i64 }.
+		b ret: (b call: 'malloc' returnType: LLVMType ptr args: { function argumentAt: 1 }) ].
+	self defineFunction: 'release' returning: LLVMType void parameters: { LLVMType ptr } do: [ :b :function |
+		self print: 'free' on: b.
+		module declareFunction: 'free' returnType: LLVMType void paramTypes: { LLVMType ptr }.
+		b
+			call: 'free' returnType: LLVMType void args: { function argumentAt: 1 };
+			retVoid ]
 ]
 
 { #category : 'helpers - tools' }
@@ -82,6 +130,36 @@ LLVMCoroutineLoweringTest >> lower: irString [
 	left := lowered lines select: [ :each | (each includesSubstring: 'call ') and: [ each includesSubstring: '@llvm.coro.' ] ].
 	self assert: left isEmpty description: [ 'llvm.coro calls left: ' , left printString ].
 	^ lowered
+]
+
+{ #category : 'helpers - running' }
+LLVMCoroutineLoweringTest >> outputWithPasses: passes [
+	"The lines that the program prints, separated by spaces."
+
+	self run: 'opt' with: '-passes="' , passes , '" ' , (self write: module printIR to: 'input.ll') , ' -o program.bc'.
+	self run: 'llc' with: '-O2 -relocation-model=pic -filetype=obj program.bc -o program.o'.
+	self run: self compilerName with: 'program.o -o program'.
+	(directory / 'output.txt') ensureDelete.
+	self run: (directory / 'program') fullName with: '> output.txt'.
+	^ ' ' join: (directory / 'output.txt') contents lines
+]
+
+{ #category : 'helpers - modules' }
+LLVMCoroutineLoweringTest >> print: aStringOrValue on: aBuilder [
+	"Emit a printf of a text or an i32."
+
+	| isText name text |
+	isText := aStringOrValue isString.
+	text := isText ifTrue: [ aStringOrValue ] ifFalse: [ '%d' ].
+	name := 'text.' , (isText ifTrue: [ text select: #isAlphaNumeric ] ifFalse: [ 'i32' ]).
+	module
+		addRawGlobalLine: '@' , name , ' = private constant [' , (text size + 2) asString , ' x i8] c"' , text , '\0A\00"';
+		declareVariadicFunction: 'printf' returnType: LLVMType i32 paramTypes: { LLVMType ptr }.
+	aBuilder
+		callVariadic: 'printf'
+		fixedParamTypes: { LLVMType ptr }
+		returnType: LLVMType i32
+		args: { LLVMValue global: name type: LLVMType ptr } , (isText ifTrue: [ {  } ] ifFalse: [ { aStringOrValue } ])
 ]
 
 { #category : 'helpers - tools' }
@@ -120,11 +198,34 @@ LLVMCoroutineLoweringTest >> testGeneratorIsSplit [
 		self assert: (lowered includesSubstring: 'define internal void @generator.' , each , '(ptr ') description: [ each ] ]
 ]
 
+{ #category : 'tests - switched-resume' }
+LLVMCoroutineLoweringTest >> testGeneratorRuns [
+
+	self defineTracingAllocator.
+	self defineGenerator.
+	self defineMain: [ :b |
+		| handle value |
+		value := [ self print: (b load: LLVMType i32 from: (b coroPromise: handle align: 4) align: 4) on: b ].
+		handle := b call: 'generator' returnType: LLVMType ptr args: { LLVMValue i32: 3 }.
+		value value.
+		2 timesRepeat: [
+			b coroResume: handle.
+			value value ].
+		self print: (b zext: (b coroDone: handle) to: LLVMType i32) on: b.
+		b coroResume: handle.
+		self print: (b zext: (b coroDone: handle) to: LLVMType i32) on: b.
+		b coroDestroy: handle.
+		self print: 'end' on: b ].
+	"default<O2> sees the whole life of the coroutine and puts its frame on the stack of main."
+	self assertOutput: 'alloc 0 1 2 0 1 free end' optimized: '0 1 2 0 1 end'
+]
+
 { #category : 'helpers - tools' }
 LLVMCoroutineLoweringTest >> toolNamed: aToolName [
-	"The environment variable LLVMIR_<TOOL>, then the PATH, then the LLVM in the home directory."
+	"A path, or the environment variable LLVMIR_<TOOL>, then the PATH, then the LLVM in the home directory."
 
 	| candidates |
+	(aToolName includes: $/) ifTrue: [ ^ aToolName ].
 	candidates := OrderedCollection new.
 	OSEnvironment current at: 'LLVMIR_' , aToolName asUppercase ifPresent: [ :path | candidates add: path asFileReference ].
 	((OSEnvironment current at: 'PATH' ifAbsent: [ '' ]) splitOn: $:) do: [ :each |
