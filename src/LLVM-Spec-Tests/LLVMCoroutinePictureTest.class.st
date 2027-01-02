@@ -8,11 +8,15 @@ Class {
 { #category : 'helpers' }
 LLVMCoroutinePictureTest >> canvasOf: lines [
 
-	^ [ (self pictureOf: lines) canvas ]
-		  on: Error
-		  do: [ :error |
-			  (error messageText asString includesSubstring: 'libcairo') ifTrue: [ self skip: 'Cairo is not available' ].
-			  error pass ]
+	^ self ifCairo: [ (self pictureOf: lines) canvas ]
+]
+
+{ #category : 'helpers' }
+LLVMCoroutinePictureTest >> ifCairo: aBlock [
+
+	^ aBlock on: Error do: [ :error |
+		  (error messageText asString includesSubstring: 'libcairo') ifTrue: [ self skip: 'Cairo is not available' ].
+		  error pass ]
 ]
 
 { #category : 'helpers' }
@@ -95,6 +99,22 @@ LLVMCoroutinePictureTest >> testLongTextsDoNotOverlap [
 		self assert: left encompassingRectangle right + 20 < right encompassingRectangle left ].
 	widths := labels overlappingPairsCollect: [ :left :right | right position x - left position x ].
 	self assert: widths last < widths first
+]
+
+{ #category : 'tests - picture' }
+LLVMCoroutinePictureTest >> testSavePng [
+	"The file has the size of the canvas, a white background and something on it."
+
+	| picture file form |
+	picture := self pictureOf: #( 'main: a' 'squares: b' ).
+	file := FileLocator temp / ('llvm_picture_' , UUID new asString36 , '.png').
+	[
+	self ifCairo: [ picture savePngTo: file ].
+	form := PNGReadWriter formFromFileNamed: file fullName.
+	self assert: form extent equals: picture canvas extent.
+	self assert: (form colorAt: 2 @ 2) equals: Color white.
+	self assert: ((0 to: form width - 1) anySatisfy: [ :x |
+			 (0 to: form height - 1) anySatisfy: [ :y | (form colorAt: x @ y) ~= Color white ] ]) ] ensure: [ file ensureDelete ]
 ]
 
 { #category : 'tests - picture' }

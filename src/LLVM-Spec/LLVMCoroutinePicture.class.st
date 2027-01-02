@@ -100,6 +100,12 @@ LLVMCoroutinePicture >> rowOf: anInteger [
 	^ anInteger * 36
 ]
 
+{ #category : 'saving' }
+LLVMCoroutinePicture >> savePngTo: aFileReference [
+
+	PNGReadWriter putForm: self canvas asForm onFileNamed: aFileReference fullName
+]
+
 { #category : 'initialization' }
 LLVMCoroutinePicture >> setText: aText title: aString [
 
