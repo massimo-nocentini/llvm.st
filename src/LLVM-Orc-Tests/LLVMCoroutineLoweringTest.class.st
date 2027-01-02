@@ -729,6 +729,22 @@ LLVMCoroutineLoweringTest >> testOnlyDestroyWhenComplete [
 ]
 
 { #category : 'tests - patterns' }
+LLVMCoroutineLoweringTest >> testPatternEarlyCancel [
+
+	self assertProgram: LLVMCoroutinePatterns earlyCancel prints: #(
+		'reader: open'
+		'reader: read 0'
+		'parser: pass 0'
+		'main: got 0'
+		'reader: read 1'
+		'parser: pass 1'
+		'main: got 1'
+		'main: cancel'
+		'parser: clean up'
+		'reader: close' )
+]
+
+{ #category : 'tests - patterns' }
 LLVMCoroutineLoweringTest >> testPatternGenerator [
 
 	self assertProgram: LLVMCoroutinePatterns generator prints: #(
@@ -753,7 +769,7 @@ LLVMCoroutineLoweringTest >> testPatternsAnswerValidModules [
 
 	| scripts |
 	scripts := (LLVMCoroutinePatterns class methods flatCollect: [ :each | each pragmas ]) select: [ :each | each selector = #script: ].
-	self assert: scripts notEmpty.
+	self deny: scripts isEmpty.
 	scripts do: [ :each |
 		self assert: each arguments first equals: 'self ' , each method selector , ' inspect'.
 		module := LLVMCoroutinePatterns perform: each method selector.

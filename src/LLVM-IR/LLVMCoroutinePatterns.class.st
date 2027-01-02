@@ -23,6 +23,79 @@ Class {
 	#tag : 'Examples'
 }
 
+{ #category : 'private' }
+LLVMCoroutinePatterns class >> count: counter on: b below: limitValue do: aBlock [
+	"Emit a loop over the i32 from 0 up to the limit, which is not reached. The counter is an alloca made before the
+	coroutine begins, and aBlock emits what to do with a value."
+
+	| value |
+	b store: (LLVMValue i32: 0) to: counter align: 4.
+	b
+		while: [
+			value := b load: LLVMType i32 from: counter align: 4.
+			b icmp: #slt lhs: value rhs: limitValue ]
+		do: [
+			aBlock value: value.
+			b store: (b add: value and: (LLVMValue i32: 1)) to: counter align: 4 ]
+]
+
+{ #category : 'patterns' }
+LLVMCoroutinePatterns class >> earlyCancel [
+	"A coroutine can be stopped for good in the middle of its work, and still gives back what it holds. Use it when the
+	consumer may lose interest: a search that found its match, a download that the user cancels.
+
+	The parser is a coroutine that uses another one, the reader, which holds a file. main takes two values and destroys the
+	parser. That does not go on behind the yield: of the parser. It jumps to the cleanup, the block of
+	endFreeingWith:after:, which destroys the reader, and so the cleanup of the reader runs too.
+
+	I print two values that go from the reader through the parser to main, then 'main: cancel', 'parser: clean up' and
+	'reader: close'. 'reader: done' and 'parser: done' never appear."
+
+	<script: 'self earlyCancel inspect'>
+	| module |
+	module := LLVMModule named: 'earlyCancel'.
+	module defineFunction: 'reader' returnType: LLVMType ptr paramTypes: {  } do: [ :b |
+		| coroutine counter |
+		coroutine := LLVMCoroutine on: b.
+		coroutine promise: LLVMType i32 align: 4.
+		counter := b alloca: LLVMType i32 name: 'counter' align: 4.
+		coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
+		b printLine: 'reader: open'.
+		self count: counter on: b below: (LLVMValue i32: 9) do: [ :value |
+			b printLine: 'reader: read %d' with: { value }.
+			coroutine yield: value ].
+		b printLine: 'reader: done'.
+		coroutine
+			finalSuspend;
+			endFreeingWith: 'free' after: [ b printLine: 'reader: close' ] ].
+	module defineFunction: 'parser' returnType: LLVMType ptr paramTypes: {  } do: [ :b |
+		| coroutine reader |
+		coroutine := LLVMCoroutine on: b.
+		coroutine promise: LLVMType i32 align: 4.
+		coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
+		reader := b call: 'reader' returnType: LLVMType ptr args: {  }.
+		self valuesOf: reader on: b do: [ :value |
+			b printLine: 'parser: pass %d' with: { value }.
+			coroutine yield: value ].
+		b printLine: 'parser: done'.
+		coroutine
+			finalSuspend;
+			endFreeingWith: 'free' after: [
+				b
+					printLine: 'parser: clean up';
+					coroDestroy: reader ] ].
+	self mainIn: module do: [ :b |
+		| parser |
+		parser := b call: 'parser' returnType: LLVMType ptr args: {  }.
+		b
+			printLine: 'main: got %d' with: { b load: LLVMType i32 fromPromiseOf: parser align: 4 };
+			coroResume: parser;
+			printLine: 'main: got %d' with: { b load: LLVMType i32 fromPromiseOf: parser align: 4 };
+			printLine: 'main: cancel';
+			coroDestroy: parser ].
+	^ module
+]
+
 { #category : 'patterns' }
 LLVMCoroutinePatterns class >> generator [
 	"A generator hands out many values, one at a time, and keeps its place in between. It gives a sequence without a list
@@ -38,37 +111,48 @@ LLVMCoroutinePatterns class >> generator [
 	| module |
 	module := LLVMModule named: 'generator'.
 	module defineFunction: 'generator' returnType: LLVMType ptr paramTypes: { LLVMType i32 } do: [ :b :function |
-		| coroutine counter value square |
+		| coroutine counter |
 		coroutine := LLVMCoroutine on: b.
 		coroutine promise: LLVMType i32 align: 4.
 		counter := b alloca: LLVMType i32 name: 'counter' align: 4.
 		coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
-		b store: (LLVMValue i32: 0) to: counter align: 4.
-		b
-			while: [
-				value := b load: LLVMType i32 from: counter align: 4.
-				b icmp: #slt lhs: value rhs: (function argumentAt: 1) ]
-			do: [
-				square := b mul: value and: value.
-				b printLine: 'generator: yield %d' with: { square }.
-				coroutine yield: square.
-				b store: (b add: value and: (LLVMValue i32: 1)) to: counter align: 4 ].
+		self count: counter on: b below: (function argumentAt: 1) do: [ :value |
+			| square |
+			square := b mul: value and: value.
+			b printLine: 'generator: yield %d' with: { square }.
+			coroutine yield: square ].
 		b printLine: 'generator: done'.
 		coroutine
 			finalSuspend;
 			endFreeingWith: 'free' ].
-	module defineFunction: 'main' returnType: LLVMType i32 paramTypes: {  } do: [ :b |
+	self mainIn: module do: [ :b |
 		| handle |
 		b printLine: 'main: call'.
 		handle := b call: 'generator' returnType: LLVMType ptr args: { LLVMValue i32: 5 }.
-		b
-			while: [ b icmp: #eq lhs: (b coroDone: handle) rhs: (LLVMValue i1: false) ]
-			do: [
-				b printLine: 'main: got %d' with: { b load: LLVMType i32 fromPromiseOf: handle align: 4 }.
-				b coroResume: handle ].
+		self valuesOf: handle on: b do: [ :value | b printLine: 'main: got %d' with: { value } ].
 		b
 			printLine: 'main: destroy';
-			coroDestroy: handle;
-			ret: (LLVMValue i32: 0) ].
+			coroDestroy: handle ].
 	^ module
+]
+
+{ #category : 'private' }
+LLVMCoroutinePatterns class >> mainIn: module do: aBlock [
+	"Emit the function that the system calls. aBlock gets its builder."
+
+	module defineFunction: 'main' returnType: LLVMType i32 paramTypes: {  } do: [ :b |
+		aBlock value: b.
+		b ret: (LLVMValue i32: 0) ]
+]
+
+{ #category : 'private' }
+LLVMCoroutinePatterns class >> valuesOf: handle on: b do: aBlock [
+	"Emit a loop over all i32 that a coroutine yields: until it is done, aBlock emits what to do with the value in its
+	promise, and the coroutine is resumed."
+
+	b
+		while: [ b icmp: #eq lhs: (b coroDone: handle) rhs: (LLVMValue i1: false) ]
+		do: [
+			aBlock value: (b load: LLVMType i32 fromPromiseOf: handle align: 4).
+			b coroResume: handle ]
 ]
