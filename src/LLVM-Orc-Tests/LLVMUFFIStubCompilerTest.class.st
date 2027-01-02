@@ -835,7 +835,7 @@ LLVMUFFIStubCompilerTest >> testStructByValueDeclinedWithoutHangAndDiskCachePres
 LLVMUFFIStubCompilerTest >> testStubChecksEveryOopBeforeItReadsTheObject [
 	"An oop that the stub turns into an address must have no tag bits and must not be 0. Only the running method needs no check."
 
-	| ir checked |
+	| ir checked resultOf userOf |
 	LibC memCopy: #[ 1 2 3 4 ] to: (ByteArray new: 4) size: 4.
 	ir := (LLVMUFFIStubCompiler
 		       compileMethod: LibC >> #memCopy:to:size:
@@ -851,5 +851,21 @@ LLVMUFFIStubCompilerTest >> testStubChecksEveryOopBeforeItReadsTheObject [
 	self assert: checked size > 5.
 	checked do: [ :oop |
 		self assert: (ir includesSubstring: ' = and i64 %' , oop , ', 7' , String lf).
-		self assert: (ir includesSubstring: ' = icmp ne i64 %' , oop , ', 0' , String lf) ]
+		self assert: (ir includesSubstring: ' = icmp ne i64 %' , oop , ', 0' , String lf) ].
+
+	"Both comparisons must hold for the branch to the code that reads the object"
+	resultOf := [ :operation | (ir lines detect: [ :line | line endsWith: ' = ' , operation ]) trimLeft copyUpTo: $  ].
+	userOf := [ :condition |
+	          ir lines detect: [ :line |
+		          (line includesSubstring: 'i1 ' , condition , ',') or: [ line endsWith: ', ' , condition ] ] ].
+	checked do: [ :oop |
+		| noTag notZero user |
+		noTag := resultOf value: 'icmp eq i64 ' , (resultOf value: 'and i64 %' , oop , ', 7') , ', 0'.
+		notZero := resultOf value: 'icmp ne i64 %' , oop , ', 0'.
+		user := userOf value: (resultOf value: 'and i1 ' , noTag , ', ' , notZero).
+		[ user includesSubstring: ' = and i1 ' ] whileTrue: [
+			user := userOf value: (user trimLeft copyUpTo: $ ) ].
+		self assert: (user substrings at: 1) equals: 'br'.
+		"The label of the false case"
+		self assert: (user substrings at: 7) equals: '%bail_pc0,' ]
 ]
