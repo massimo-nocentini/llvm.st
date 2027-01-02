@@ -183,7 +183,7 @@ LLVMUFFIStubCompilerTest >> testBasicScalarAndTwinBytecodeMarshalling [
 { #category : 'tests - callbacks' }
 LLVMUFFIStubCompilerTest >> testCallbackAndGarbageCollectionDuringOrcFFICallout [
 
-	| tcCls libCls cbCls tc cb imSingle imLoop gcCount res workerLibCls |
+	| tcCls libCls cbCls tc cb imSingle imLoop gcCount res workerLibCls pendingUnitsInCallback |
 	tcCls := Smalltalk globals at: #TFUFFICallbackTest ifAbsent: [ ^ self ].
 	libCls := Smalltalk globals at: #TFTestLibraryUsingSameThreadRunner ifAbsent: [ ^ self ].
 	cbCls := Smalltalk globals at: #FFICallback ifAbsent: [ ^ self ].
@@ -204,20 +204,27 @@ LLVMUFFIStubCompilerTest >> testCallbackAndGarbageCollectionDuringOrcFFICallout 
 	tc := tcCls new.
 	tc ffiLibrary: libCls.
 	gcCount := 0.
+	"A unit that is retired while its code is on the C stack stays pending: with that the callback can tell whether a compiled stub called it. (Its process is not the one of the callout, and the hits also count the calls that bail out at once, such as the first one with a new callback.)"
+	pendingUnitsInCallback := [
+	                          | pending retiringCb calls |
+	                          calls := 0.
+	                          pending := nil.
+	                          retiringCb := cbCls
+		                                        signature: #( int ( int ) )
+		                                        block: [ :v |
+			                                        calls := calls + 1.
+			                                        calls = 2 ifTrue: [
+				                                        engine retireAll.
+				                                        engine reclaim.
+				                                        pending := engine registryStats at: #retiredPendingUnits ].
+			                                        v + 10 ].
+	                          2 timesRepeat: [
+		                          self assert: (tc singleCallToCallback: retiringCb value: 5) equals: 16 ].
+	                          pending ].
 	[
-		| sawRunnerOnStack checkStack |
-		sawRunnerOnStack := false.
-		checkStack := false.
 		cb := cbCls
 			      signature: #( int ( int ) )
 			      block: [ :v |
-				      checkStack ifTrue: [
-					      | ctx |
-					      ctx := thisContext sender.
-					      [ ctx notNil ] whileTrue: [
-						      ctx selector == #invokeFunction:withArguments: ifTrue: [
-							      sawRunnerOnStack := true ].
-						      ctx := ctx sender ] ].
 				      gcCount := gcCount + 1.
 				      gcCount = 2 ifTrue: [ Smalltalk garbageCollect ].
 				      v + 10 ].
@@ -225,20 +232,17 @@ LLVMUFFIStubCompilerTest >> testCallbackAndGarbageCollectionDuringOrcFFICallout 
 		"Expand same-thread callback callouts (C singleCallToCallback returns cb(v) + 1; callbackInALoop loops 42 times)"
 		self assert: (tc singleCallToCallback: cb value: 5) equals: 16.
 		self assert: (tc callbackInALoop: cb) equals: 420.
+		self assert: pendingUnitsInCallback value equals: 0.
 
 		imSingle := engine compileAndInstallFFIMethod: (tcCls >> #singleCallToCallback:value:).
 		imLoop := engine compileAndInstallFFIMethod: (tcCls >> #callbackInALoop:).
 
 		gcCount := 0.
-		checkStack := true.
 		1 to: 4 do: [ :i |
 			res := tc singleCallToCallback: cb value: i * 10.
 			self assert: res equals: (i * 10) + 11 ].
 		self assert: gcCount equals: 4.
 		self assert: (tc callbackInALoop: cb) equals: 420.
-		"Prove C callout + callback + full GC executed natively WITHOUT falling back to TFSameThreadRunner>>#invokeFunction:withArguments:"
-		self deny: sawRunnerOnStack.
-
 		self assert: imSingle hits >= 4.
 		self assert: imLoop hits >= 1.
 
@@ -262,7 +266,10 @@ LLVMUFFIStubCompilerTest >> testCallbackAndGarbageCollectionDuringOrcFFICallout 
 			errCb := cbCls
 				         signature: #( int ( int ) )
 				         block: [ :v | [ Error signal: 'boom' ] on: Error do: [ :e | v * 3 ] ].
-			self assert: (tc singleCallToCallback: errCb value: 10) equals: 33 ] ]
+			self assert: (tc singleCallToCallback: errCb value: 10) equals: 33 ].
+
+		"The C callout ran in the compiled stub, not in TFSameThreadRunner"
+		self assert: pendingUnitsInCallback value equals: 1 ]
 		ensure: [
 			[ engine retireAll ] on: Error do: [ :ignore | ].
 			(Smalltalk globals at: #FFIMethodRegistry ifAbsent: [ nil ]) ifNotNil: [ :reg |
