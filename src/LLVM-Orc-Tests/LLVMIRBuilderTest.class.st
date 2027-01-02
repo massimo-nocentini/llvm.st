@@ -390,6 +390,31 @@ LLVMIRBuilderTest >> testFrameModelOffsets [
 ]
 
 { #category : 'tests' }
+LLVMIRBuilderTest >> testLoopWithBasicBlocksInside [
+	"The inner loop ends in a block of its own, and the outer one goes back from there."
+
+	| fn b again |
+	fn := (LLVMModule named: 'm')
+		      defineFunction: 'nested'
+		      returnType: LLVMType void
+		      paramTypes: { LLVMType i1 }
+		      paramNames: #( 'again' ).
+	b := LLVMIRBuilder new.
+	b positionAtEnd: (fn appendBlock: 'entry').
+	again := fn argumentAt: 1.
+	b
+		while: [ again ] do: [ b while: [ again ] do: [  ] ];
+		retVoid.
+	self assert: (self linesOf: fn) equals: #( 'entry:' 'br label %loop'
+		   'loop:' 'br i1 %again, label %body, label %done'
+		   'body:' 'br label %loop.0'
+		   'done:' 'ret void'
+		   'loop.0:' 'br i1 %again, label %body.1, label %done.2'
+		   'body.1:' 'br label %loop.0'
+		   'done.2:' 'br label %loop' )
+]
+
+{ #category : 'tests' }
 LLVMIRBuilderTest >> testLoopWithItsBlocks [
 
 	| fn b cell value |
