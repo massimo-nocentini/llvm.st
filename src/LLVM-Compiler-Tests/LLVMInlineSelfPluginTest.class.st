@@ -1575,3 +1575,64 @@ LLVMInlineSelfPluginTest >> testConditionalBlockTempsOfHelperResetOncePerCall [
 		self assert: (opt new callLoop: 2) equals: (plain new callLoop: 2).
 		self deny: (self hasAnyClosureBytecode: opt >> #callLoop:) ]
 ]
+
+{ #category : 'tests' }
+LLVMInlineSelfPluginTest >> testTraitHelperChangesRecompileCallers [
+	"The system announces a change of a trait method for the trait only, and before the users of the trait have the new method. The caller is in a subclass of a class that gets the helper through two traits."
+
+	| inner outer other base cls check |
+	LLVMInlineSelfPlugin install.
+	inner := self newNamedTrait: #TLLVMInlInnerTemp.
+	inner compile: 'helper: x ^ x + 1'.
+	other := self newNamedTrait: #TLLVMInlOtherTemp.
+	other compile: 'helper: x ^ x + 20'.
+	outer := self newNamedTrait: #TLLVMInlOuterTemp.
+	outer := (Trait << #TLLVMInlOuterTemp traits: inner; package: 'LLVM-Compiler-Tests-Temp') install.
+	base := self newNamedSubclassOf: Object named: #LLVMInlTraitUserTemp.
+	base := (Object << #LLVMInlTraitUserTemp
+		         traits: outer @ { (#aliased: -> #helper:) };
+		         package: 'LLVM-Compiler-Tests-Temp') install.
+	cls := self newNamedSubclassOf: base named: #LLVMInlTraitCallerTemp.
+	cls compile: 'caller: x
+	<llvmInlineSelf: #(helper:)>
+	^ self helper: x'.
+	cls compile: 'aliasCaller: x
+	<llvmInlineSelf: #(aliased:) mode: #unchecked>
+	^ self aliased: x'.
+	inner classSide compile: 'classHelper ^ 1'.
+	base class compile: 'classCaller
+	<llvmInlineSelf: #(classHelper)>
+	^ self classHelper'.
+
+	check := [ :expected |
+	         self assert: (cls new helper: 1) equals: expected.
+	         self assert: (cls new caller: 1) equals: expected.
+	         self assert: (cls new aliased: 1) equals: expected.
+	         self assert: (cls new aliasCaller: 1) equals: expected.
+	         self deny: ((cls >> #aliasCaller:) literals includes: #aliased:) ].
+	check value: 2.
+	inner compile: 'helper: x ^ x + 100'.
+	check value: 101.
+	outer compile: 'helper: x ^ x + 5000'.
+	check value: 5001.
+	outer removeSelector: #helper:.
+	check value: 101.
+
+	"Another composition of a trait"
+	outer := (Trait << #TLLVMInlOuterTemp traits: other; package: 'LLVM-Compiler-Tests-Temp') install.
+	check value: 21.
+	outer := (Trait << #TLLVMInlOuterTemp traits: inner; package: 'LLVM-Compiler-Tests-Temp') install.
+	check value: 101.
+
+	self assert: base classCaller equals: 1.
+	inner classSide compile: 'classHelper ^ 2'.
+	self assert: base classCaller equals: 2.
+
+	"Removed: the plain send finds no method, as without inlining"
+	self captureTranscriptDuring: [ inner removeSelector: #helper: ].
+	self should: [ cls new helper: 1 ] raise: MessageNotUnderstood.
+	self should: [ cls new caller: 1 ] raise: MessageNotUnderstood.
+	self should: [ cls new aliasCaller: 1 ] raise: MessageNotUnderstood.
+	inner compile: 'helper: x ^ x + 7'.
+	check value: 8
+]

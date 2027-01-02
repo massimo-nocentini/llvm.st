@@ -39,7 +39,7 @@ At compile time I attach an Opal error notice (`OCCodeError` on Pharo 14+, `Code
 ## Transitive inlining & dependency tracking
 
 - Helpers that carry `<llvmInlineSelf:>` or call other listed selectors are inlined transitively up to depth `3` with cycle detection.
-- Installing me (`LLVMInlineSelfPlugin install` or `LLVMCompiler install`) — or compiling any named class via per-class opt-in (`LLVMCompiler configureCompiler:`) or post-load recompilation (`LLVMCompiler recompileInlineSelfMethods`, `recompileInlineSelfMethodsInPackage:`, `recompileInlineSelfMethodsInClass:`) — automatically subscribes to `SystemAnnouncer` (`MethodAdded`, `MethodModified`, `MethodRemoved`, `ClassRemoved`, `ClassModifiedClassDefinition`) so editing or removing a helper or changing the class hierarchy along the lookup chain automatically recompiles affected callers (with a re-entrancy guard) and prunes removed classes. When a caller is compiled with `permitFaulty: true` (such as during alphabetical Monticello/Tonel package loading) before a listed helper exists, I record a pending dependency so `MethodAdded` automatically recompiles the caller once the helper finishes loading. Uninstalling unsubscribes and clears the registry.
+- Installing me (`LLVMInlineSelfPlugin install` or `LLVMCompiler install`) — or compiling any named class via per-class opt-in (`LLVMCompiler configureCompiler:`) or post-load recompilation (`LLVMCompiler recompileInlineSelfMethods`, `recompileInlineSelfMethodsInPackage:`, `recompileInlineSelfMethodsInClass:`) — automatically subscribes to `SystemAnnouncer` (`MethodAdded`, `MethodModified`, `MethodRemoved`, `ClassRemoved`, `ClassModifiedClassDefinition`) so editing or removing a helper or changing the class hierarchy along the lookup chain automatically recompiles affected callers (with a re-entrancy guard) and prunes removed classes. This includes helpers that the caller class, or a class along that chain, gets from a trait: directly, through another trait, or under an alias. When a caller is compiled with `permitFaulty: true` (such as during alphabetical Monticello/Tonel package loading) before a listed helper exists, I record a pending dependency so `MethodAdded` automatically recompiles the caller once the helper finishes loading. Uninstalling unsubscribes and clears the registry.
 "
 Class {
 	#name : 'LLVMInlineSelfPlugin',
@@ -121,7 +121,7 @@ LLVMInlineSelfPlugin class >> ensureSubscribed [
 LLVMInlineSelfPlugin class >> handleClassModifiedClassDefinition: anAnnouncement [
 	"Re-validate registered callers in the affected class hierarchy when a class definition or superclass changes"
 
-	| modified oldClass affected |
+	| modified oldClass affected behaviors |
 	modified := anAnnouncement classAffected.
 	oldClass := (anAnnouncement respondsTo: #oldClassDefinition)
 		            ifTrue: [ anAnnouncement oldClassDefinition ]
@@ -131,6 +131,9 @@ LLVMInlineSelfPlugin class >> handleClassModifiedClassDefinition: anAnnouncement
 		self unregisterAllCallersForBehavior: oldClass.
 		self unregisterAllCallersForBehavior: oldClass classSide ].
 
+	"The users of a trait already have their new methods here"
+	behaviors := IdentitySet with: modified instanceSide.
+	self collectTraitUsersOf: modified instanceSide changing: #(  ) into: behaviors selectors: Set new.
 	affected := OrderedCollection new.
 	self registryMutex critical: [
 		callerToHelpers ifNotNil: [
@@ -141,15 +144,12 @@ LLVMInlineSelfPlugin class >> handleClassModifiedClassDefinition: anAnnouncement
 				(callerClass isObsolete or: [ (callerClass includesSelector: callerSelector) not ])
 					ifTrue: [ self unregisterCallerUnlocked: callerSelector in: callerClass ]
 					ifFalse: [
-						| cInst mInst matchesOld |
+						| cInst matchesOld |
 						cInst := callerClass instanceSide.
-						mInst := modified instanceSide.
 						matchesOld := oldClass notNil and: [
 							              oldClass isBehavior and: [
 								              oldClass instanceSide inheritsFrom: cInst ] ].
-						(cInst == mInst or: [
-							 (mInst inheritsFrom: cInst) or: [
-								 (cInst inheritsFrom: mInst) or: [ matchesOld ] ] ]) ifTrue: [
+						(matchesOld or: [ self isBehavior: cInst relatedToAnyOf: behaviors ]) ifTrue: [
 							affected add: callerAssoc ] ] ] ] ].
 
 	affected do: [ :callerAssoc |
@@ -183,7 +183,7 @@ LLVMInlineSelfPlugin class >> handleMethodAdded: anAnnouncement [
 { #category : 'dependency tracking' }
 LLVMInlineSelfPlugin class >> handleMethodChangeOn: aBehavior selector: aSelector isRemoval: isRemoval [
 
-	| affected |
+	| affected behaviors selectors |
 	(aBehavior isNil or: [ aSelector isNil ]) ifTrue: [ ^ self ].
 	isRemoval
 		ifTrue: [ self unregisterCaller: aSelector in: aBehavior ]
@@ -192,23 +192,26 @@ LLVMInlineSelfPlugin class >> handleMethodChangeOn: aBehavior selector: aSelecto
 				(self inlineSelfSpecForMethod: (aBehavior compiledMethodAt: aSelector))
 					ifNil: [ self unregisterCaller: aSelector in: aBehavior ] ] ].
 
-	affected := OrderedCollection new.
+	(dependenciesBySelector isNil or: [ dependenciesBySelector isEmpty ]) ifTrue: [ ^ self ].
+
+	behaviors := IdentitySet with: aBehavior.
+	selectors := Set with: aSelector.
+	self collectTraitUsersOf: aBehavior changing: { aSelector } into: behaviors selectors: selectors.
+	affected := Set new.
 	self registryMutex critical: [
-		| callers |
-		dependenciesBySelector ifNotNil: [
-			callers := dependenciesBySelector at: aSelector ifAbsent: [ nil ].
-			(callers notNil and: [ callers isEmpty not ]) ifTrue: [
-				callers copy do: [ :callerAssoc |
-					| callerClass callerSelector |
-					callerClass := callerAssoc key.
-					callerSelector := callerAssoc value.
-					(callerClass isObsolete or: [ (callerClass includesSelector: callerSelector) not ])
-						ifTrue: [ self unregisterCallerUnlocked: callerSelector in: callerClass ]
-						ifFalse: [
-							(callerClass == aBehavior or: [
-								 (callerClass inheritsFrom: aBehavior) or: [
-									 aBehavior inheritsFrom: callerClass ] ]) ifTrue: [
-								affected add: callerAssoc ] ] ] ] ] ].
+		selectors do: [ :changedSelector |
+			(dependenciesBySelector at: changedSelector ifAbsent: [ #(  ) ]) copy do: [ :callerAssoc |
+				| callerClass callerSelector |
+				callerClass := callerAssoc key.
+				callerSelector := callerAssoc value.
+				(callerClass isObsolete or: [ (callerClass includesSelector: callerSelector) not ])
+					ifTrue: [ self unregisterCallerUnlocked: callerSelector in: callerClass ]
+					ifFalse: [
+						(self isBehavior: callerClass relatedToAnyOf: behaviors) ifTrue: [
+							affected add: callerAssoc ] ] ] ] ].
+	affected isEmpty ifTrue: [ ^ self ].
+	aBehavior isTrait ifTrue: [
+		self updateUsersOfTrait: aBehavior selector: aSelector isRemoval: isRemoval ].
 
 	affected do: [ :callerAssoc |
 		self
@@ -2265,4 +2268,39 @@ LLVMInlineSelfPlugin >> validateSelectorExistenceAndOverrides: sel mode: mode er
 					on: errorNode.
 				^ false ] ].
 	^ true
+]
+
+{ #category : 'dependency tracking' }
+LLVMInlineSelfPlugin class >> collectTraitUsersOf: aBehavior changing: aSelectorCollection into: aBehaviorSet selectors: aSelectorSet [
+	"Add to aBehaviorSet the classes and traits that use the trait aBehavior, directly or through another trait, and to aSelectorSet the names under which they see aSelectorCollection (aliases)"
+
+	(aBehavior isTrait and: [ aBehavior respondsTo: #traitUsers ]) ifFalse: [ ^ self ].
+	aBehavior traitUsers do: [ :user |
+		| userSelectors |
+		userSelectors := aSelectorCollection asSet.
+		aSelectorCollection do: [ :each |
+			userSelectors addAll: (user traitComposition reverseAlias: each) ].
+		aBehaviorSet add: user.
+		aSelectorSet addAll: userSelectors.
+		self collectTraitUsersOf: user changing: userSelectors into: aBehaviorSet selectors: aSelectorSet ]
+]
+
+{ #category : 'dependency tracking' }
+LLVMInlineSelfPlugin class >> isBehavior: aBehavior relatedToAnyOf: aBehaviorCollection [
+	"Answer whether aBehavior is one of aBehaviorCollection, or a superclass or subclass of one"
+
+	^ aBehaviorCollection anySatisfy: [ :each |
+		  aBehavior == each or: [
+			  (aBehavior inheritsFrom: each) or: [ each inheritsFrom: aBehavior ] ] ]
+]
+
+{ #category : 'dependency tracking' }
+LLVMInlineSelfPlugin class >> updateUsersOfTrait: aTrait selector: aSelector isRemoval: isRemoval [
+	"Pharo announces the change of a trait method before it copies the change to the users of the trait, so a caller that I recompile now would find the old helper there. Do that step first; that Pharo repeats it later changes nothing."
+
+	isRemoval
+		ifTrue: [
+			aTrait localMethodDict removeKey: aSelector ifAbsent: [  ].
+			TraitChange removeSelector: aSelector on: aTrait ]
+		ifFalse: [ TraitChange addSelector: aSelector on: aTrait ]
 ]
