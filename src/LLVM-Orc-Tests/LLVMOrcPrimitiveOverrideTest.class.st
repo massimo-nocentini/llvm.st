@@ -223,6 +223,50 @@ LLVMOrcPrimitiveOverrideTest >> testInstallAndRevertSimdKernelPrimitiveLive [
 ]
 
 { #category : 'tests' }
+LLVMOrcPrimitiveOverrideTest >> testRefusedNewVersionKeepsTheInstalledOverride [
+	"When the VM refuses to register a new version, its unit is retired and the version before stays installed. When the VM accepts it, the unit of the version before is retired."
+
+	| stubEngineClass |
+	stubEngineClass := (LLVMOrcEngine << #LLVMOrcOverrideStubEngine
+		                    slots: #( #retired #refuses #handles );
+		                    package: 'LLVM-Orc-Tests-Temp') install.
+	[
+		stubEngineClass
+			compile: 'retired ^ retired ifNil: [ retired := OrderedCollection new ]';
+			compile: 'refuses: aBoolean refuses := aBoolean';
+			compile: 'isPrimitiveOverrideSupported ^ true';
+			compile: 'compilePrimitiveIR: ir symbol: symbol name: name optLevel: optLevel
+	handles := (handles ifNil: [ 0 ]) + 1.
+	^ LLVMOrcCodeUnit engine: self handle: handles name: name optLevel: optLevel';
+			compile: 'primitiveRegisterNamedPrimitive: handle module: module name: name refuses == true ifTrue: [ self error: ''refused'' ]';
+			compile: 'primitiveRegisterNumberedPrimitive: handle index: index refuses == true ifTrue: [ self error: ''refused'' ]';
+			compile: 'primitiveUnregisterNamedPrimitive: module name: name ^ true';
+			compile: 'primitiveUnregisterNumberedPrimitive: index ^ true';
+			compile: 'primitiveRetireUnit: handle self retired add: handle. ^ 1'.
+		{
+			[ :stub | stub installNamedPrimitive: 'aPrimitive' module: 'AModule' ir: 'ir' symbol: 'aSymbol' ].
+			[ :stub | stub installNumberedPrimitive: 580 ir: 'ir' symbol: 'aSymbol' ] } do: [ :install |
+			| stub first second |
+			stub := stubEngineClass new.
+			first := install value: stub.
+			stub refuses: true.
+			self should: [ install value: stub ] raise: Error.
+			self assert: stub retired asArray equals: #( 2 ).
+			self assert: first isValid.
+			self assert: stub activePrimitiveOverrides asArray equals: { first }.
+			stub refuses: false.
+			second := install value: stub.
+			self assert: stub retired asArray equals: #( 2 1 ).
+			self deny: first isValid.
+			self assert: stub activePrimitiveOverrides asArray equals: { second }.
+			self deny: first revert.
+			self assert: second revert.
+			self assert: stub retired asArray equals: #( 2 1 3 ).
+			self assert: stub activePrimitiveOverrides isEmpty ] ]
+		ensure: [ stubEngineClass removeFromSystem ]
+]
+
+{ #category : 'tests' }
 LLVMOrcPrimitiveOverrideTest >> testRevertAllPrimitivesClearsMultipleOverrides [
 
 	| obj o1 o2 |

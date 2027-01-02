@@ -269,6 +269,47 @@ LLVMOrcEngine >> effectiveAdaptiveInitialOptLevel [
 		  ifFalse: [ self adaptiveOptLevel ]
 ]
 
+{ #category : 'live primitives' }
+LLVMOrcEngine >> installPrimitiveIR: anIRString symbol: symbolNameString unitName: unitNameString optLevel: optLevel override: overrideBlock register: registerBlock [
+	"Compile the primitive, register its unit in the VM with registerBlock, and retire the version before. Answer the override that overrideBlock makes for the unit."
+
+	^ self lock critical: [
+		  | unit override old |
+		  unit := self
+			          compilePrimitiveIR: anIRString
+			          symbol: symbolNameString
+			          name: unitNameString
+			          optLevel: optLevel.
+		  [ registerBlock value: unit ]
+			  on: Error
+			  do: [ :ex |
+				  [ self retireCodeUnit: unit ] on: Error do: [ :ignore | ].
+				  ex pass ].
+		  override := overrideBlock value: unit.
+		  old := self primitiveOverrides at: override key ifAbsent: [ nil ].
+		  old ifNotNil: [
+			  old markReverted.
+			  (old unit notNil and: [ old unit ~~ unit ]) ifTrue: [
+				  [ self retireCodeUnit: old unit ] on: Error do: [ :ignore | ] ] ].
+		  self primitiveOverrides at: override key put: override.
+		  override ]
+]
+
+{ #category : 'live primitives' }
+LLVMOrcEngine >> revertOverrideAt: aKey unregister: unregisterBlock [
+	"Answer whether there was an override in the VM or in my table"
+
+	^ self lock critical: [
+		  | override removed |
+		  removed := self isPrimitiveOverrideSupported and: unregisterBlock.
+		  override := self primitiveOverrides removeKey: aKey ifAbsent: [ nil ].
+		  override ifNotNil: [
+			  override markReverted.
+			  override unit ifNotNil: [ :unit |
+				  [ self retireCodeUnit: unit ] on: Error do: [ :ignore | ] ] ].
+		  removed == true or: [ override notNil ] ]
+]
+
 { #category : 'accessing' }
 LLVMOrcEngine >> twoTierPromotion [
 	"Answer whether adaptive Tier-3 promotion uses two-tier fast -O1 warm compilation followed by automatic -O3 + cluster-inlining upgrade once slot hits cross adaptiveHotHitsThreshold (default true; opt-out via #twoTierPromotion: false or PHARO_LLVM_ORC_TWOTIER=0)."
@@ -4093,39 +4134,27 @@ LLVMOrcEngine >> installNamedPrimitive: primNameString module: moduleNameString 
 LLVMOrcEngine >> installNamedPrimitive: primNameString module: moduleNameString ir: anIRString symbol: symbolNameString optLevel: optLevel [
 	"Compile a leaf/SIMD C-ABI primitive in LLVM IR via ORC and hot-swap the named primitive (moduleNameString, primNameString). Answers an LLVMOrcPrimitiveOverride supporting one-click #revert."
 
-	^ self lock critical: [
-		  | modStr primStr key unit override old |
-		  modStr := moduleNameString asString.
-		  primStr := primNameString asString.
-		  key := { #named. modStr. primStr }.
-		  unit := self
-			          compilePrimitiveIR: anIRString
-			          symbol: symbolNameString
-			          name: 'prim_' , modStr , '_' , primStr
-			          optLevel: optLevel.
-		  [
+	| modStr primStr |
+	modStr := moduleNameString asString.
+	primStr := primNameString asString.
+	^ self
+		  installPrimitiveIR: anIRString
+		  symbol: symbolNameString
+		  unitName: 'prim_' , modStr , '_' , primStr
+		  optLevel: optLevel
+		  override: [ :unit |
+			  LLVMOrcPrimitiveOverride
+				  engine: self
+				  unit: unit
+				  named: primStr
+				  module: modStr
+				  symbol: symbolNameString
+				  ir: anIRString ]
+		  register: [ :unit |
 			  self
 				  primitiveRegisterNamedPrimitive: unit handle
 				  module: modStr
 				  name: primStr ]
-			  on: Error
-			  do: [ :ex |
-				  [ self retireCodeUnit: unit ] on: Error do: [ :ignore | ].
-				  ex pass ].
-		  old := self primitiveOverrides at: key ifAbsent: [ nil ].
-		  old ifNotNil: [
-			  old markReverted.
-			  (old unit notNil and: [ old unit ~~ unit ]) ifTrue: [
-				  [ self retireCodeUnit: old unit ] on: Error do: [ :ignore | ] ] ].
-		  override := LLVMOrcPrimitiveOverride
-			              engine: self
-			              unit: unit
-			              named: primStr
-			              module: modStr
-			              symbol: symbolNameString
-			              ir: anIRString.
-		  self primitiveOverrides at: key put: override.
-		  override ]
 ]
 
 { #category : 'live primitives' }
@@ -4142,32 +4171,22 @@ LLVMOrcEngine >> installNumberedPrimitive: primIndexInteger ir: anIRString symbo
 LLVMOrcEngine >> installNumberedPrimitive: primIndexInteger ir: anIRString symbol: symbolNameString optLevel: optLevel [
 	"Compile a leaf/SIMD C-ABI primitive in LLVM IR via ORC and hot-swap numbered VM primitive primIndexInteger. Answers an LLVMOrcPrimitiveOverride supporting one-click #revert."
 
-	^ self lock critical: [
-		  | key unit override old |
-		  key := { #numbered. primIndexInteger }.
-		  unit := self
-			          compilePrimitiveIR: anIRString
-			          symbol: symbolNameString
-			          name: 'prim_num_' , primIndexInteger asString
-			          optLevel: optLevel.
-		  [ self primitiveRegisterNumberedPrimitive: unit handle index: primIndexInteger ]
-			  on: Error
-			  do: [ :ex |
-				  [ self retireCodeUnit: unit ] on: Error do: [ :ignore | ].
-				  ex pass ].
-		  old := self primitiveOverrides at: key ifAbsent: [ nil ].
-		  old ifNotNil: [
-			  old markReverted.
-			  (old unit notNil and: [ old unit ~~ unit ]) ifTrue: [
-				  [ self retireCodeUnit: old unit ] on: Error do: [ :ignore | ] ] ].
-		  override := LLVMOrcPrimitiveOverride
-			              engine: self
-			              unit: unit
-			              numbered: primIndexInteger
-			              symbol: symbolNameString
-			              ir: anIRString.
-		  self primitiveOverrides at: key put: override.
-		  override ]
+	^ self
+		  installPrimitiveIR: anIRString
+		  symbol: symbolNameString
+		  unitName: 'prim_num_' , primIndexInteger asString
+		  optLevel: optLevel
+		  override: [ :unit |
+			  LLVMOrcPrimitiveOverride
+				  engine: self
+				  unit: unit
+				  numbered: primIndexInteger
+				  symbol: symbolNameString
+				  ir: anIRString ]
+		  register: [ :unit |
+			  self
+				  primitiveRegisterNumberedPrimitive: unit handle
+				  index: primIndexInteger ]
 ]
 
 { #category : 'live primitives' }
@@ -4367,40 +4386,20 @@ LLVMOrcEngine >> revertAllPrimitives [
 { #category : 'live primitives' }
 LLVMOrcEngine >> revertNamedPrimitive: primNameString module: moduleNameString [
 
-	^ self lock critical: [
-		  | modStr primStr key po removed |
-		  modStr := moduleNameString asString.
-		  primStr := primNameString asString.
-		  key := { #named. modStr. primStr }.
-		  removed := self isPrimitiveOverrideSupported
-			             ifTrue: [
-				             self
-					             primitiveUnregisterNamedPrimitive: modStr
-					             name: primStr ]
-			             ifFalse: [ false ].
-		  po := self primitiveOverrides removeKey: key ifAbsent: [ nil ].
-		  po ifNotNil: [
-			  po markReverted.
-			  po unit ifNotNil: [ :u |
-				  [ self retireCodeUnit: u ] on: Error do: [ :ignore | ] ] ].
-		  removed == true or: [ po notNil ] ]
+	| modStr primStr |
+	modStr := moduleNameString asString.
+	primStr := primNameString asString.
+	^ self
+		  revertOverrideAt: { #named. modStr. primStr }
+		  unregister: [ self primitiveUnregisterNamedPrimitive: modStr name: primStr ]
 ]
 
 { #category : 'live primitives' }
 LLVMOrcEngine >> revertNumberedPrimitive: primIndexInteger [
 
-	^ self lock critical: [
-		  | key po removed |
-		  key := { #numbered. primIndexInteger }.
-		  removed := self isPrimitiveOverrideSupported
-			             ifTrue: [ self primitiveUnregisterNumberedPrimitive: primIndexInteger ]
-			             ifFalse: [ false ].
-		  po := self primitiveOverrides removeKey: key ifAbsent: [ nil ].
-		  po ifNotNil: [
-			  po markReverted.
-			  po unit ifNotNil: [ :u |
-				  [ self retireCodeUnit: u ] on: Error do: [ :ignore | ] ] ].
-		  removed == true or: [ po notNil ] ]
+	^ self
+		  revertOverrideAt: { #numbered. primIndexInteger }
+		  unregister: [ self primitiveUnregisterNumberedPrimitive: primIndexInteger ]
 ]
 
 { #category : 'live primitives' }
