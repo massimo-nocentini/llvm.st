@@ -330,6 +330,16 @@ LLVMCoroutinePictureTest >> testSavePng [
 ]
 
 { #category : 'tests - inspector' }
+LLVMCoroutinePictureTest >> testTabOfTheCoroutinesHasTheWholeHeight [
+	"No evaluator under it."
+
+	| context |
+	context := StInspectionContext new.
+	self numbersProgram inspectionCoroutinesContext: context.
+	self deny: context hasEvaluator
+]
+
+{ #category : 'tests - inspector' }
 LLVMCoroutinePictureTest >> testTabOnlyForAProgramWithCoroutines [
 	"It needs a main function and a coroutine."
 
