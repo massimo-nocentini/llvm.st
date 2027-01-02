@@ -24,6 +24,25 @@ LLVMToolchainTest >> setUp [
 	toolchain := self newToolchain
 ]
 
+{ #category : 'helpers' }
+LLVMToolchainTest >> skipWithout: aTextOrNil [
+	"A tool that is missing, named by the toolchain."
+
+	aTextOrNil ifNotNil: [ self skip: aTextOrNil ]
+]
+
+{ #category : 'tests - lowering' }
+LLVMToolchainTest >> testLowersAModule [
+
+	| module lowered |
+	self skipWithout: toolchain missingTools.
+	module := LLVMModule named: 'm'.
+	module defineFunction: 'double' returnType: LLVMType i32 paramTypes: { LLVMType i32 } do: [ :b :function |
+		b ret: (b add: (function argumentAt: 1) and: (function argumentAt: 1)) ].
+	lowered := toolchain lower: module passes: 'instcombine'.
+	self assert: (lowered includesSubstring: '= shl i32 %p1, 1')
+]
+
 { #category : 'tests - finding' }
 LLVMToolchainTest >> testMissingToolIsReported [
 

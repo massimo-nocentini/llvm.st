@@ -1,9 +1,12 @@
 "
-I give modules to the LLVM tools of this machine.
+I give modules to the LLVM tools of this machine: `opt` lowers them. My files are in a directory of my own.
 "
 Class {
 	#name : 'LLVMToolchain',
 	#superclass : 'Object',
+	#instVars : [
+		'directory'
+	],
 	#category : 'LLVM-AOT',
 	#package : 'LLVM-AOT'
 }
@@ -23,6 +26,22 @@ LLVMToolchain class >> toolNamed: aToolName [
 	^ candidates detect: [ :each | each isFile ] ifFound: [ :each | each fullName ] ifNone: [ nil ]
 ]
 
+{ #category : 'initialization' }
+LLVMToolchain >> initialize [
+
+	super initialize.
+	directory := FileLocator temp / ('llvm_toolchain_' , UUID new asString36).
+	directory ensureCreateDirectory
+]
+
+{ #category : 'running' }
+LLVMToolchain >> lower: aModule passes: passes [
+	"The module after the verifier, which has to accept it, and these passes of opt."
+
+	self run: 'opt' with: '-passes="verify,' , passes , '" -S ' , (self write: aModule printIR to: 'input.ll') , ' -o lowered.ll'.
+	^ (directory / 'lowered.ll') contents
+]
+
 { #category : 'testing' }
 LLVMToolchain >> missingTools [
 	"A text that names the first tool that this machine does not have, or nil."
@@ -30,4 +49,18 @@ LLVMToolchain >> missingTools [
 	#( 'opt' 'llc' ) do: [ :each |
 		(self class toolNamed: each) ifNil: [ ^ 'opt/llc not available on PATH: no ' , each ] ].
 	^ nil
+]
+
+{ #category : 'private' }
+LLVMToolchain >> run: aToolName with: arguments [
+
+	LibC uniqueInstance system: 'cd "' , directory fullName , '" && "' , (self class toolNamed: aToolName) , '" ' , arguments
+]
+
+{ #category : 'private' }
+LLVMToolchain >> write: aString to: aFileName [
+
+	(directory / aFileName) ensureDelete.
+	(directory / aFileName) writeStreamDo: [ :stream | stream nextPutAll: aString ].
+	^ aFileName
 ]
