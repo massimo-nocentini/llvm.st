@@ -30,27 +30,32 @@ LLVMCoroutinePicture class >> of: aText title: aString [
 LLVMCoroutinePicture >> arrowFrom: aBox to: another [
 	"Along the row of the first box, where nothing else stands, and down to the other one."
 
-	| start end ink |
+	| start end |
 	start := aBox encompassingRectangle.
 	end := another encompassingRectangle topCenter.
 	start := end x > start right
 		         ifTrue: [ start rightCenter ]
 		         ifFalse: [ start leftCenter ].
-	ink := Color fromHexString: '444444'.
 	^ RSPolyline new
 		  controlPoints: {
 				  start.
 				  (end x @ start y).
 				  end };
 		  noPaint;
-		  color: ink;
+		  color: self ink;
 		  markerEnd: ((RSShapeFactory arrow
 				    size: 10;
-				    color: ink;
+				    color: self ink;
 				    yourself) asMarker
 				   offset: 6;
 				   yourself);
 		  yourself
+]
+
+{ #category : 'drawing' }
+LLVMCoroutinePicture >> arrowsBetween: boxes [
+
+	^ self moves collect: [ :i | self arrowFrom: (boxes at: i) to: (boxes at: i + 1) ]
 ]
 
 { #category : 'drawing' }
@@ -71,20 +76,21 @@ LLVMCoroutinePicture >> boxAround: aLabel in: aColumn [
 
 { #category : 'drawing' }
 LLVMCoroutinePicture >> canvas [
+	"The canvas has the size of the picture and shows it from its top left corner."
 
-	| canvas names labels columns boxes |
+	| names labels columns boxes canvas |
 	names := self lanes collect: [ :each | (self text: each model: each) bold ].
 	labels := events collect: [ :each | self text: each value model: each ].
 	columns := self columnsFor: names and: labels.
-	canvas := RSCanvas new.
-	canvas addAll: self titles.
-	names do: [ :each | canvas addShape: (each translateTo: (columns at: each model) center x @ (self rowOf: 0)) ].
-	columns keysAndValuesDo: [ :lane :column | canvas addShape: (self lineIn: column of: lane) ].
-	labels withIndexDo: [ :each :i | each translateTo: (columns at: each model key) center x @ (self rowOf: i) ].
+	self place: names and: labels in: columns.
 	boxes := labels collect: [ :each | self boxAround: each in: (columns at: each model key) ].
-	self moves do: [ :i | canvas addShape: (self arrowFrom: (boxes at: i) to: (boxes at: i + 1)) ].
+	canvas := RSCanvas new.
 	canvas
+		addAll: self titles;
+		addAll: (self linesIn: columns);
+		addAll: (self arrowsBetween: boxes);
 		addAll: boxes;
+		addAll: names;
 		addAll: labels.
 	^ self fit: canvas
 ]
@@ -93,7 +99,7 @@ LLVMCoroutinePicture >> canvas [
 LLVMCoroutinePicture >> colorOf: aLane [
 	"main is grey. With more lanes than colours the names still tell them apart."
 
-	aLane = 'main' ifTrue: [ ^ Color fromHexString: '666666' ].
+	aLane = 'main' ifTrue: [ ^ self quietInk ].
 	^ self class laneColors atWrap: ((self lanes copyWithout: 'main') indexOf: aLane)
 ]
 
@@ -142,6 +148,12 @@ LLVMCoroutinePicture >> fit: aCanvas [
 	^ aCanvas
 ]
 
+{ #category : 'colors' }
+LLVMCoroutinePicture >> ink [
+
+	^ Color fromHexString: '191919'
+]
+
 { #category : 'accessing' }
 LLVMCoroutinePicture >> lanes [
 	"Everyone who does something, in the order of their first event."
@@ -150,13 +162,15 @@ LLVMCoroutinePicture >> lanes [
 ]
 
 { #category : 'drawing' }
-LLVMCoroutinePicture >> lineIn: aColumn of: aLane [
+LLVMCoroutinePicture >> linesIn: columns [
+	"From the name of a lane to its end."
 
-	^ RSLine new
-		  startPoint: aColumn center x @ (aColumn top + 14);
-		  endPoint: aColumn bottomCenter;
-		  color: ((self colorOf: aLane) alphaMixed: 0.4 with: Color white);
-		  yourself
+	^ columns associations collect: [ :each |
+		  RSLine new
+			  startPoint: each value center x @ (each value top + 14);
+			  endPoint: each value bottomCenter;
+			  color: ((self colorOf: each key) alphaMixed: 0.4 with: Color white);
+			  yourself ]
 ]
 
 { #category : 'accessing' }
@@ -164,6 +178,20 @@ LLVMCoroutinePicture >> moves [
 	"The numbers of the events after which control is in another lane."
 
 	^ (1 to: events size - 1) select: [ :i | (events at: i) key ~= (events at: i + 1) key ]
+]
+
+{ #category : 'drawing' }
+LLVMCoroutinePicture >> place: names and: labels in: columns [
+
+	names do: [ :each | each translateTo: (columns at: each model) center x @ (self rowOf: 0) ].
+	labels withIndexDo: [ :each :i | each translateTo: (columns at: each model key) center x @ (self rowOf: i) ]
+]
+
+{ #category : 'colors' }
+LLVMCoroutinePicture >> quietInk [
+	"For main and for the explanation."
+
+	^ Color fromHexString: '666666'
 ]
 
 { #category : 'private' }
@@ -192,7 +220,7 @@ LLVMCoroutinePicture >> text: aString model: anObject [
 	^ RSLabel new
 		  text: aString;
 		  fontSize: 13;
-		  color: (Color fromHexString: '191919');
+		  color: self ink;
 		  model: anObject;
 		  yourself
 ]
@@ -207,7 +235,7 @@ LLVMCoroutinePicture >> titles [
 		              bold;
 		              yourself.
 	explanation := self text: 'Time goes down. An arrow shows where control moves to another lane.' model: nil.
-	explanation color: (Color fromHexString: '666666').
+	explanation color: self quietInk.
 	titleLabel translateTopLeftTo: 0 @ (self rowOf: -2).
 	explanation translateTopLeftTo: 0 @ (titleLabel encompassingRectangle bottom + 2).
 	^ {
