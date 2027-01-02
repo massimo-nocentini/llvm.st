@@ -35,6 +35,19 @@ LLVMCoroutinePictureTest >> pictureOf: lines [
 	^ LLVMCoroutinePicture of: (String lf join: lines) title: 'test'
 ]
 
+{ #category : 'tests - picture' }
+LLVMCoroutinePictureTest >> testCanvasIsAsLargeAsThePicture [
+	"Seen from its top left corner, without a zoom."
+
+	| canvas shapes |
+	canvas := self canvasOf: #( 'main: a' 'squares: b' ).
+	shapes := canvas encompassingRectangle.
+	self assert: canvas camera scale equals: 1.
+	self assert: ((canvas visibleRectangle insetBy: 15) containsRect: shapes).
+	self assert: ((canvas visibleRectangle insetBy: 25) containsRect: shapes) not.
+	self assert: canvas visibleRectangle topLeft equals: 0 @ 0
+]
+
 { #category : 'tests - events' }
 LLVMCoroutinePictureTest >> testControlMovesBetweenLanes [
 	"Control is somewhere else after the events 1 and 3. The event 2 goes on in its own lane."

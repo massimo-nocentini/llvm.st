@@ -31,7 +31,7 @@ LLVMCoroutinePicture >> canvas [
 	names do: [ :each | canvas addShape: (each translateTo: (columns at: each model) center x @ (self rowOf: 0)) ].
 	labels withIndexDo: [ :each :i |
 		canvas addShape: (each translateTo: (columns at: each model key) center x @ (self rowOf: i)) ].
-	^ canvas
+	^ self fit: canvas
 ]
 
 { #category : 'private' }
@@ -64,6 +64,19 @@ LLVMCoroutinePicture >> events [
 	"Associations of who and what, in the order in which they happened."
 
 	^ events
+]
+
+{ #category : 'private' }
+LLVMCoroutinePicture >> fit: aCanvas [
+	"Without a zoom everything is visible, with a margin."
+
+	| margin |
+	margin := 20 @ 20.
+	aCanvas shapes translateTopLeftTo: margin.
+	aCanvas
+		originTopLeft;
+		extent: (aCanvas encompassingRectangle corner + margin) ceiling.
+	^ aCanvas
 ]
 
 { #category : 'accessing' }
