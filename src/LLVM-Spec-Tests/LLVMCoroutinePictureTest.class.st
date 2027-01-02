@@ -112,6 +112,18 @@ LLVMCoroutinePictureTest >> testArrowsWhereControlMoves [
 ]
 
 { #category : 'tests - picture' }
+LLVMCoroutinePictureTest >> testBoxesOfALaneFitItsLongestText [
+	"All have the same width."
+
+	| canvas boxes |
+	canvas := self canvasOf: #( 'main: x' 'main: a text that is much longer than the others' 'main: y' ).
+	boxes := self boxesIn: canvas.
+	boxes with: (self labelsOfEventsIn: canvas) do: [ :box :label |
+		self assert: (box encompassingRectangle containsRect: label encompassingRectangle).
+		self assert: box width equals: boxes first width ]
+]
+
+{ #category : 'tests - picture' }
 LLVMCoroutinePictureTest >> testCanvasIsAsLargeAsThePicture [
 	"Seen from its top left corner, without a zoom."
 
