@@ -4,7 +4,7 @@ Adversarial runtime hardening stress suite for Pharo's Unified LLVM-IR VM
 Stage 3 SIMD primitives), replacing `src/llvmir/tools/stress_runtime.py`
 with zero Python dependency.
 
-Covers all 15 release-VM adversarial stress cases (`s1`..`s15`):
+Covers all 16 release-VM adversarial stress cases (`s1`..`s16`):
   1. `s1_fork_memfd_atfork_isolation`: real OS `fork()` from inside a hot
      JIT-compiled method + grandchild fork-of-fork + concurrent parent/child
      arena flush and dynamic recompilation.
@@ -41,6 +41,8 @@ Covers all 15 release-VM adversarial stress cases (`s1`..`s15`):
      associations, clean closures, the target of super sends, objects as methods, method dictionaries.
  15. `s15_perform_and_accessors`: `perform:` with 0 to 3 arguments, with methods, primitives,
      blocks and objects as targets, and the accessors of up to 300 instance variables.
+ 16. `s16_bitblt_rules_match_plugin`: the same `copyBits` done by the VM and by the plugin,
+     15000 times with random rectangles.
 
 `LLVMIR_JIT_ARENA_KB` (see docs/LLVMIRInstructionRepresentation.md) makes the arena smaller,
 so that every case flushes it many times.
@@ -961,6 +963,56 @@ wide compile: ''clock: n | last now | last := 0. 1 to: n do: [ :i | now := Time 
 check value: ''clock'' value: (object clock: 20000) value: true.'
 ]
 
+{ #category : 'specs - cases' }
+LLVMRuntimeStressSuite >> caseS16BitBltRulesMatchPluginSpec [
+	"The VM does some copyBits by itself. Rules 0, 3, 15 and 34 must give what the plugin gives. Rule 15 leaves
+	 the destination as it is, and the VM used to fill it with ones."
+
+	^ self
+		  buildExactSpecNamed: 's16_bitblt_rules_match_plugin'
+		  passToken: 'PASS_S16_BITBLT_RULES'
+		  body: '| names next random form copies blitClass outcomes rule transparent |
+"The same BitBlt twice: the VM does it by itself when destX is a SmallInteger, and gives it to the
+ plugin when destX is a Float"
+blitClass := (BitBlt << #LLVMIRBitBlt slots: {}; package: ''Unclassified'') install.
+blitClass compile: ''blit <primitive: ''''primitiveCopyBits'''' module: ''''BitBltPlugin''''> ^ #failed''.
+names := #( ''destX'' ''destY'' ''width'' ''height'' ''sourceX'' ''sourceY'' ''clipX'' ''clipY'' ''clipWidth'' ''clipHeight'' ).
+next := 4242.
+random := [ :limit |
+	next := next * 1103515245 + 12345 bitAnd: 16r7FFFFFFF.
+	(next >> 8) \\ limit + 1 ].
+form := [ :width :height |
+	| new |
+	new := Form extent: width @ height depth: 32.
+	1 to: new bits size do: [ :i |
+		new bits at: i put: ((#( 0 255 1 128 ) at: (random value: 4)) bitShift: 24) + (random value: 16777216) - 1 ].
+	new ].
+1 to: 15000 do: [ :i |
+	| target source same halftone numbers |
+	rule := #( 0 3 15 34 3 34 ) at: (random value: 6).
+	target := form value: (random value: 40) value: (random value: 12).
+	source := form value: (random value: 40) value: (random value: 12).
+	same := (random value: 3) = 1.
+	transparent := (random value: 4) = 1.
+	halftone := (random value: 4) = 1 ifTrue: [
+		            (Bitmap new: (random value: 3)) atAllPut: (random value: 1000000); yourself ].
+	numbers := #( #( 50 10 ) #( 20 5 ) #( 50 3 ) #( 16 2 ) #( 30 10 ) #( 15 5 ) #( 20 10 ) #( 10 5 ) #( 50 3 ) #( 16 2 ) )
+		           collect: [ :range | (random value: range first) - range last ].
+	(rule = 34 and: [ transparent ]) ifFalse: [
+		copies := { target. Form extent: target extent depth: 32 bits: target bits copy }.
+		outcomes := copies collect: [ :each |
+			            | blit |
+			            blit := blitClass toForm: each.
+			            transparent ifFalse: [ blit sourceForm: (same ifTrue: [ each ] ifFalse: [ source ]) ].
+			            blit combinationRule: rule.
+			            blit instVarNamed: ''halftoneForm'' put: halftone.
+			            names with: numbers do: [ :name :number | blit instVarNamed: name put: number ].
+			            each == copies last ifTrue: [ blit instVarNamed: ''destX'' put: numbers first asFloat ].
+			            blit blit == #failed ].
+		(outcomes first = outcomes last and: [ copies first bits = copies last bits ]) ifFalse: [
+			self error: ''rule '' , rule printString , '' '' , numbers printString ] ] ].'
+]
+
 { #category : 'accessing' }
 LLVMRuntimeStressSuite >> caseSpecNamed: aString [
 
@@ -988,7 +1040,8 @@ LLVMRuntimeStressSuite >> caseSpecs [
 			  nextPut: self caseS12AotRecursionLimitWithJitResumeSpec;
 			  nextPut: self caseS13BitBltCountOfEmptyRectangleSpec;
 			  nextPut: self caseS14PlainBecomeSpec;
-			  nextPut: self caseS15PerformAndAccessorsSpec ]
+			  nextPut: self caseS15PerformAndAccessorsSpec;
+			  nextPut: self caseS16BitBltRulesMatchPluginSpec ]
 ]
 
 { #category : 'private - specs' }
