@@ -91,6 +91,20 @@ LLVMCoroutineIntrinsicsTest >> testCoroIdRefusesWrongArguments [
 	self should: [ builder coroIdAlign: 0 promise: nil ] refuseWith: 'already has a llvm.coro.id'
 ]
 
+{ #category : 'tests - switched-resume' }
+LLVMCoroutineIntrinsicsTest >> testCoroSizeAndAlignAreOverloadedOnTheResult [
+
+	self assert: (builder coroSize: LLVMType i64) type equals: LLVMType i64.
+	self assertLast: '%size.0 = call i64 @llvm.coro.size.i64()'.
+	self assertDeclared: 'declare i64 @llvm.coro.size.i64()'.
+	builder coroSize: LLVMType i32.
+	self assertLast: '%size.1 = call i32 @llvm.coro.size.i32()'.
+	builder coroAlign: LLVMType i32.
+	self assertLast: '%align.2 = call i32 @llvm.coro.align.i32()'.
+	self should: [ builder coroSize: LLVMType ptr ] refuseWith: 'must be i32 or i64, got ptr'.
+	self should: [ builder coroAlign: LLVMType i8 ] refuseWith: 'must be i32 or i64, got i8'
+]
+
 { #category : 'tests - types' }
 LLVMCoroutineIntrinsicsTest >> testIntrinsicSuffixOfPointersAndAggregates [
 

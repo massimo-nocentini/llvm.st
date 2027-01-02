@@ -57,6 +57,13 @@ LLVMIRBuilder >> address32: aBoolean [
 	address32 := aBoolean == true
 ]
 
+{ #category : 'coroutines - switched-resume' }
+LLVMIRBuilder >> coroAlign: anIntegerType [
+	"Emit `@llvm.coro.align`: the alignment of the coroutine frame as an i32 or i64, a constant once the coroutine is split."
+
+	^ self coroFrameConstant: 'align' type: anIntegerType
+]
+
 { #category : 'private - coroutines' }
 LLVMIRBuilder >> coroCheckAlign: anInteger orZero: aBoolean [
 
@@ -84,6 +91,19 @@ LLVMIRBuilder >> coroDefinitionOf: aValue [
 	self currentFunction blocks do: [ :block |
 		block instructions do: [ :each | (each beginsWith: prefix) ifTrue: [ ^ each allButFirst: prefix size ] ] ].
 	^ ''
+]
+
+{ #category : 'private - coroutines' }
+LLVMIRBuilder >> coroFrameConstant: aName type: anIntegerType [
+
+	({ LLVMType i32. LLVMType i64 } includes: anIntegerType) ifFalse: [
+		self error: 'The type of llvm.coro.' , aName , ' must be i32 or i64, got ' , anIntegerType irString ].
+	^ self
+		  callIntrinsic: 'llvm.coro.' , aName , '.' , anIntegerType intrinsicSuffix
+		  returnType: anIntegerType
+		  paramTypes: {  }
+		  args: {  }
+		  name: aName
 ]
 
 { #category : 'coroutines - switched-resume' }
@@ -125,6 +145,13 @@ LLVMIRBuilder >> coroIdAlign: alignInteger promise: allocaOrNil function: functi
 				  (functionOrNil ifNil: [ LLVMValue nullPtr ]).
 				  (globalOrNil ifNil: [ LLVMValue nullPtr ]) }
 		  name: 'id'
+]
+
+{ #category : 'coroutines - switched-resume' }
+LLVMIRBuilder >> coroSize: anIntegerType [
+	"Emit `@llvm.coro.size`: the bytes that the coroutine frame needs as an i32 or i64, a constant once the coroutine is split."
+
+	^ self coroFrameConstant: 'size' type: anIntegerType
 ]
 
 { #category : 'accessing' }
