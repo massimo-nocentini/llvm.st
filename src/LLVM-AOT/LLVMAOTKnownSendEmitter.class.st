@@ -10,6 +10,49 @@ Class {
 	#package : 'LLVM-AOT'
 }
 
+{ #category : 'testing' }
+LLVMAOTKnownSendEmitter class >> isKind: kindId compatibleWithRcvrType: rType argTypes: argTypes [
+	"Whether inline code for the kind can succeed on these types. nil stands for an unknown type, which the emitted code tests."
+
+	| isSmiOrNil isBytesOrNil isIndexableOrNil |
+	isSmiOrNil := [ :t | t isNil or: [ t = 'SmallInteger' ] ].
+	isBytesOrNil := [ :t | t isNil or: [ t = 'ByteString' or: [ t = 'ByteArray' ] ] ].
+	isIndexableOrNil := [ :t |
+		t isNil or: [ #( 'Array' 'ByteArray' 'ByteString' 'WordArray' ) includes: t ] ].
+
+	kindId = 0 ifTrue: [
+		^ (isBytesOrNil value: rType) and: [ isSmiOrNil value: argTypes first ] ].
+	kindId = 1 ifTrue: [
+		^ (isIndexableOrNil value: rType) and: [ isSmiOrNil value: argTypes first ] ].
+	kindId = 2 ifTrue: [
+		(isIndexableOrNil value: rType) ifFalse: [ ^ false ].
+		(isSmiOrNil value: argTypes first) ifFalse: [ ^ false ].
+		(#( 'ByteString' 'ByteArray' 'WordArray' ) includes: rType) ifTrue: [
+			^ isSmiOrNil value: argTypes second ].
+		^ true ].
+	kindId = 3 ifTrue: [
+		^ (isBytesOrNil value: rType)
+			  and: [ (isSmiOrNil value: argTypes first)
+			  and: [ isSmiOrNil value: argTypes second ] ] ].
+	kindId = 4 ifTrue: [
+		^ (isSmiOrNil value: rType) and: [ isSmiOrNil value: argTypes first ] ].
+	(kindId = 5 or: [ kindId = 6 ]) ifTrue: [
+		| aType smiOk sfOk |
+		aType := argTypes first.
+		smiOk := (isSmiOrNil value: rType) and: [ isSmiOrNil value: aType ].
+		sfOk := (rType isNil or: [ rType = 'SmallFloat64' ])
+			        and: [ aType isNil or: [ aType = 'SmallFloat64' ] ].
+		^ smiOk or: [ sfOk ] ].
+	kindId = 7 ifTrue: [
+		^ (isSmiOrNil value: rType)
+			  and: [ (isSmiOrNil value: argTypes first)
+			  and: [ isSmiOrNil value: argTypes second ] ] ].
+	kindId = 8 ifTrue: [ ^ rType isNil or: [ rType = 'SmallFloat64' ] ].
+	kindId = 9 ifTrue: [ ^ rType isNil or: [ rType = 'SmallInteger' or: [ rType = 'SmallFloat64' ] ] ].
+	kindId = 10 ifTrue: [ ^ isSmiOrNil value: rType ].
+	^ false
+]
+
 { #category : 'public' }
 LLVMAOTKnownSendEmitter >> tryLowerKnownSend: ins inDepth: inDepth kindId: kindId rcvrType: rcvrTypeOrNil argTypes: argTypesArray nextBlock: nextBlk fallbackBlock: fallbackBlk [
 	"Emit an inline Layer B fast path for known-selector literal send `ins` (`kindId` in 0..10).
@@ -24,7 +67,7 @@ LLVMAOTKnownSendEmitter >> tryLowerKnownSend: ins inDepth: inDepth kindId: kindI
 
 	rType := rcvrTypeOrNil ifNotNil: [ :t | t asString ].
 	normArgs := rawArgs collect: [ :t | t ifNotNil: [ :s | s asString ] ].
-	(self isCompatibleKindId: kindId rcvrType: rType argTypes: normArgs) ifFalse: [ ^ false ].
+	(self class isKind: kindId compatibleWithRcvrType: rType argTypes: normArgs) ifFalse: [ ^ false ].
 
 	self
 		emitKnownSendGuardForLiteralIndex: ins sendLiteralIndex
@@ -132,48 +175,6 @@ LLVMAOTKnownSendEmitter >> expectedNArgsForKind: kindId [
 
 	(kindId isInteger and: [ kindId between: 0 and: 10 ]) ifFalse: [ ^ nil ].
 	^ #( 1 1 2 2 1 1 1 2 0 0 0 ) at: kindId + 1
-]
-
-{ #category : 'private - validation' }
-LLVMAOTKnownSendEmitter >> isCompatibleKindId: kindId rcvrType: rType argTypes: argTypes [
-
-	| isSmiOrNil isBytesOrNil isIndexableOrNil |
-	isSmiOrNil := [ :t | t isNil or: [ t = 'SmallInteger' ] ].
-	isBytesOrNil := [ :t | t isNil or: [ t = 'ByteString' or: [ t = 'ByteArray' ] ] ].
-	isIndexableOrNil := [ :t |
-		t isNil or: [ #( 'Array' 'ByteArray' 'ByteString' 'WordArray' ) includes: t ] ].
-
-	kindId = 0 ifTrue: [
-		^ (isBytesOrNil value: rType) and: [ isSmiOrNil value: argTypes first ] ].
-	kindId = 1 ifTrue: [
-		^ (isIndexableOrNil value: rType) and: [ isSmiOrNil value: argTypes first ] ].
-	kindId = 2 ifTrue: [
-		(isIndexableOrNil value: rType) ifFalse: [ ^ false ].
-		(isSmiOrNil value: argTypes first) ifFalse: [ ^ false ].
-		(#( 'ByteString' 'ByteArray' 'WordArray' ) includes: rType) ifTrue: [
-			^ isSmiOrNil value: argTypes second ].
-		^ true ].
-	kindId = 3 ifTrue: [
-		^ (isBytesOrNil value: rType)
-			  and: [ (isSmiOrNil value: argTypes first)
-			  and: [ isSmiOrNil value: argTypes second ] ] ].
-	kindId = 4 ifTrue: [
-		^ (isSmiOrNil value: rType) and: [ isSmiOrNil value: argTypes first ] ].
-	(kindId = 5 or: [ kindId = 6 ]) ifTrue: [
-		| aType smiOk sfOk |
-		aType := argTypes first.
-		smiOk := (isSmiOrNil value: rType) and: [ isSmiOrNil value: aType ].
-		sfOk := (rType isNil or: [ rType = 'SmallFloat64' ])
-			        and: [ aType isNil or: [ aType = 'SmallFloat64' ] ].
-		^ smiOk or: [ sfOk ] ].
-	kindId = 7 ifTrue: [
-		^ (isSmiOrNil value: rType)
-			  and: [ (isSmiOrNil value: argTypes first)
-			  and: [ isSmiOrNil value: argTypes second ] ] ].
-	kindId = 8 ifTrue: [ ^ rType isNil or: [ rType = 'SmallFloat64' ] ].
-	kindId = 9 ifTrue: [ ^ rType isNil or: [ rType = 'SmallInteger' or: [ rType = 'SmallFloat64' ] ] ].
-	kindId = 10 ifTrue: [ ^ isSmiOrNil value: rType ].
-	^ false
 ]
 
 { #category : 'private - guards' }

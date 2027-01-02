@@ -300,7 +300,7 @@ LLVMAOTSpecializationAndVectorPass >> knownSendResultTypeForLitIdx: litIdx nargs
 	kindId := entry second.
 	expNa := entry third.
 	na = expNa ifFalse: [ ^ nil ].
-	compat := self isKnownSendKind: kindId compatibleRcvr: rcvrType argTypes: argTypes.
+	compat := LLVMAOTKnownSendEmitter isKind: kindId compatibleWithRcvrType: rcvrType argTypes: argTypes.
 	compat ifFalse: [ ^ nil ].
 
 	kindId = 0 ifTrue: [ ^ 'SmallInteger' ].
@@ -325,48 +325,6 @@ LLVMAOTSpecializationAndVectorPass >> knownSendResultTypeForLitIdx: litIdx nargs
 	kindId = 9 ifTrue: [ ^ rcvrType ].
 	kindId = 10 ifTrue: [ ^ 'SmallFloat64' ].
 	^ nil
-]
-
-{ #category : 'type analysis' }
-LLVMAOTSpecializationAndVectorPass >> isKnownSendKind: kindId compatibleRcvr: rType argTypes: argTypes [
-
-	| isSmiOrNil isBytesOrNil isIdxOrNil |
-	isSmiOrNil := [ :t | t isNil or: [ t = 'SmallInteger' ] ].
-	isBytesOrNil := [ :t | t isNil or: [ t = 'ByteString' or: [ t = 'ByteArray' ] ] ].
-	isIdxOrNil := [ :t |
-		t isNil or: [ #( 'Array' 'ByteArray' 'ByteString' 'WordArray' ) includes: t ] ].
-
-	kindId = 0 ifTrue: [
-		^ (isBytesOrNil value: rType) and: [ isSmiOrNil value: argTypes first ] ].
-	kindId = 1 ifTrue: [
-		^ (isIdxOrNil value: rType) and: [ isSmiOrNil value: argTypes first ] ].
-	kindId = 2 ifTrue: [
-		(isIdxOrNil value: rType) ifFalse: [ ^ false ].
-		(isSmiOrNil value: argTypes first) ifFalse: [ ^ false ].
-		(#( 'ByteString' 'ByteArray' 'WordArray' ) includes: rType) ifTrue: [
-			^ isSmiOrNil value: argTypes second ].
-		^ true ].
-	kindId = 3 ifTrue: [
-		^ (isBytesOrNil value: rType)
-			  and: [ (isSmiOrNil value: argTypes first)
-			  and: [ isSmiOrNil value: argTypes second ] ] ].
-	kindId = 4 ifTrue: [
-		^ (isSmiOrNil value: rType) and: [ isSmiOrNil value: argTypes first ] ].
-	(kindId = 5 or: [ kindId = 6 ]) ifTrue: [
-		| aType smiOk sfOk |
-		aType := argTypes first.
-		smiOk := (isSmiOrNil value: rType) and: [ isSmiOrNil value: aType ].
-		sfOk := (rType isNil or: [ rType = 'SmallFloat64' ])
-			        and: [ aType isNil or: [ aType = 'SmallFloat64' ] ].
-		^ smiOk or: [ sfOk ] ].
-	kindId = 7 ifTrue: [
-		^ (isSmiOrNil value: rType)
-			  and: [ (isSmiOrNil value: argTypes first)
-			  and: [ isSmiOrNil value: argTypes second ] ] ].
-	kindId = 8 ifTrue: [ ^ rType isNil or: [ rType = 'SmallFloat64' ] ].
-	kindId = 9 ifTrue: [ ^ rType isNil or: [ rType = 'SmallInteger' or: [ rType = 'SmallFloat64' ] ] ].
-	kindId = 10 ifTrue: [ ^ isSmiOrNil value: rType ].
-	^ false
 ]
 
 { #category : 'public - queries' }
@@ -3503,9 +3461,9 @@ LLVMAOTSpecializationAndVectorPass >> residualSendsForPrimaryState: primaryState
 						 rType := pt value: inDepth - lNa - 1.
 						 aTypes := (0 to: lNa - 1) collect: [ :j |
 							           pt value: inDepth - lNa + j ].
-						 self
-							 isKnownSendKind: knownEntry second
-							 compatibleRcvr: rType
+						 LLVMAOTKnownSendEmitter
+							 isKind: knownEntry second
+							 compatibleWithRcvrType: rType
 							 argTypes: aTypes ] ] ]) ifFalse: [ out add: { lpc. lNa } ] ].
 		op = 235 ifTrue: [ out add: { lpc. ins sendNumArgs } ].
 		(op between: 96 and: 127) ifTrue: [
