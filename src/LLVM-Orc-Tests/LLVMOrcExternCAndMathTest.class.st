@@ -31,7 +31,7 @@ LLVMOrcExternCAndMathTest >> tearDown [
 	engine isAvailable ifTrue: [
 		createdUnits do: [ :u |
 			[ engine retireCodeUnit: u ] on: Error do: [ :ignore | ] ].
-		#( 'ws1_custom_case_fn' 'toupper' 'ws1_priority_sym' 'ws1_self_retire_cb' 'ws1_h3_scope_cb' 'ws1_ea_sym' 'ws1_hi64_sym' 'ws1_block_cb' '12345' 'hgfedcba' ) do: [ :sym |
+		#( 'ws1_custom_case_fn' 'toupper' 'ws1_priority_sym' 'ws1_self_retire_cb' 'ws1_h3_scope_cb' 'ws1_ea_sym' 'ws1_hi64_sym' 'ws1_block_cb' 'labs' '12345' 'hgfedcba' ) do: [ :sym |
 			[ engine unregisterExternalSymbol: sym ] on: Error do: [ :ignore | ] ].
 		[ engine primitiveUnregisterNamedPrimitive: 'Ws1MockSelfRetireMod' name: 'ws1MockPrim' ]
 			on: Error
@@ -4268,4 +4268,130 @@ done:'
 define void @uses_strlen(ptr %p) { %r = call i64 @strlen(ptr %p) ret void }'
 		symbol: 'uses_strlen'
 		failsContaining: 'forbidden external symbol: strlen'
+]
+
+{ #category : 'tests' }
+LLVMOrcExternCAndMathTest >> testRegisteredSymbolReplacesALibraryFunctionAtEveryOptLevel [
+	"LLVM folded labs(-5) from optLevel 1 on."
+
+	| cb unit |
+	engine isAvailable ifFalse: [ ^ self skip ].
+	cb := self registerCallback: [ :x | 100 + x ].
+	self assert: (engine registerExternalSymbol: 'labs' address: cb tfPointerAddress).
+	0 to: 3 do: [ :opt |
+		unit := self
+			        compileExternCPrimitive: '%r = call i64 @labs(i64 %a)'
+			        declarations: 'declare i64 @labs(i64)'
+			        optLevel: opt.
+		self assert: (engine invokePrimitiveUnit: unit with: -5) equals: 95.
+		unit := self
+			        compileExternCPrimitive: '%r = call i64 @labs(i64 -7)'
+			        declarations: 'declare i64 @labs(i64)'
+			        optLevel: opt.
+		self assert: (engine invokePrimitiveUnit: unit with: 0) equals: 93 ].
+	engine unregisterExternalSymbol: 'labs'.
+	unit := self
+		        compileExternCPrimitive: '%r = call i64 @labs(i64 %a)'
+		        declarations: 'declare i64 @labs(i64)'
+		        optLevel: 2.
+	self assert: (engine invokePrimitiveUnit: unit with: -5) equals: 5.
+	self assert: cb isNotNil
+]
+
+{ #category : 'tests' }
+LLVMOrcExternCAndMathTest >> testLibraryPathsWithAccentsAndRebuiltLibraries [
+	"The path is UTF-8 in C, also for a WideString. A library that was replaced on the disk cannot be loaded again under the same name."
+
+	| dir text |
+	engine isAvailable ifFalse: [ ^ self skip ].
+	self withSharedLibraryFixturesDo: [ :pathA :pathB |
+		dir := FileLocator temp / ('llvm_orc_ws1_' , UUID new asString36).
+		dir ensureCreateDirectory.
+		[
+		{
+			(String with: (Character value: 232)).
+			(String with: (Character value: 955)) } do: [ :name |
+			| lib |
+			lib := dir / (name , '.so').
+			pathA asFileReference copyTo: lib.
+			self assert: (engine loadLibrary: lib fullName).
+			self assert: (engine loadLibrary: lib fullName) ].
+		pathA asFileReference copyTo: dir / 'again.so'.
+		self assert: (engine loadLibrary: (dir / 'again.so') fullName).
+		(dir / 'again.so') delete.
+		pathB asFileReference copyTo: dir / 'again.so'.
+		text := [
+		        engine loadLibrary: (dir / 'again.so') fullName.
+		        '' ]
+			        on: LLVMOrcError
+			        do: [ :ex | ex messageText ].
+		self assert: (text includesSubstring: 'changed after it was loaded').
+		pathB asFileReference copyTo: dir / 'again2.so'.
+		self assert: (engine loadLibrary: (dir / 'again2.so') fullName) ] ensure: [ dir deleteAll ] ]
+]
+
+{ #category : 'tests' }
+LLVMOrcExternCAndMathTest >> testConstructsThatAreFatalInLLVMAreRejectedBeforeCodeGeneration [
+	"Each of them ended the VM or poisoned the plugin, on this or another target."
+
+	| fine |
+	engine isAvailable ifFalse: [ ^ self skip ].
+	{
+		('define internal cc 11 void @h() { ret void }
+define void @f() { call cc 11 void @h() ret void }' -> 'calling convention 11').
+		('define void @h() { ret void }
+define void @f() { call void @h() [ "cfguardtarget"(ptr null) ] ret void }' -> 'operand bundle').
+		('define void @h() { ret void }
+define void @f() { call void @h() [ "gc-live"() ] ret void }' -> 'operand bundle').
+		('define void @f() "instrument-function-entry"="g" { ret void }' -> 'function attribute').
+		('define void @f() "function-instrument"="xray-always" { ret void }' -> 'function attribute').
+		('define void @f() { ret void }
+!llvm.linker.options = !{!0}
+!0 = !{i32 1}' -> 'named metadata').
+		('define void @f() { ret void }
+!llvm.module.flags = !{!0}
+!0 = !{i32 1, !"Objective-C Image Info Section", !"bad"}' -> 'module flag').
+		('define void @f() !pcsections !0 { ret void }
+!0 = !{!"sec"}' -> 'metadata attached').
+		('@g = internal global <16 x i1> zeroinitializer
+define void @f() { %v = load atomic <16 x i1>, ptr @g seq_cst, align 16 ret void }' -> 'atomic access').
+		('define void @f() { store i8 0, ptr addrspace(257) null ret void }' -> 'address space 257').
+		('define void @h() { ret void }
+@g = internal constant i64 ptrtoint (ptr dso_local_equivalent @h to i64)
+define void @f() { %v = load i64, ptr @g ret void }' -> 'dso_local_equivalent').
+		('$c = comdat largest
+@c = global i32 1, comdat
+define void @f() { ret void }' -> 'COMDAT') } do: [ :each |
+		self
+			assertCompilePrimitiveIR: each key
+			symbol: 'f'
+			failsContaining: each value.
+		[
+		engine compileObjectIR: each key triple: 'x86_64-unknown-linux-gnu' optLevel: 0.
+		self fail: 'accepted: ' , each value ]
+			on: LLVMOrcError
+			do: [ :ex |
+				((ex messageText includesSubstring: 'target') and: [
+					 ex messageText includesSubstring: 'not registered' ]) ifFalse: [
+					self assert: (ex messageText includesSubstring: each value) ] ] ].
+	fine := engine
+		        compilePrimitiveIR: 'declare void @llvm.assume(i1)
+define internal fastcc i64 @h(ptr %p) #0 {
+  call void @llvm.assume(i1 true) [ "align"(ptr %p, i64 8), "dereferenceable"(ptr %p, i64 8) ]
+  %v = load i64, ptr %p
+  ret i64 %v
+}
+define void @f() { %s = alloca i64
+  store i64 7, ptr %s
+  %v = call fastcc i64 @h(ptr %s)
+  ret void
+}
+attributes #0 = { mustprogress noinline nounwind willreturn uwtable "frame-pointer"="all" "no-trapping-math"="true" }
+!llvm.ident = !{!0}
+!0 = !{!"test"}'
+		        symbol: 'f'
+		        name: 'ws1_fine'
+		        optLevel: 2.
+	createdUnits add: fine.
+	self assert: engine isEnabled
 ]
