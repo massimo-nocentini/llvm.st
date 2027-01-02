@@ -119,6 +119,12 @@ LLVMFunction >> debugSubprogramId: anIntegerOrNil [
 	debugSubprogramId := anIntegerOrNil
 ]
 
+{ #category : 'accessing' }
+LLVMFunction >> functionType [
+
+	^ LLVMType functionReturning: returnType params: paramTypes
+]
+
 { #category : 'testing' }
 LLVMFunction >> hasAttribute: aString [
 

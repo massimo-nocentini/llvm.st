@@ -14,6 +14,7 @@ Class {
 		'declarations',
 		'declaredNames',
 		'declaredCallingConvs',
+		'declaredTypes',
 		'globals',
 		'globalNames',
 		'functions',
@@ -347,6 +348,15 @@ LLVMModule >> addDwarfLocalVariableNamed: varName argIndex: oneBasedArgOrNil sco
 			   nextPut: $) ])
 ]
 
+{ #category : 'declarations' }
+LLVMModule >> functionTypeOf: aNameString ifAbsent: aBlock [
+	"The type of a function that this module defines or declares, or nil when its declaration came as text that says too little."
+
+	functions detect: [ :each | each name = aNameString ] ifFound: [ :each | ^ each functionType ].
+	(declaredNames includes: aNameString) ifFalse: [ ^ aBlock value ].
+	^ declaredTypes at: aNameString ifAbsent: [ nil ]
+]
+
 { #category : 'metadata - dwarf' }
 LLVMModule >> normalizeDwarfColumn: colIntOrNil [
 	"Normalize a 1-based DWARF column number: nil/<= 0 clamps to 1, 1..65535 stays exact, and > 65535 emits DWARF unknown-column sentinel 0 (LLVM LLParser rejects !DILocation column > UINT16_MAX)."
@@ -547,6 +557,21 @@ LLVMModule >> hasSpur64TbaaTree [
 	^ tbaaRootId notNil
 ]
 
+{ #category : 'private' }
+LLVMModule >> recordTypeOf: aNameString returnType: aReturnType paramTypes: aParamTypesArray isVarArg: aBoolean [
+	"A parameter can be a string, which is its type and its attributes."
+
+	| types |
+	types := aParamTypesArray collect: [ :each |
+		         each isString
+			         ifTrue: [
+				         { LLVMType ptr. LLVMType i1. LLVMType i8. LLVMType i16. LLVMType i32. LLVMType i64. LLVMType double. LLVMType float }
+					         detect: [ :type | type irString = (each substrings: ' ') first ]
+					         ifNone: [ ^ self ] ]
+			         ifFalse: [ each ] ].
+	declaredTypes at: aNameString put: (LLVMType functionReturning: aReturnType params: types isVarArg: aBoolean == true)
+]
+
 { #category : 'metadata' }
 LLVMModule >> tbaaRootId [
 
@@ -658,6 +683,7 @@ LLVMModule >> declareFunction: aNameString callingConv: ccStringOrNil returnType
 	hasCC ifTrue: [
 		declaredCallingConvs ifNil: [ declaredCallingConvs := Dictionary new ].
 		declaredCallingConvs at: aNameString put: ccStringOrNil ].
+	self recordTypeOf: aNameString returnType: aReturnType paramTypes: aParamTypesArray isVarArg: isVarArgBool.
 	declLine := String streamContents: [ :s |
 		            s nextPutAll: 'declare '.
 		            hasCC ifTrue: [
@@ -815,6 +841,7 @@ LLVMModule >> initialize [
 	declarations := OrderedCollection new.
 	declaredNames := Set new.
 	declaredCallingConvs := Dictionary new.
+	declaredTypes := Dictionary new.
 	globals := OrderedCollection new.
 	globalNames := Set new.
 	functions := OrderedCollection new.

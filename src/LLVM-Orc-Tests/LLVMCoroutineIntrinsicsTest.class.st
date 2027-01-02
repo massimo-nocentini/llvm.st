@@ -248,6 +248,22 @@ LLVMCoroutineIntrinsicsTest >> testIntrinsicSuffixOfPointersAndAggregates [
 ]
 
 { #category : 'tests - types' }
+LLVMCoroutineIntrinsicsTest >> testModuleKnowsFunctionTypes [
+
+	module
+		declareFunction: 'g' returnType: LLVMType void paramTypes: { LLVMType ptr. 'i1 zeroext' };
+		declareVariadicFunction: 'printf' returnType: LLVMType i32 paramTypes: { LLVMType ptr };
+		declareFunction: 'odd' returnType: LLVMType void paramTypes: { '<2 x i8> noundef' };
+		addRawDeclarationLine: 'declare void @raw()' named: 'raw' callingConv: nil.
+	self assert: (module functionTypeOf: 'f' ifAbsent: [ self fail ]) irString equals: 'ptr (ptr, i32)'.
+	self assert: (module functionTypeOf: 'g' ifAbsent: [ self fail ]) irString equals: 'void (ptr, i1)'.
+	self assert: (module functionTypeOf: 'printf' ifAbsent: [ self fail ]) irString equals: 'i32 (ptr, ...)'.
+	self assert: (module functionTypeOf: 'odd' ifAbsent: [ self fail ]) isNil.
+	self assert: (module functionTypeOf: 'raw' ifAbsent: [ self fail ]) isNil.
+	self assert: (module functionTypeOf: 'h' ifAbsent: [ #none ]) equals: #none
+]
+
+{ #category : 'tests - types' }
 LLVMCoroutineIntrinsicsTest >> testTokenTypeAndNoneToken [
 
 	self assert: LLVMType token irString equals: 'token'.
