@@ -237,6 +237,23 @@ LLVMModule >> addDwarfFileNamed: filenameString directory: directoryString [
 			   nextPutAll: '")' ])
 ]
 
+{ #category : 'functions' }
+LLVMModule >> defineFunction: aNameString returnType: aReturnType paramTypes: aParamTypesArray do: aBlock [
+	"Answer the new function. Its parameters are p1, p2 and so on. The block gets a builder that stands in the first basic
+	block, and if it wants the function."
+
+	| function builder |
+	function := self
+		            defineFunction: aNameString
+		            returnType: aReturnType
+		            paramTypes: aParamTypesArray
+		            paramNames: ((1 to: aParamTypesArray size) collect: [ :i | 'p' , i asString ]).
+	builder := LLVMIRBuilder new.
+	builder positionAtEnd: (function appendBlock: 'entry').
+	aBlock cull: builder cull: function.
+	^ function
+]
+
 { #category : 'coroutines' }
 LLVMModule >> definesAsyncFunctionPointer: aGlobal [
 
@@ -379,6 +396,24 @@ LLVMModule >> functionTypeOf: aNameString ifAbsent: aBlock [
 	functions detect: [ :each | each name = aNameString ] ifFound: [ :each | ^ each functionType ].
 	(declaredNames includes: aNameString) ifFalse: [ ^ aBlock value ].
 	^ declaredTypes at: aNameString ifAbsent: [ nil ]
+]
+
+{ #category : 'declarations' }
+LLVMModule >> globalText: aString named: aName [
+	"The address of a private constant with the text in UTF-8 and a zero byte. Equal texts of the same name share it, and
+	another text gets a number behind the name."
+
+	| uniqueName line number |
+	uniqueName := aName.
+	number := 1.
+	[
+	line := '@' , uniqueName , ' = private constant [' , (aString utf8Encoded size + 1) asString , ' x i8] c"'
+	        , (LLVMIRPrinter escapeIRString: aString) , '\00"'.
+	(globalNames includes: uniqueName) and: [ (globals includes: line) not ] ] whileTrue: [
+		number := number + 1.
+		uniqueName := aName , '.' , number asString ].
+	self addRawGlobalLine: line.
+	^ LLVMValue global: uniqueName type: LLVMType ptr
 ]
 
 { #category : 'metadata - dwarf' }

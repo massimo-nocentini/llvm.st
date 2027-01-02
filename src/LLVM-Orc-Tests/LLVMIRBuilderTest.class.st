@@ -236,6 +236,13 @@ LLVMIRBuilderTest >> compileMethod: sourceString on: aClass [
 		  compile
 ]
 
+{ #category : 'helpers' }
+LLVMIRBuilderTest >> linesOf: aFunction [
+	"The blocks, each with its name and its instructions."
+
+	^ (aFunction blocks flatCollect: [ :each | { each name , ':' } , each instructions ]) asArray
+]
+
 { #category : 'tests' }
 LLVMIRBuilderTest >> testBuilderArithmeticOverflowAndSelect [
 
@@ -356,6 +363,24 @@ LLVMIRBuilderTest >> testBuilderMemoryGepCastsPhiSwitchAndCalls [
 ]
 
 { #category : 'tests' }
+LLVMIRBuilderTest >> testDefineFunctionWithItsBuilder [
+
+	| mod fn |
+	mod := LLVMModule named: 'm'.
+	fn := mod
+		      defineFunction: 'sum'
+		      returnType: LLVMType i64
+		      paramTypes: { LLVMType i64. LLVMType i64 }
+		      do: [ :b :function | b ret: (b add: (function argumentAt: 1) and: (function argumentAt: 2)) ].
+	self assert: fn name equals: 'sum'.
+	self assert: fn attributes equals: 'nounwind'.
+	self assert: (fn argumentAt: 2) typedOperand equals: 'i64 %p2'.
+	self assert: (self linesOf: fn) equals: #( 'entry:' '%add.0 = add i64 %p1, %p2' 'ret i64 %add.0' ).
+	mod defineFunction: 'nothing' returnType: LLVMType void paramTypes: {  } do: [ :b | b retVoid ].
+	self assert: (mod functions collect: [ :each | each name ]) asArray equals: #( 'sum' 'nothing' )
+]
+
+{ #category : 'tests' }
 LLVMIRBuilderTest >> testFrameModelOffsets [
 
 	"No args: local temp 0 at -40, local temp 1 at -48"
@@ -380,6 +405,45 @@ LLVMIRBuilderTest >> testFrameModelOffsets [
 	self assert: (LLVMAOTFrameModel literalByteOffset: 3) equals: 40.
 	self assert: (LLVMAOTFrameModel ivarByteOffset: 0) equals: 8.
 	self assert: LLVMAOTFrameModel foxIFrameHasContextByteOffset equals: -22
+]
+
+{ #category : 'tests' }
+LLVMIRBuilderTest >> testLoopWithBasicBlocksInside [
+	"The inner loop ends in a block of its own, and the outer one goes back from there."
+
+	| fn |
+	fn := (LLVMModule named: 'm') defineFunction: 'nested' returnType: LLVMType void paramTypes: { LLVMType i1 } do: [ :b :function |
+		      | again |
+		      again := [ function argumentAt: 1 ].
+		      b
+			      while: again do: [ b while: again do: [  ] ];
+			      retVoid ].
+	self assert: (self linesOf: fn) equals: #( 'entry:' 'br label %loop'
+		   'loop:' 'br i1 %p1, label %body, label %done'
+		   'body:' 'br label %loop.0'
+		   'done:' 'ret void'
+		   'loop.0:' 'br i1 %p1, label %body.1, label %done.2'
+		   'body.1:' 'br label %loop.0'
+		   'done.2:' 'br label %loop' )
+]
+
+{ #category : 'tests' }
+LLVMIRBuilderTest >> testLoopWithItsBlocks [
+
+	| fn |
+	fn := (LLVMModule named: 'm') defineFunction: 'count' returnType: LLVMType void paramTypes: { LLVMType ptr } do: [ :b :function |
+		      | cell value |
+		      cell := function argumentAt: 1.
+		      b
+			      while: [
+				      value := b load: LLVMType i32 from: cell align: 4.
+				      b icmp: #slt lhs: value rhs: (LLVMValue i32: 3) ]
+			      do: [ b store: (b add: value and: (LLVMValue i32: 1)) to: cell align: 4 ];
+			      retVoid ].
+	self assert: (self linesOf: fn) equals: #( 'entry:' 'br label %loop'
+		   'loop:' '%ld.0 = load i32, ptr %p1, align 4' '%cmp.1 = icmp slt i32 %ld.0, 3' 'br i1 %cmp.1, label %body, label %done'
+		   'body:' '%add.2 = add i32 %ld.0, 1' 'store i32 %add.2, ptr %p1, align 4' 'br label %loop'
+		   'done:' 'ret void' )
 ]
 
 { #category : 'tests' }
@@ -484,6 +548,52 @@ LLVMIRBuilderTest >> testOrcEngineGracefulAvailabilityAndSessionReset [
 				should: [ engine compileIR: 'define void @f() { ret void }' name: 'f' optLevel: 0 ]
 				raise: LLVMOrcError ] ]
 		ensure: [ engine uninstallSystemHooks ]
+]
+
+{ #category : 'tests' }
+LLVMIRBuilderTest >> testPrintLine [
+
+	| mod fn |
+	mod := LLVMModule named: 'm'.
+	fn := mod defineFunction: 'show' returnType: LLVMType void paramTypes: { LLVMType i32 } do: [ :b :function |
+		      | n |
+		      n := function argumentAt: 1.
+		      b
+			      printLine: 'start' with: {  };
+			      printLine: 'main: %d, %d' with: { n. b add: n and: n };
+			      printLine: 'start' with: {  };
+			      retVoid ].
+	self assert: mod globals asArray equals: #( '@text.start = private constant [7 x i8] c"start\0A\00"'
+		   '@text.maindd = private constant [14 x i8] c"main: %d, %d\0A\00"' ).
+	self assert: (self linesOf: fn) equals: #( 'entry:' '%call.0 = call i32 (ptr, ...) @printf(ptr @text.start)'
+		   '%add.1 = add i32 %p1, %p1'
+		   '%call.2 = call i32 (ptr, ...) @printf(ptr @text.maindd, i32 %p1, i32 %add.1)'
+		   '%call.3 = call i32 (ptr, ...) @printf(ptr @text.start)' 'ret void' ).
+	self assert: mod declarations asArray equals: #( 'declare i32 @printf(ptr, ...)' )
+]
+
+{ #category : 'tests' }
+LLVMIRBuilderTest >> testPrintLineOfOtherCharacters [
+
+	| mod |
+	mod := LLVMModule named: 'm'.
+	mod defineFunction: 'show' returnType: LLVMType void paramTypes: {  } do: [ :b |
+		b
+			printLine: '"x" ' , (Character value: 233) asString with: {  };
+			retVoid ].
+	self assert: mod globals first equals: '@text.x = private constant [8 x i8] c"\22x\22 \C3\A9\0A\00"'
+]
+
+{ #category : 'tests' }
+LLVMIRBuilderTest >> testPrintLineShowsABooleanAsANumber [
+
+	| fn |
+	fn := (LLVMModule named: 'm') defineFunction: 'show' returnType: LLVMType void paramTypes: { LLVMType i1. LLVMType i32 } do: [ :b :function |
+		      b
+			      printLine: '%d %d' with: { function argumentAt: 1. function argumentAt: 2 };
+			      retVoid ].
+	self assert: (self linesOf: fn) equals: #( 'entry:' '%zext.0 = zext i1 %p1 to i32'
+		   '%call.1 = call i32 (ptr, ...) @printf(ptr @text.dd, i32 %zext.0, i32 %p2)' 'ret void' )
 ]
 
 { #category : 'tests' }
@@ -732,6 +842,21 @@ LLVMIRBuilderTest >> testTargetLayoutFromPrimitiveResultAndOfflineDefaults [
 	self assert: (layout hasSymbol: 'llvmir_rt_aot_events').
 	self assert: (layout hasSymbol: 'llvmir_rt_aot_send_miss').
 	self assert: (layout hasSymbol: 'llvmir_rt_return')
+]
+
+{ #category : 'tests' }
+LLVMIRBuilderTest >> testTwoTextsWithTheSameLettersStayApart [
+
+	| mod fn |
+	mod := LLVMModule named: 'm'.
+	fn := mod defineFunction: 'show' returnType: LLVMType void paramTypes: {  } do: [ :b |
+		      #( 'a b' 'ab' 'ab!' 'ab' 'a b' ) do: [ :each | b printLine: each with: {  } ].
+		      b retVoid ].
+	self assert: mod globals asArray equals: #( '@text.ab = private constant [5 x i8] c"a b\0A\00"' '@text.ab.2 = private constant [4 x i8] c"ab\0A\00"'
+		   '@text.ab.3 = private constant [5 x i8] c"ab!\0A\00"' ).
+	self
+		assert: ((self linesOf: fn) allButFirst allButLast collect: [ :each | each copyAfterLast: $@ ]) asArray
+		equals: #( 'text.ab)' 'text.ab.2)' 'text.ab.3)' 'text.ab.2)' 'text.ab)' )
 ]
 
 { #category : 'tests' }

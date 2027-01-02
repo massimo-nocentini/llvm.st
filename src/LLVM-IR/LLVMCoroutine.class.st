@@ -12,8 +12,7 @@ b positionAtEnd: (letters appendBlock: 'entry').
 coroutine := LLVMCoroutine on: b.
 promise := coroutine promise: LLVMType i32 align: 4.
 coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
-b store: (letters argumentAt: 1) to: promise align: 4.
-coroutine suspend.
+coroutine yield: (letters argumentAt: 1).
 b store: (b add: (letters argumentAt: 1) and: (LLVMValue i32: 1)) to: promise align: 4.
 coroutine finalSuspend.
 coroutine endFreeingWith: 'free'.
@@ -25,7 +24,7 @@ b positionAtEnd: (main appendBlock: 'entry').
 handle := b call: letters returnType: LLVMType ptr args: { LLVMValue i32: $h asInteger }.
 show := [
         b call: 'putchar' returnType: LLVMType i32 args: {
-			        b load: LLVMType i32 from: (b coroPromise: handle align: 4) align: 4 } ].
+			        b load: LLVMType i32 fromPromiseOf: handle align: 4 } ].
 show value.
 b coroResume: handle.
 show value.
@@ -176,7 +175,8 @@ LLVMCoroutine >> beginWithAlign: alignInteger sizeType: anIntegerType allocating
 
 { #category : 'accessing' }
 LLVMCoroutine >> cleanupBlock [
-	"Runs when the coroutine is destroyed, before the frame is freed. Code of the user goes here before endFreeingWith:."
+	"Runs when the coroutine is destroyed, before the frame is freed. A coroutine that ends without a final suspend goes
+	here by itself. Code of the user is given to endFreeingWith:after:."
 
 	^ cleanupBlock
 ]
@@ -194,8 +194,17 @@ LLVMCoroutine >> endFreeingWith: deallocatorName [
 	"Emit the cleanup, which frees the frame unless its allocation was elided, and the end, which answers the handle to the
 	first caller. The deallocator is a function void (ptr). Nothing can be emitted after this."
 
+	self endFreeingWith: deallocatorName after: [  ]
+]
+
+{ #category : 'building' }
+LLVMCoroutine >> endFreeingWith: deallocatorName after: aBlock [
+	"As endFreeingWith:, with the code of aBlock at the start of the cleanup, where the frame can still be used. That code
+	runs whenever the coroutine is destroyed, and may have blocks of its own."
+
 	| memory needed freeBlock deadBlock |
 	builder positionAtEnd: cleanupBlock.
+	aBlock value.
 	memory := builder coroFree: id frame: handle.
 	needed := builder icmp: #ne lhs: memory rhs: LLVMValue nullPtr.
 	freeBlock := self append: 'coro.free'.
@@ -221,9 +230,23 @@ LLVMCoroutine >> endFreeingWith: deallocatorName [
 LLVMCoroutine >> finalSuspend [
 	"Emit the final suspend: coroDone: is true from here on, and the coroutine can only be destroyed."
 
+	self finalSuspendWith: nil
+]
+
+{ #category : 'building' }
+LLVMCoroutine >> finalSuspendAfterSave: aBlock [
+	"As suspendAfterSave:, for the final suspend: with coroAwaitSuspendHandle:awaiter:handle: in the block the coroutine
+	ends and goes on with another one."
+
+	self finalSuspendWith: (self saveBefore: aBlock)
+]
+
+{ #category : 'private' }
+LLVMCoroutine >> finalSuspendWith: saveTokenOrNil [
+
 	| trapBlock |
 	trapBlock := self append: 'coro.trap'.
-	self switch: (builder coroSuspend: nil final: true) resume: trapBlock.
+	self switch: (builder coroSuspend: saveTokenOrNil final: true) resume: trapBlock.
 	builder
 		callIntrinsic: 'llvm.trap' returnType: LLVMType void paramTypes: {  } args: {  } name: '';
 		unreachable
@@ -246,8 +269,19 @@ LLVMCoroutine >> promise: anLLVMType align: alignInteger [
 	"Emit the alloca of the promise and answer its address. It comes before the message that begins the coroutine."
 
 	id ifNotNil: [ self error: 'The promise must come before the message that begins the coroutine' ].
+	promise ifNotNil: [ self error: 'The coroutine already has a promise' ].
 	promiseAlign := alignInteger.
 	^ promise := builder alloca: anLLVMType name: 'promise' align: alignInteger
+]
+
+{ #category : 'private' }
+LLVMCoroutine >> saveBefore: aBlock [
+	"Emit a save and then the code of aBlock. Answer the token of the save, for the suspend."
+
+	| save |
+	save := builder coroSave: handle.
+	aBlock value.
+	^ save
 ]
 
 { #category : 'initialization' }
@@ -260,7 +294,7 @@ LLVMCoroutine >> setBuilder: anLLVMIRBuilder [
 LLVMCoroutine >> suspend [
 	"Emit a suspend. The builder goes on in the block that runs when the coroutine is resumed."
 
-	self switch: (builder coroSuspend: nil final: false) resume: (self append: 'coro.resume')
+	self suspendWith: nil
 ]
 
 { #category : 'building' }
@@ -268,10 +302,7 @@ LLVMCoroutine >> suspendAfterSave: aBlock [
 	"Emit a save, the code of aBlock and the suspend. That code can already hand the coroutine to someone who resumes it,
 	with one of the coroAwaitSuspend...:awaiter:handle: of the builder."
 
-	| save |
-	save := builder coroSave: handle.
-	aBlock value.
-	self switch: (builder coroSuspend: save final: false) resume: (self append: 'coro.resume')
+	self suspendWith: (self saveBefore: aBlock)
 ]
 
 { #category : 'accessing' }
@@ -282,6 +313,12 @@ LLVMCoroutine >> suspendBlock [
 ]
 
 { #category : 'private' }
+LLVMCoroutine >> suspendWith: saveTokenOrNil [
+
+	self switch: (builder coroSuspend: saveTokenOrNil final: false) resume: (self append: 'coro.resume')
+]
+
+{ #category : 'private' }
 LLVMCoroutine >> switch: stateValue resume: aBlock [
 
 	builder
@@ -289,4 +326,13 @@ LLVMCoroutine >> switch: stateValue resume: aBlock [
 				(0 -> aBlock).
 				(1 -> cleanupBlock) };
 		positionAtEnd: aBlock
+]
+
+{ #category : 'building' }
+LLVMCoroutine >> yield: aValue [
+	"Store the value into the promise, where the caller finds it with load:fromPromiseOf:align:, and suspend."
+
+	promise ifNil: [ self error: 'A coroutine without a promise cannot yield: send promise:align: before it begins' ].
+	builder store: aValue to: promise align: promiseAlign.
+	self suspend
 ]

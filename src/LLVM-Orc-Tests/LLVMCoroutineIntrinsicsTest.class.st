@@ -18,6 +18,18 @@ Class {
 }
 
 { #category : 'helpers' }
+LLVMCoroutineIntrinsicsTest >> assert: aBlock emits: lines [
+	"These lines at the end of the present basic block. What goes into new ones is not compared, and of a
+	switch only the first line."
+
+	| basicBlock count |
+	basicBlock := builder currentBlock.
+	count := basicBlock instructions size.
+	aBlock value.
+	self assert: ((basicBlock instructions allButFirst: count) collect: [ :each | each lines first ]) asArray equals: lines
+]
+
+{ #category : 'helpers' }
 LLVMCoroutineIntrinsicsTest >> assertDeclared: aLine [
 
 	self assert: (module declarations includes: aLine) description: [ aLine , ' is not in ' , module declarations printString ]
@@ -54,6 +66,15 @@ LLVMCoroutineIntrinsicsTest >> beginAsyncFunctionReturning: aType [
 	function callingConv: 'swiftcc'.
 	builder positionAtEnd: (function appendBlock: 'entry').
 	^ module addAsyncFunctionPointerNamed: 'co.pointer' for: function contextSize: 16
+]
+
+{ #category : 'helpers' }
+LLVMCoroutineIntrinsicsTest >> beginCoroutine [
+	"A coroutine with the helper, in the function f."
+
+	^ (LLVMCoroutine on: builder)
+		  beginAllocatingWith: 'malloc' sizeType: LLVMType i64;
+		  yourself
 ]
 
 { #category : 'helpers' }
@@ -706,6 +727,25 @@ LLVMCoroutineIntrinsicsTest >> testHelperRefusesAPromiseThatMallocCannotAlign [
 ]
 
 { #category : 'tests - helper' }
+LLVMCoroutineIntrinsicsTest >> testHelperRefusesASecondPromise [
+
+	| coroutine |
+	coroutine := LLVMCoroutine on: builder.
+	coroutine promise: LLVMType i32 align: 4.
+	self should: [ coroutine promise: LLVMType i32 align: 4 ] refuseWith: 'The coroutine already has a promise'
+]
+
+{ #category : 'tests - helper' }
+LLVMCoroutineIntrinsicsTest >> testHelperRefusesAYieldWithoutPromise [
+
+	| coroutine |
+	coroutine := self beginCoroutine.
+	self
+		should: [ coroutine yield: (function argumentAt: 2) ]
+		refuseWith: 'A coroutine without a promise cannot yield: send promise:align: before it begins'
+]
+
+{ #category : 'tests - helper' }
 LLVMCoroutineIntrinsicsTest >> testHelperRefusesOtherResults [
 
 	function := module defineFunction: 'g' returnType: LLVMType i32 paramTypes: {  } paramNames: {  }.
@@ -713,6 +753,53 @@ LLVMCoroutineIntrinsicsTest >> testHelperRefusesOtherResults [
 	self
 		should: [ (LLVMCoroutine on: builder) beginAllocatingWith: 'malloc' sizeType: LLVMType i64 ]
 		refuseWith: 'Function g must return a ptr, its handle, or void, and not i32'
+]
+
+{ #category : 'tests - helper' }
+LLVMCoroutineIntrinsicsTest >> testHelperSuspendsAfterTheSaveAndTheCode [
+
+	| coroutine |
+	coroutine := self beginCoroutine.
+	self
+		assert: [
+			coroutine suspendAfterSave: [
+				builder call: 'enqueue' returnType: LLVMType void args: { coroutine handle } ] ]
+		emits: #( '%save.6 = call token @llvm.coro.save(ptr %hdl.5)'
+			   'call void @enqueue(ptr %hdl.5)'
+			   '%susp.7 = call i8 @llvm.coro.suspend(token %save.6, i1 false)'
+			   'switch i8 %susp.7, label %coro.suspend [' )
+]
+
+{ #category : 'tests - helper' }
+LLVMCoroutineIntrinsicsTest >> testHelperSuspendsForTheLastTimeAfterASave [
+
+	| coroutine |
+	coroutine := self beginCoroutine.
+	self
+		assert: [
+			coroutine finalSuspendAfterSave: [
+				builder call: 'enqueue' returnType: LLVMType void args: { coroutine handle } ] ]
+		emits: #( '%save.6 = call token @llvm.coro.save(ptr %hdl.5)'
+			   'call void @enqueue(ptr %hdl.5)'
+			   '%susp.7 = call i8 @llvm.coro.suspend(token %save.6, i1 true)'
+			   'switch i8 %susp.7, label %coro.suspend [' ).
+	self assert: builder currentBlock name equals: 'coro.trap'
+]
+
+{ #category : 'tests - helper' }
+LLVMCoroutineIntrinsicsTest >> testHelperYields [
+
+	| coroutine |
+	coroutine := LLVMCoroutine on: builder.
+	coroutine
+		promise: LLVMType i32 align: 4;
+		beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
+	self
+		assert: [ coroutine yield: (function argumentAt: 2) ]
+		emits: #( 'store i32 %n, ptr %promise, align 4'
+			   '%susp.6 = call i8 @llvm.coro.suspend(token none, i1 false)'
+			   'switch i8 %susp.6, label %coro.suspend [' ).
+	self assert: builder currentBlock name equals: 'coro.resume'
 ]
 
 { #category : 'tests - types' }
@@ -724,6 +811,16 @@ LLVMCoroutineIntrinsicsTest >> testIntrinsicSuffixOfPointersAndAggregates [
 	self assert: (LLVMType struct: {  }) intrinsicSuffix equals: 'sl_s'.
 	self assert: (LLVMType array: 4 of: LLVMType i32) intrinsicSuffix equals: 'a4i32'.
 	self should: [ LLVMType token intrinsicSuffix ] raise: Error
+]
+
+{ #category : 'tests - switched-resume' }
+LLVMCoroutineIntrinsicsTest >> testLoadFromPromise [
+
+	| value |
+	self
+		assert: [ value := builder load: LLVMType i64 fromPromiseOf: (function argumentAt: 1) align: 8 ]
+		emits: #( '%promise.0 = call ptr @llvm.coro.promise(ptr %a, i32 8, i1 false)' '%ld.1 = load i64, ptr %promise.0, align 8' ).
+	self assert: value typedOperand equals: 'i64 %ld.1'
 ]
 
 { #category : 'tests - types' }

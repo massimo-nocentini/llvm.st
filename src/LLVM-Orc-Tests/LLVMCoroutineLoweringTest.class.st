@@ -11,11 +11,19 @@ Class {
 	#superclass : 'TestCase',
 	#instVars : [
 		'module',
-		'directory'
+		'toolchain'
 	],
 	#category : 'LLVM-Orc-Tests',
 	#package : 'LLVM-Orc-Tests'
 }
+
+{ #category : 'helpers - tools' }
+LLVMCoroutineLoweringTest >> assertNoCoroutineCallsIn: irString after: passes [
+
+	| left |
+	left := irString lines select: [ :each | (each includesSubstring: 'call ') and: [ each includesSubstring: '@llvm.coro.' ] ].
+	self assert: left isEmpty description: [ 'llvm.coro calls left by ' , passes , ': ' , left printString ]
+]
 
 { #category : 'helpers - running' }
 LLVMCoroutineLoweringTest >> assertOutput: aString [
@@ -27,24 +35,11 @@ LLVMCoroutineLoweringTest >> assertOutput: aString [
 LLVMCoroutineLoweringTest >> assertOutput: aString optimized: anotherString [
 	"Lower the module with the coroutine passes alone and with a whole pipeline, link a native program of each, run it."
 
-	{ self coroutinePasses -> aString. 'default<O2>' -> anotherString } do: [ :each |
+	{ toolchain coroutinePasses -> aString. 'default<O2>' -> anotherString } do: [ :each |
 		| output |
 		output := self outputWithPasses: each key.
 		self assert: output = each value description: [
 			'Expected ' , each value printString , ' with ' , each key , ', got ' , output printString ] ]
-]
-
-{ #category : 'helpers - tools' }
-LLVMCoroutineLoweringTest >> compilerName [
-	"Only to link, with the C library of this machine."
-
-	^ [ self toolNamed: 'clang' ] on: TestSkipped do: [ :skip | skip return: (self toolNamed: 'cc') ]
-]
-
-{ #category : 'helpers - tools' }
-LLVMCoroutineLoweringTest >> coroutinePasses [
-
-	^ 'coro-early,cgscc(coro-split),coro-cleanup'
 ]
 
 { #category : 'helpers - modules' }
@@ -100,16 +95,7 @@ LLVMCoroutineLoweringTest >> defineAsyncParts [
 LLVMCoroutineLoweringTest >> defineFunction: aName returning: aType parameters: types do: aBlock [
 	"The block gets the builder at the first block of the new function, and the function."
 
-	| function builder |
-	function := module
-		            defineFunction: aName
-		            returnType: aType
-		            paramTypes: types
-		            paramNames: ((1 to: types size) collect: [ :i | 'p' , i asString ]).
-	builder := LLVMIRBuilder new.
-	builder positionAtEnd: (function appendBlock: 'entry').
-	aBlock cull: builder cull: function.
-	^ function
+	^ module defineFunction: aName returnType: aType paramTypes: types do: aBlock
 ]
 
 { #category : 'helpers - modules' }
@@ -117,28 +103,19 @@ LLVMCoroutineLoweringTest >> defineGenerator [
 	"ptr @generator(i32 n) yields 0 to n - 1 through its promise and then stops at its final suspend."
 
 	^ self defineFunction: 'generator' returning: LLVMType ptr parameters: { LLVMType i32 } do: [ :b :function |
-		  | coroutine promise counter loop body done value |
+		  | coroutine counter value |
 		  coroutine := LLVMCoroutine on: b.
-		  promise := coroutine promise: LLVMType i32 align: 4.
+		  coroutine promise: LLVMType i32 align: 4.
 		  counter := b alloca: LLVMType i32 name: 'counter' align: 4.
 		  coroutine beginAllocatingWith: 'allocate' sizeType: LLVMType i64.
 		  b store: (LLVMValue i32: 0) to: counter align: 4.
-		  loop := function appendBlock: 'loop'.
-		  body := function appendBlock: 'body'.
-		  done := function appendBlock: 'done'.
 		  b
-			  br: loop;
-			  positionAtEnd: loop.
-		  value := b load: LLVMType i32 from: counter align: 4.
-		  b
-			  condBr: (b icmp: #slt lhs: value rhs: (function argumentAt: 1)) then: body else: done;
-			  positionAtEnd: body;
-			  store: value to: promise align: 4.
-		  coroutine suspend.
-		  b
-			  store: (b add: value and: (LLVMValue i32: 1)) to: counter align: 4;
-			  br: loop;
-			  positionAtEnd: done.
+			  while: [
+				  value := b load: LLVMType i32 from: counter align: 4.
+				  b icmp: #slt lhs: value rhs: (function argumentAt: 1) ]
+			  do: [
+				  coroutine yield: value.
+				  b store: (b add: value and: (LLVMValue i32: 1)) to: counter align: 4 ].
 		  coroutine
 			  finalSuspend;
 			  endFreeingWith: 'release' ]
@@ -150,6 +127,20 @@ LLVMCoroutineLoweringTest >> defineMain: aBlock [
 	^ self defineFunction: 'main' returning: LLVMType i32 parameters: {  } do: [ :b |
 		  aBlock value: b.
 		  b ret: (LLVMValue i32: 0) ]
+]
+
+{ #category : 'helpers - modules' }
+LLVMCoroutineLoweringTest >> defineSwap [
+	"ptr @swap(ptr cell, ptr handle): the cell holds the coroutine that waits. I put the current one there and answer the
+	other. swap:in:on: goes on with it."
+
+	self defineFunction: 'swap' returning: LLVMType ptr parameters: { LLVMType ptr. LLVMType ptr } do: [ :b :function |
+		| cell next |
+		cell := function argumentAt: 1.
+		next := b load: LLVMType ptr from: cell align: 8.
+		b
+			store: (function argumentAt: 2) to: cell align: 8;
+			ret: next ]
 ]
 
 { #category : 'helpers - modules' }
@@ -169,62 +160,53 @@ LLVMCoroutineLoweringTest >> defineTracingAllocator [
 ]
 
 { #category : 'helpers - tools' }
-LLVMCoroutineLoweringTest >> lower: irString [
-	"The module after the coroutine passes."
+LLVMCoroutineLoweringTest >> linesOf: aFunctionName in: irString [
+	"Without the first line and the last."
 
-	| lowered left |
-	self run: 'opt' with: '-passes=verify -disable-output ' , (self write: irString to: 'input.ll').
-	self run: 'opt' with: '-passes="' , self coroutinePasses , '" -S ' , (self write: irString to: 'input.ll') , ' -o lowered.ll'.
-	lowered := (directory / 'lowered.ll') contents.
-	left := lowered lines select: [ :each | (each includesSubstring: 'call ') and: [ each includesSubstring: '@llvm.coro.' ] ].
-	self assert: left isEmpty description: [ 'llvm.coro calls left: ' , left printString ].
+	| lines start |
+	lines := irString lines.
+	start := lines findFirst: [ :each | (each beginsWith: 'define ') and: [ each includesSubstring: '@' , aFunctionName , '(' ] ].
+	self assert: start > 0 description: 'No function ' , aFunctionName.
+	^ (lines allButFirst: start) copyUpTo: '}'
+]
+
+{ #category : 'helpers - tools' }
+LLVMCoroutineLoweringTest >> lowered [
+	"The module after the coroutine passes, which leave no llvm.coro call."
+
+	| lowered |
+	lowered := self loweredWith: toolchain coroutinePasses.
+	self assertNoCoroutineCallsIn: lowered after: toolchain coroutinePasses.
 	^ lowered
+]
+
+{ #category : 'helpers - tools' }
+LLVMCoroutineLoweringTest >> loweredWith: passes [
+
+	^ toolchain lower: module passes: passes
+]
+
+{ #category : 'helpers - tools' }
+LLVMCoroutineLoweringTest >> newToolchain [
+
+	^ LLVMToolchain new
 ]
 
 { #category : 'helpers - running' }
 LLVMCoroutineLoweringTest >> outputWithPasses: passes [
 	"The lines that the program prints, separated by spaces."
 
-	self run: 'opt' with: '-passes="' , passes , '" ' , (self write: module printIR to: 'input.ll') , ' -o program.bc'.
-	self run: 'llc' with: '-O2 -relocation-model=pic -filetype=obj program.bc -o program.o'.
-	self run: self compilerName with: 'program.o -o program'.
-	(directory / 'output.txt') ensureDelete.
-	self run: (directory / 'program') fullName with: '> output.txt'.
-	^ ' ' join: (directory / 'output.txt') contents lines
-]
-
-{ #category : 'helpers - running' }
-LLVMCoroutineLoweringTest >> pointerSize [
-
-	^ 8
+	toolchain missingToolsToRun ifNotNil: [ :text | self skip: text ].
+	^ ' ' join: (toolchain outputOf: module passes: passes) lines
 ]
 
 { #category : 'helpers - modules' }
 LLVMCoroutineLoweringTest >> print: aStringOrValue on: aBuilder [
-	"Emit a printf of a text or an i32."
+	"Print a text, or an i32, or an i1 as 0 or 1."
 
-	| isText name text |
-	isText := aStringOrValue isString.
-	text := isText ifTrue: [ aStringOrValue ] ifFalse: [ '%d' ].
-	name := 'text.' , (isText ifTrue: [ text select: #isAlphaNumeric ] ifFalse: [ 'i32' ]).
-	module
-		addRawGlobalLine: '@' , name , ' = private constant [' , (text size + 2) asString , ' x i8] c"' , text , '\0A\00"';
-		declareVariadicFunction: 'printf' returnType: LLVMType i32 paramTypes: { LLVMType ptr }.
-	aBuilder
-		callVariadic: 'printf'
-		fixedParamTypes: { LLVMType ptr }
-		returnType: LLVMType i32
-		args: { LLVMValue global: name type: LLVMType ptr } , (isText ifTrue: [ {  } ] ifFalse: [ { aStringOrValue } ])
-]
-
-{ #category : 'helpers - tools' }
-LLVMCoroutineLoweringTest >> run: aToolName with: arguments [
-	"Run a tool in the directory of this test and assert that it succeeds."
-
-	| tool status |
-	tool := self toolNamed: aToolName.
-	status := LibC uniqueInstance system: 'cd "' , directory fullName , '" && "' , tool , '" ' , arguments , ' 2>stderr.txt'.
-	self assert: status = 0 description: [ aToolName , ' ' , arguments , ' failed: ' , (directory / 'stderr.txt') contents ]
+	aStringOrValue isString
+		ifTrue: [ aBuilder printLine: aStringOrValue with: {  } ]
+		ifFalse: [ aBuilder printLine: '%d' with: { aStringOrValue } ]
 ]
 
 { #category : 'running' }
@@ -232,14 +214,21 @@ LLVMCoroutineLoweringTest >> setUp [
 
 	super setUp.
 	module := LLVMModule named: 'coroutines'.
-	directory := FileLocator temp / ('llvm_coroutine_test_' , UUID new asString36).
-	directory ensureCreateDirectory
+	toolchain := self newToolchain.
+	toolchain missingTools ifNotNil: [ :text | self skip: text ]
+]
+
+{ #category : 'helpers - modules' }
+LLVMCoroutineLoweringTest >> swap: aCoroutine in: cellValue on: aBuilder [
+	"The code between a save and its suspend that goes on with the coroutine in the cell."
+
+	^ [ aBuilder coroAwaitSuspendHandle: 'swap' awaiter: cellValue handle: aCoroutine handle ]
 ]
 
 { #category : 'running' }
 LLVMCoroutineLoweringTest >> tearDown [
 
-	directory ifNotNil: [ directory ensureDeleteAll ].
+	toolchain ifNotNil: [ toolchain release ].
 	super tearDown
 ]
 
@@ -261,9 +250,7 @@ LLVMCoroutineLoweringTest >> testAllocaOutsideOfTheFrame [
 			finalSuspend;
 			endFreeingWith: 'free' ].
 	self assert: (module printIR includesSubstring: '%outside = alloca i32, align 4, !coro.outside.frame !0').
-	resume := (self lower: module printIR) lines.
-	resume := resume allButFirst: (resume findFirst: [ :each | each includesSubstring: '@f.resume(ptr' ]).
-	resume := resume copyUpTo: '}'.
+	resume := self linesOf: 'f.resume' in: self lowered.
 	self assert: (resume anySatisfy: [ :each | each includesSubstring: '%outside = alloca i32' ]).
 	self deny: (resume anySatisfy: [ :each | each includesSubstring: '%inside = alloca i32' ])
 ]
@@ -277,9 +264,7 @@ LLVMCoroutineLoweringTest >> testAsyncContextAllocIsLeftToOtherPasses [
 		b
 			coroAsyncContextDealloc: (b coroAsyncContextAlloc: pointer with: (function argumentAt: 1));
 			retVoid ].
-	self run: 'opt' with: '-passes=verify -disable-output ' , (self write: module printIR to: 'input.ll').
-	self run: 'opt' with: '-passes="' , self coroutinePasses , '" -S input.ll -o lowered.ll'.
-	lowered := (directory / 'lowered.ll') contents.
+	lowered := self loweredWith: toolchain coroutinePasses.
 	self assert: (lowered includesSubstring: '= call ptr @llvm.coro.async.context.alloc(ptr @pointer, ptr %p1)').
 	self assert: (lowered includesSubstring: 'call void @llvm.coro.async.context.dealloc(ptr ')
 ]
@@ -318,7 +303,7 @@ LLVMCoroutineLoweringTest >> testAsyncCoroutineRuns [
 	self defineMain: [ :b |
 		| size context call |
 		size := b load: LLVMType i32 from: (b gepI8: pointer offset: 4) align: 4.
-		self print: (b zext: (b icmp: #ugt lhs: size rhs: (LLVMValue i32: 16)) to: LLVMType i32) on: b.
+		self print: (b icmp: #ugt lhs: size rhs: (LLVMValue i32: 16)) on: b.
 		module declareFunction: 'malloc' returnType: LLVMType ptr paramTypes: { LLVMType i64 }.
 		context := b call: 'malloc' returnType: LLVMType ptr args: { b zext: size to: LLVMType i64 }.
 		call := [ :target :value |
@@ -343,7 +328,7 @@ LLVMCoroutineLoweringTest >> testAsyncSizeReplaceCopiesTheFinalSize [
 	first := module addAsyncFunctionPointerNamed: 'first' for: 'main' contextSize: 16.
 	second := module addAsyncFunctionPointerNamed: 'second' for: 'main' contextSize: 48.
 	self defineMain: [ :b | b coroAsyncSizeReplace: first from: second ].
-	lowered := self lower: module printIR.
+	lowered := self lowered.
 	size := [ :name |
 	        (lowered lines detect: [ :each | each beginsWith: '@' , name , ' = ' ]) substrings: ' ' ].
 	self assert: ((size value: 'first') last: 3) equals: #( 'i32' '48' '}>' ).
@@ -359,11 +344,42 @@ LLVMCoroutineLoweringTest >> testAwaitSuspendVoidAndBool [
 		#( false true ) do: [ :answer |
 			handle := b call: 'asker' returnType: LLVMType ptr args: { LLVMValue i1: answer }.
 			b coroResume: handle.
-			self print: (b zext: (b coroDone: handle) to: LLVMType i32) on: b ].
+			self print: (b coroDone: handle) on: b ].
 		b coroResume: handle.
-		self print: (b zext: (b coroDone: handle) to: LLVMType i32) on: b.
+		self print: (b coroDone: handle) on: b.
 		b coroDestroy: handle ].
 	self assertOutput: 'tell ask ready 1 tell ask 0 ready 1'
+]
+
+{ #category : 'tests - switched-resume' }
+LLVMCoroutineLoweringTest >> testCleanupWithABranch [
+	"An owner destroys the coroutine inside of it, if there is one."
+
+	self defineFunction: 'owner' returning: LLVMType ptr parameters: { LLVMType ptr } do: [ :b :function |
+		| coroutine inner |
+		inner := function argumentAt: 1.
+		coroutine := LLVMCoroutine on: b.
+		coroutine
+			beginAllocatingWith: 'malloc' sizeType: LLVMType i64;
+			suspend;
+			finalSuspend;
+			endFreeingWith: 'free' after: [
+				| destroy next |
+				destroy := function appendBlock: 'destroy'.
+				next := function appendBlock: 'next'.
+				b
+					condBr: (b icmp: #ne lhs: inner rhs: LLVMValue nullPtr) then: destroy else: next;
+					positionAtEnd: destroy;
+					coroDestroy: inner;
+					br: next;
+					positionAtEnd: next.
+				self print: 'closed' on: b ] ].
+	self defineMain: [ :b |
+		| inner |
+		inner := b call: 'owner' returnType: LLVMType ptr args: { LLVMValue nullPtr }.
+		b coroDestroy: (b call: 'owner' returnType: LLVMType ptr args: { inner }).
+		self print: 'end' on: b ].
+	self assertOutput: 'closed closed end'
 ]
 
 { #category : 'tests - elision' }
@@ -376,7 +392,7 @@ LLVMCoroutineLoweringTest >> testCoroElideRemovesTheAllocation [
 		| handle |
 		handle := b call: 'generator' returnType: LLVMType ptr args: { LLVMValue i32: 3 }.
 		b coroResume: handle.
-		self print: (b load: LLVMType i32 from: (b coroPromise: handle align: 4) align: 4) on: b.
+		self print: (b load: LLVMType i32 fromPromiseOf: handle align: 4) on: b.
 		b coroDestroy: handle ].
 	self assert: (self outputWithPasses: 'coro-early,cgscc(coro-split,inline),coro-cleanup') equals: 'alloc 1 free'.
 	self
@@ -402,8 +418,7 @@ LLVMCoroutineLoweringTest >> testCustomAbiIsAcceptedUntilCoroSplit [
 			positionAtEnd: suspend;
 			coroEnd: nil unwind: false;
 			ret: handle ].
-	self run: 'opt' with: '-passes=coro-early,verify -S ' , (self write: module printIR to: 'input.ll') , ' -o lowered.ll'.
-	lowered := (directory / 'lowered.ll') contents.
+	lowered := self loweredWith: 'coro-early,verify'.
 	self assert: (lowered includesSubstring: '@llvm.coro.begin.custom.abi(token %id.0, ptr %p1, i32 0)')
 ]
 
@@ -421,11 +436,8 @@ LLVMCoroutineLoweringTest >> testDestroyBeforeTheEnd [
 			 positionAtEnd: loop.
 		 self print: 'step' on: b.
 		 coroutine suspend.
-		 b
-			 br: loop;
-			 positionAtEnd: coroutine cleanupBlock.
-		 self print: 'cleanup' on: b.
-		 coroutine endFreeingWith: 'release' ]) addAttribute: 'noinline'.
+		 b br: loop.
+		 coroutine endFreeingWith: 'release' after: [ self print: 'cleanup' on: b ] ]) addAttribute: 'noinline'.
 	self defineMain: [ :b |
 		| handle |
 		handle := b call: 'endless' returnType: LLVMType ptr args: {  }.
@@ -455,7 +467,7 @@ LLVMCoroutineLoweringTest >> testElideSafeCallPutsTheFrameIntoTheCaller [
 		inner := b callElideSafe: 'generator' args: { LLVMValue i32: 7 }.
 		coroutine suspend.
 		b coroResume: inner.
-		self print: (b load: LLVMType i32 from: (b coroPromise: inner align: 4) align: 4) on: b.
+		self print: (b load: LLVMType i32 fromPromiseOf: inner align: 4) on: b.
 		b coroDestroy: inner.
 		coroutine
 			finalSuspend;
@@ -480,6 +492,53 @@ LLVMCoroutineLoweringTest >> testExampleOfTheClassComment [
 	self assert: (parts size = 3 and: [ parts second beginsWith: 'smalltalk' ]) description: 'No example in the comment'.
 	module := LLVMCoroutine compiler evaluate: (parts second allButFirst: 'smalltalk' size).
 	self assertOutput: 'hi'
+]
+
+{ #category : 'tests - switched-resume' }
+LLVMCoroutineLoweringTest >> testFinalSuspendGoesOnWithAnotherCoroutine [
+	"The producer is done for the consumer, and not before its last transfer."
+
+	self defineSwap.
+	self defineFunction: 'producer' returning: LLVMType ptr parameters: { LLVMType ptr } do: [ :b :function |
+		| coroutine swap |
+		coroutine := LLVMCoroutine on: b.
+		swap := self swap: coroutine in: (function argumentAt: 1) on: b.
+		coroutine
+			beginAllocatingWith: 'malloc' sizeType: LLVMType i64;
+			suspend.
+		self print: 'first' on: b.
+		coroutine suspendAfterSave: swap.
+		self print: 'last' on: b.
+		coroutine
+			finalSuspendAfterSave: swap;
+			endFreeingWith: 'free' ].
+	self defineFunction: 'consumer' returning: LLVMType ptr parameters: { LLVMType ptr } do: [ :b :function |
+		| coroutine cell printDone |
+		cell := function argumentAt: 1.
+		coroutine := LLVMCoroutine on: b.
+		printDone := [
+		             self print: (b coroDone: (b load: LLVMType ptr from: cell align: 8)) on: b ].
+		coroutine
+			beginAllocatingWith: 'malloc' sizeType: LLVMType i64;
+			suspend.
+		printDone value.
+		coroutine suspendAfterSave: (self swap: coroutine in: cell on: b).
+		printDone value.
+		coroutine
+			finalSuspend;
+			endFreeingWith: 'free' ].
+	self defineMain: [ :b |
+		| cell producer consumer |
+		cell := b alloca: LLVMType ptr name: 'cell' align: 8.
+		producer := b call: 'producer' returnType: LLVMType ptr args: { cell }.
+		consumer := b call: 'consumer' returnType: LLVMType ptr args: { cell }.
+		b
+			store: consumer to: cell align: 8;
+			coroResume: producer;
+			coroDestroy: producer;
+			coroDestroy: consumer.
+		self print: 'end' on: b ].
+	self assertOutput: 'first 0 last 1 end'
 ]
 
 { #category : 'tests - switched-resume' }
@@ -514,7 +573,7 @@ LLVMCoroutineLoweringTest >> testFrameAlignment [
 			ret: handle ].
 	self defineMain: [ :b | b coroResume: (b call: 'aligned' returnType: LLVMType ptr args: {  }) ].
 	"Optimized, LLVM keeps the constant out of the frame."
-	self assertOutput: '64 42' optimized: self pointerSize printString , ' 42'
+	self assertOutput: '64 42' optimized: toolchain pointerSize printString , ' 42'
 ]
 
 { #category : 'tests - elision' }
@@ -542,7 +601,7 @@ LLVMCoroutineLoweringTest >> testGeneratorIsSplit [
 
 	| lowered |
 	self defineGenerator.
-	lowered := self lower: module printIR.
+	lowered := self lowered.
 	#( 'resume' 'destroy' 'cleanup' ) do: [ :each |
 		self assert: (lowered includesSubstring: 'define internal void @generator.' , each , '(ptr ') description: [ each ] ]
 ]
@@ -554,19 +613,33 @@ LLVMCoroutineLoweringTest >> testGeneratorRuns [
 	self defineGenerator.
 	self defineMain: [ :b |
 		| handle value |
-		value := [ self print: (b load: LLVMType i32 from: (b coroPromise: handle align: 4) align: 4) on: b ].
+		value := [ self print: (b load: LLVMType i32 fromPromiseOf: handle align: 4) on: b ].
 		handle := b call: 'generator' returnType: LLVMType ptr args: { LLVMValue i32: 3 }.
 		value value.
 		2 timesRepeat: [
 			b coroResume: handle.
 			value value ].
-		self print: (b zext: (b coroDone: handle) to: LLVMType i32) on: b.
+		self print: (b coroDone: handle) on: b.
 		b coroResume: handle.
-		self print: (b zext: (b coroDone: handle) to: LLVMType i32) on: b.
+		self print: (b coroDone: handle) on: b.
 		b coroDestroy: handle.
 		self print: 'end' on: b ].
 	"default<O2> sees the whole life of the coroutine and puts its frame on the stack of main."
 	self assertOutput: 'alloc 0 1 2 0 1 free end' optimized: '0 1 2 0 1 end'
+]
+
+{ #category : 'tests - helpers' }
+LLVMCoroutineLoweringTest >> testLinesOfAFunction [
+
+	| text |
+	text := String lf join: #( 'declare void @g()' 'define void @f.resume(ptr %0) {' '  ret void' '}' 'define ptr @f() {' 'entry:' '  ret ptr null' '}' ).
+	self assert: (self linesOf: 'f' in: text) equals: #( 'entry:' '  ret ptr null' ).
+	#( 'g' 'f.' ) do: [ :each |
+		self
+			should: [ self linesOf: each in: text ]
+			raise: TestFailure
+			whoseDescriptionIncludes: 'No function ' , each
+			description: 'not found, and no error' ]
 ]
 
 { #category : 'tests - switched-resume' }
@@ -578,23 +651,20 @@ LLVMCoroutineLoweringTest >> testNoopFrameRampAndSubfunction [
 		promise := coroutine promise: LLVMType ptr align: 8.
 		coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
 		b store: b coroFrame to: promise align: 8.
-		self print: (b zext: b coroIsInRamp to: LLVMType i32) on: b.
+		self print: b coroIsInRamp on: b.
 		coroutine suspend.
-		self print: (b zext: b coroIsInRamp to: LLVMType i32) on: b.
-		coroutine finalSuspend.
-		b positionAtEnd: coroutine cleanupBlock.
-		self print: 'cleanup' on: b.
-		coroutine endFreeingWith: 'free' ].
+		self print: b coroIsInRamp on: b.
+		coroutine
+			finalSuspend;
+			endFreeingWith: 'free' after: [ self print: 'cleanup' on: b ] ].
 	self defineMain: [ :b |
-		| handle promise isSame same call |
+		| handle promise isSame call |
 		b
 			coroResume: b coroNoop;
 			coroDestroy: b coroNoop.
 		handle := b call: 'co' returnType: LLVMType ptr args: {  }.
 		promise := b coroPromise: handle align: 8.
-		isSame := [ :pointer |
-		          same := b icmp: #eq lhs: pointer rhs: handle.
-		          self print: (b zext: same to: LLVMType i32) on: b ].
+		isSame := [ :pointer | self print: (b icmp: #eq lhs: pointer rhs: handle) on: b ].
 		isSame value: (b load: LLVMType ptr from: promise align: 8).
 		isSame value: (b coroHandleFromPromise: promise align: 8).
 		call := [ :index |
@@ -613,7 +683,7 @@ LLVMCoroutineLoweringTest >> testNoopFrameRampAndSubfunction [
 { #category : 'tests - attributes' }
 LLVMCoroutineLoweringTest >> testOnlyDestroyWhenComplete [
 
-	| define cleanups |
+	| define lowered cleanups |
 	define := [ :name :isMarked |
 	          self defineFunction: name returning: LLVMType ptr parameters: {  } do: [ :b :function |
 		          | coroutine early resume |
@@ -637,30 +707,22 @@ LLVMCoroutineLoweringTest >> testOnlyDestroyWhenComplete [
 	define value: 'marked' value: true.
 	define value: 'plain' value: false.
 	self deny: ((module functions detect: [ :each | each name = 'plain' ]) hasAttribute: 'coro_only_destroy_when_complete').
-	cleanups := (self lower: module printIR) lines.
+	lowered := self lowered.
 	cleanups := #( 'marked' 'plain' ) collect: [ :name |
-		            | start |
-		            start := cleanups findFirst: [ :each | each includesSubstring: '@' , name , '.destroy(ptr' ].
-		            ((cleanups allButFirst: start) copyUpTo: '}') anySatisfy: [ :each | each includesSubstring: '@printf' ] ].
+		            (self linesOf: name , '.destroy' in: lowered) anySatisfy: [ :each | each includesSubstring: '@printf' ] ].
 	self assert: cleanups equals: #( false true )
 ]
 
 { #category : 'tests - pipelines' }
 LLVMCoroutineLoweringTest >> testPipelinesOfTheBuildsLowerCoroutines [
 
-	| input |
 	self defineTracingAllocator.
 	self defineGenerator.
-	input := self write: module printIR to: 'input.ll'.
 	#( 'default<O0>' 'default<O1>' 'default<O2>' 'default<O3>' 'thinlto-pre-link<O3>,thinlto<O3>' ) do: [ :passes |
 		| lowered |
-		self run: 'opt' with: '-passes="' , passes , '" -S ' , input , ' -o lowered.ll'.
-		lowered := (directory / 'lowered.ll') contents.
-		self
-			assert: ((lowered includesSubstring: '@generator.resume(') and: [
-					 (lowered lines anySatisfy: [ :each |
-						  (each includesSubstring: 'call ') and: [ each includesSubstring: '@llvm.coro.' ] ]) not ])
-			description: 'Calls of llvm.coro left by ' , passes ]
+		lowered := self loweredWith: passes.
+		self assert: (lowered includesSubstring: '@generator.resume(') description: 'Not split by ' , passes.
+		self assertNoCoroutineCallsIn: lowered after: passes ]
 ]
 
 { #category : 'tests - switched-resume' }
@@ -674,8 +736,7 @@ LLVMCoroutineLoweringTest >> testPromiseWithALargeAlignment [
 		      coroutine := LLVMCoroutine on: b.
 		      promise := coroutine promise: LLVMType i32 align: 64.
 		      coroutine beginAllocatingAlignedWith: 'aligned_alloc' sizeType: LLVMType i64.
-		      b store: (function argumentAt: 1) to: promise align: 64.
-		      coroutine suspend.
+		      coroutine yield: (function argumentAt: 1).
 		      b store: (b add: (function argumentAt: 1) and: (LLVMValue i32: 1)) to: promise align: 64.
 		      coroutine
 			      finalSuspend;
@@ -759,10 +820,10 @@ LLVMCoroutineLoweringTest >> testRetconGeneratorRuns [
 			          returnType: pair
 			          paramTypes: types
 			          args: { buffer. LLVMValue i1: true. LLVMValue i32: 0 }.
-		self print: (b zext: (b icmp: #eq lhs: (b extractValue: answer index: 0) rhs: LLVMValue nullPtr) to: LLVMType i32) on: b ].
+		self print: (b icmp: #eq lhs: (b extractValue: answer index: 0) rhs: LLVMValue nullPtr) on: b ].
 	"With small pointers the frame can fit into the buffer, and only the alloca is allocated."
 	self
-		assertOutput: (self pointerSize = 8
+		assertOutput: (toolchain pointerSize = 8
 				 ifTrue: [ 'alloc alloc 1 11 111 unwind free free 1' ]
 				 ifFalse: [ 'alloc 1 11 111 unwind free 1' ])
 		optimized: 'alloc alloc 1 11 111 unwind free free 1'
@@ -816,37 +877,21 @@ LLVMCoroutineLoweringTest >> testRetconOnceRuns [
 { #category : 'tests - switched-resume' }
 LLVMCoroutineLoweringTest >> testSymmetricTransferDoesNotGrowTheStack [
 
-	"The cell holds the coroutine that waits. swap puts the current one there and answers the other."
-	self defineFunction: 'swap' returning: LLVMType ptr parameters: { LLVMType ptr. LLVMType ptr } do: [ :b :function |
-		| cell next |
-		cell := function argumentAt: 1.
-		next := b load: LLVMType ptr from: cell align: 8.
-		b
-			store: (function argumentAt: 2) to: cell align: 8;
-			ret: next ].
+	self defineSwap.
 	self defineFunction: 'player' returning: LLVMType ptr parameters: { LLVMType ptr } do: [ :b :function |
-		| coroutine counter loop body done count |
+		| coroutine counter count |
 		coroutine := LLVMCoroutine on: b.
 		counter := b alloca: LLVMType i32 name: 'counter' align: 4.
 		coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
 		b store: (LLVMValue i32: 0) to: counter align: 4.
 		coroutine suspend.
-		loop := function appendBlock: 'loop'.
-		body := function appendBlock: 'body'.
-		done := function appendBlock: 'done'.
 		b
-			br: loop;
-			positionAtEnd: loop.
-		count := b load: LLVMType i32 from: counter align: 4.
-		b
-			condBr: (b icmp: #slt lhs: count rhs: (LLVMValue i32: 500000)) then: body else: done;
-			positionAtEnd: body;
-			store: (b add: count and: (LLVMValue i32: 1)) to: counter align: 4.
-		coroutine suspendAfterSave: [
-			b coroAwaitSuspendHandle: 'swap' awaiter: (function argumentAt: 1) handle: coroutine handle ].
-		b
-			br: loop;
-			positionAtEnd: done.
+			while: [
+				count := b load: LLVMType i32 from: counter align: 4.
+				b icmp: #slt lhs: count rhs: (LLVMValue i32: 500000) ]
+			do: [
+				b store: (b add: count and: (LLVMValue i32: 1)) to: counter align: 4.
+				coroutine suspendAfterSave: (self swap: coroutine in: (function argumentAt: 1) on: b) ].
 		self print: count on: b.
 		coroutine
 			finalSuspend;
@@ -880,9 +925,9 @@ LLVMCoroutineLoweringTest >> testUnwindingEndMarksTheCoroutineDone [
 		b
 			condBr: (function argumentAt: 1) then: unwind else: normal;
 			positionAtEnd: unwind.
-		self print: (b zext: (b coroDone: coroutine handle) to: LLVMType i32) on: b.
+		self print: (b coroDone: coroutine handle) on: b.
 		b coroEnd: coroutine handle unwind: true.
-		self print: (b zext: (b coroDone: coroutine handle) to: LLVMType i32) on: b.
+		self print: (b coroDone: coroutine handle) on: b.
 		module declareFunction: 'exit' returnType: LLVMType void paramTypes: { LLVMType i32 }.
 		b
 			call: 'exit' returnType: LLVMType void args: { LLVMValue i32: 0 };
@@ -895,27 +940,4 @@ LLVMCoroutineLoweringTest >> testUnwindingEndMarksTheCoroutineDone [
 		b coroResume: (b call: 'thrower' returnType: LLVMType ptr args: { LLVMValue i1: true }).
 		self print: 'not reached' on: b ].
 	self assertOutput: '0 1'
-]
-
-{ #category : 'helpers - tools' }
-LLVMCoroutineLoweringTest >> toolNamed: aToolName [
-	"A path, or the environment variable LLVMIR_<TOOL>, then the PATH, then the LLVM in the home directory."
-
-	| candidates |
-	(aToolName includes: $/) ifTrue: [ ^ aToolName ].
-	candidates := OrderedCollection new.
-	OSEnvironment current at: 'LLVMIR_' , aToolName asUppercase ifPresent: [ :path | candidates add: path asFileReference ].
-	((OSEnvironment current at: 'PATH' ifAbsent: [ '' ]) splitOn: $:) do: [ :each |
-		each ifNotEmpty: [ candidates add: each asFileReference / aToolName ] ].
-	OSEnvironment current at: 'HOME' ifPresent: [ :home |
-		candidates add: home asFileReference / '.local' / 'opt' / 'llvm-23.1.7' / 'bin' / aToolName ].
-	^ (candidates detect: [ :each | each isFile ] ifNone: [ self skip: 'opt/llc not available on PATH: no ' , aToolName ]) fullName
-]
-
-{ #category : 'helpers - tools' }
-LLVMCoroutineLoweringTest >> write: aString to: aFileName [
-
-	(directory / aFileName) ensureDelete.
-	(directory / aFileName) writeStreamDo: [ :stream | stream nextPutAll: aString ].
-	^ aFileName
 ]

@@ -1299,6 +1299,31 @@ LLVMIRBuilder >> launderInvariantGroupOop: oopI64Value [
 	^ self ptrToInt: launderedPtr type: LLVMType i64
 ]
 
+{ #category : 'coroutines - handles' }
+LLVMIRBuilder >> load: anLLVMType fromPromiseOf: handleValue align: alignInteger [
+	"The value in the promise of a suspended coroutine. Type and alignment have to be those of its
+	LLVMCoroutine>>promise:align:, which nobody checks."
+
+	^ self load: anLLVMType from: (self coroPromise: handleValue align: alignInteger) align: alignInteger
+]
+
+{ #category : 'calls' }
+LLVMIRBuilder >> printLine: aFormat with: aCollection [
+	"Emit a printf of the format and a line end. The values are i32, or i1 that show as 0 or 1, with a %d for each."
+
+	| letters text values |
+	letters := aFormat select: [ :each | each isAlphaNumeric and: [ each asInteger < 128 ] ].
+	text := self currentModule globalText: aFormat , String lf named: 'text.' , letters.
+	values := aCollection collect: [ :each |
+		          each type = LLVMType i1 ifTrue: [ self zext: each to: LLVMType i32 ] ifFalse: [ each ] ].
+	self currentModule declareVariadicFunction: 'printf' returnType: LLVMType i32 paramTypes: { LLVMType ptr }.
+	self
+		callVariadic: 'printf'
+		fixedParamTypes: { LLVMType ptr }
+		returnType: LLVMType i32
+		args: { text } , values
+]
+
 { #category : 'intrinsics' }
 LLVMIRBuilder >> stripInvariantGroupPtr: ptrValue [
 	"Emit `@llvm.strip.invariant.group.p0(ptr)` for pointer identity comparisons when Spur64 header invariant groups are active."
@@ -3569,6 +3594,27 @@ LLVMIRBuilder >> vectorReduceFAdd: vecValue start: startScalarValue [
 				  startVal.
 				  vecValue }
 		  name: 'vrfadd'
+]
+
+{ #category : 'control flow - structured' }
+LLVMIRBuilder >> while: conditionBlock do: bodyBlock [
+	"Emit a loop and go on behind it. conditionBlock emits the test before each round and answers its i1. Both blocks may
+	emit basic blocks of their own. There are no phis: what changes from round to round is in memory."
+
+	| function loop body done |
+	function := self currentFunction.
+	loop := function appendBlock: 'loop'.
+	body := function appendBlock: 'body'.
+	done := function appendBlock: 'done'.
+	self
+		br: loop;
+		positionAtEnd: loop;
+		condBr: conditionBlock value then: body else: done;
+		positionAtEnd: body.
+	bodyBlock value.
+	self
+		br: loop;
+		positionAtEnd: done
 ]
 
 { #category : 'intrinsics' }
