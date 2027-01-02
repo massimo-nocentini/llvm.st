@@ -142,7 +142,7 @@ LLVMAOTFastLoopEmitter >> isDictionaryAssociationsDoCandidate [
 	innerCb := m literalAt: 1.
 	((innerCb respondsTo: #isCompiledBlock) and: [ innerCb isCompiledBlock ]) ifFalse: [ ^ false ].
 	(innerCb numArgs = 1 and: [ innerCb numTemps = 2 and: [ innerCb primitive = 0 ] ]) ifFalse: [ ^ false ].
-	(self bytecodesOfCompiledCode: innerCb) = self class dictionaryAssociationsDoInnerBlockBytecodes ifFalse: [
+	(LLVMSistaDecoder bytecodesOf: innerCb) = self class dictionaryAssociationsDoInnerBlockBytecodes ifFalse: [
 		^ false ].
 	^ true
 ]
@@ -161,7 +161,7 @@ LLVMAOTFastLoopEmitter >> isDictionaryKeysAndValuesDoCandidate [
 	innerCb := m literalAt: 1.
 	((innerCb respondsTo: #isCompiledBlock) and: [ innerCb isCompiledBlock ]) ifFalse: [ ^ false ].
 	(innerCb numArgs = 1 and: [ innerCb numTemps = 2 and: [ innerCb primitive = 0 ] ]) ifFalse: [ ^ false ].
-	(self bytecodesOfCompiledCode: innerCb) = self class dictionaryKeysAndValuesDoInnerBlockBytecodes ifFalse: [
+	(LLVMSistaDecoder bytecodesOf: innerCb) = self class dictionaryKeysAndValuesDoInnerBlockBytecodes ifFalse: [
 		^ false ].
 	(innerCb numLiterals >= 2 and: [
 		 (innerCb literalAt: 1) == #key and: [ (innerCb literalAt: 2) == #value:value: ] ]) ifFalse: [
@@ -182,7 +182,7 @@ LLVMAOTFastLoopEmitter >> isInjectIntoCandidate [
 	innerCb := m literalAt: 1.
 	((innerCb respondsTo: #isCompiledBlock) and: [ innerCb isCompiledBlock ]) ifFalse: [ ^ false ].
 	(innerCb numArgs = 1 and: [ innerCb numTemps = 3 and: [ innerCb primitive = 0 ] ]) ifFalse: [ ^ false ].
-	(self bytecodesOfCompiledCode: innerCb) = self class injectIntoInnerBlockBytecodes ifFalse: [ ^ false ].
+	(LLVMSistaDecoder bytecodesOf: innerCb) = self class injectIntoInnerBlockBytecodes ifFalse: [ ^ false ].
 	(innerCb numLiterals >= 1 and: [ (innerCb literalAt: 1) == #value:value: ]) ifFalse: [ ^ false ].
 	^ true
 ]
@@ -247,18 +247,6 @@ LLVMAOTFastLoopEmitter >> tryEmitEntryFastLoopFallbackTo: pc0Block [
 		matchedPattern := #dictionaryKeysAndValuesDo.
 		^ self emitDictionaryKeysAndValuesDoFastLoopFallbackTo: pc0Block ].
 	^ nil
-]
-
-{ #category : 'private - helpers' }
-LLVMAOTFastLoopEmitter >> bytecodesOfCompiledCode: aCompiledCode [
-
-	| s e bytes |
-	s := aCompiledCode initialPC.
-	e := aCompiledCode endPC.
-	e < s ifTrue: [ ^ ByteArray new ].
-	bytes := ByteArray new: e - s + 1.
-	s to: e do: [ :idx | bytes at: idx - s + 1 put: (aCompiledCode at: idx) ].
-	^ bytes
 ]
 
 { #category : 'private - helpers' }

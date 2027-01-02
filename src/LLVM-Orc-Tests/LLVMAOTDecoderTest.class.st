@@ -24,6 +24,16 @@ LLVMAOTDecoderTest >> testSuccessorPcs [
 ]
 
 { #category : 'tests' }
+LLVMAOTDecoderTest >> testBytecodesOfAMethod [
+	"No header, no literals and no trailer, but the primitive call (248) belongs to them."
+
+	self assert: (LLVMSistaDecoder bytecodesOf: Object >> #yourself) equals: #[ 248 0 1 88 ].
+	self
+		assert: (LLVMSistaDecoder bytecodesOf: Magnitude >> #min:)
+		equals: #[ 76 64 98 193 76 176 64 92 ]
+]
+
+{ #category : 'tests' }
 LLVMAOTDecoderTest >> testNumArgsOfEverySend [
 	"Literal sends, special selector sends and super sends all tell their argument count."
 

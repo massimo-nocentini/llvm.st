@@ -80,19 +80,6 @@ Class {
 }
 
 { #category : 'lowering' }
-LLVMAOTSliceLowering class >> extractSnapshotBytecodesFrom: aCompiledMethod [
-
-	| start end len bytes |
-	start := aCompiledMethod initialPC.
-	end := aCompiledMethod endPC.
-	end < start ifTrue: [ ^ #[  ] ].
-	len := end - start + 1.
-	bytes := ByteArray new: len.
-	start to: end do: [ :i | bytes at: i - start + 1 put: (aCompiledMethod basicAt: i) ].
-	^ bytes
-]
-
-{ #category : 'lowering' }
 LLVMAOTSliceLowering class >> isInlinedCalleeSnapshotCurrent: aSnapshotArray [
 
 	| cm |
@@ -100,7 +87,7 @@ LLVMAOTSliceLowering class >> isInlinedCalleeSnapshotCurrent: aSnapshotArray [
 	cm := self methodFromInlinedCalleeSnapshot: aSnapshotArray.
 	(cm notNil and: [ cm isCompiledMethod ]) ifFalse: [ ^ false ].
 	cm header = (aSnapshotArray at: 2) ifFalse: [ ^ false ].
-	(self extractSnapshotBytecodesFrom: cm) = (aSnapshotArray at: 3) ifFalse: [ ^ false ].
+	(LLVMSistaDecoder bytecodesOf: cm) = (aSnapshotArray at: 3) ifFalse: [ ^ false ].
 	^ (LLVMAOTRuntimeABI literalHashForMethod: cm) = (aSnapshotArray at: 4)
 ]
 
@@ -121,7 +108,7 @@ LLVMAOTSliceLowering class >> snapshotForInlinedCallee: aCompiledMethod [
 	^ {
 		  (WeakArray with: aCompiledMethod).
 		  aCompiledMethod header.
-		  (self extractSnapshotBytecodesFrom: aCompiledMethod).
+		  (LLVMSistaDecoder bytecodesOf: aCompiledMethod).
 		  (LLVMAOTRuntimeABI literalHashForMethod: aCompiledMethod) }
 ]
 
@@ -1816,7 +1803,6 @@ LLVMAOTSliceLowering >> validateMethod [
 			numArgs := method numArgs.
 			numTemps := method numTemps ]
 		ifFalse: [
-			| start end |
 			method isCompiledMethod ifFalse: [
 				LLVMOrcUnsupportedMethod signalFor: method reason: 'Target is not a CompiledMethod' ].
 			(method respondsTo: #isCompiledBlock) ifTrue: [
@@ -1839,12 +1825,9 @@ LLVMAOTSliceLowering >> validateMethod [
 			bcStart ~= (method initialPC + 7) ifTrue: [
 				LLVMOrcUnsupportedMethod signalFor: method reason: 'Method header bcStart mismatch' ].
 
-			start := method initialPC.
-			end := method endPC.
-			(end < start or: [ end - start + 1 > 1024 ]) ifTrue: [
+			bytecodes := LLVMSistaDecoder bytecodesOf: method.
+			(bytecodes size between: 1 and: 1024) ifFalse: [
 				LLVMOrcUnsupportedMethod signalFor: method reason: 'Bytecode length outside 1..1024' ].
-			bytecodes := ByteArray new: end - start + 1.
-			start to: end do: [ :i | bytecodes at: i - start + 1 put: (method at: i) ].
 
 			fnv1a64 := LLVMAOTRuntimeABI fnv1a64ForHeaderOop: headerOop bytecodes: bytecodes.
 			fnv1a64Hex := LLVMAOTRuntimeABI hex64: fnv1a64.

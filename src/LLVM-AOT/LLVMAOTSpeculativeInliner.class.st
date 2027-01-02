@@ -60,15 +60,11 @@ LLVMAOTSpeculativeInliner class >> emitStandaloneLeafBodyFor: calleeMethod onBui
 
 { #category : 'eligibility' }
 LLVMAOTSpeculativeInliner class >> extractBytecodesFrom: aCompiledMethod [
+	"nil when the method is too long for Pass 3."
 
-	| start end bcLen bytes |
-	start := aCompiledMethod initialPC.
-	end := aCompiledMethod endPC.
-	bcLen := end - start + 1.
-	(bcLen < 1 or: [ bcLen > 1024 ]) ifTrue: [ ^ nil ].
-	bytes := ByteArray new: bcLen.
-	start to: end do: [ :i | bytes at: i - start + 1 put: (aCompiledMethod at: i) ].
-	^ bytes
+	| bytes |
+	bytes := LLVMSistaDecoder bytecodesOf: aCompiledMethod.
+	^ (bytes size between: 1 and: 1024) ifTrue: [ bytes ]
 ]
 
 { #category : 'eligibility' }

@@ -591,20 +591,7 @@ LLVMAOTProfileCompiler >> bytecodesOfMethodOrSpec: aMethodOrSpec [
 
 	(aMethodOrSpec isKindOf: LLVMAOTMethodSpec) ifTrue: [
 		^ aMethodOrSpec bytecodes ].
-	^ self extractBytecodesFromMethod: aMethodOrSpec
-]
-
-{ #category : 'private - helpers' }
-LLVMAOTProfileCompiler >> extractBytecodesFromMethod: aCompiledMethod [
-
-	| start end bc |
-	start := aCompiledMethod initialPC.
-	end := aCompiledMethod endPC.
-	end < start ifTrue: [ ^ #[  ] ].
-	bc := ByteArray new: end - start + 1.
-	start to: end do: [ :i |
-		bc at: i - start + 1 put: (aCompiledMethod at: i) ].
-	^ bc
+	^ LLVMSistaDecoder bytecodesOf: aMethodOrSpec
 ]
 
 { #category : 'private - resolution' }

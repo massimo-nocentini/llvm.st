@@ -24,6 +24,17 @@ Class {
 	#package : 'LLVM-AOT'
 }
 
+{ #category : 'decoding' }
+LLVMSistaDecoder class >> bytecodesOf: aCompiledCode [
+
+	| start size |
+	start := aCompiledCode initialPC.
+	size := aCompiledCode endPC - start + 1 max: 0.
+	^ (ByteArray new: size)
+		  replaceFrom: 1 to: size with: aCompiledCode startingAt: start;
+		  yourself
+]
+
 { #category : 'instance creation' }
 LLVMSistaDecoder class >> decodeBytecodes: aByteArray [
 
@@ -36,35 +47,15 @@ LLVMSistaDecoder class >> decodeBytecodes: aByteArray [
 LLVMSistaDecoder class >> decodeInstructionsOnlyForMethod: aCompiledMethod [
 	"Decode raw SistaV1 instructions without CFG/stack-depth rejection (for X-Ray inspection of ineligible/primitive methods)."
 
-	| start end bytes |
-	start := aCompiledMethod initialPC.
-	end := aCompiledMethod endPC.
-	bytes := end < start
-		         ifTrue: [ ByteArray new ]
-		         ifFalse: [
-			         | ba |
-			         ba := ByteArray new: end - start + 1.
-			         start to: end do: [ :i | ba at: i - start + 1 put: (aCompiledMethod at: i) ].
-			         ba ].
 	^ self new
-		  decodeInstructionsOnlyFromBytecodes: bytes;
+		  decodeInstructionsOnlyFromBytecodes: (self bytecodesOf: aCompiledMethod);
 		  yourself
 ]
 
 { #category : 'instance creation' }
 LLVMSistaDecoder class >> decodeMethod: aCompiledMethod [
 
-	| start end bytes |
-	start := aCompiledMethod initialPC.
-	end := aCompiledMethod endPC.
-	bytes := end < start
-		         ifTrue: [ ByteArray new ]
-		         ifFalse: [
-			         | ba |
-			         ba := ByteArray new: end - start + 1.
-			         start to: end do: [ :i | ba at: i - start + 1 put: (aCompiledMethod at: i) ].
-			         ba ].
-	^ self decodeBytecodes: bytes
+	^ self decodeBytecodes: (self bytecodesOf: aCompiledMethod)
 ]
 
 { #category : 'constants' }
