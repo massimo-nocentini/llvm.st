@@ -663,6 +663,40 @@ LLVMCoroutineLoweringTest >> testPipelinesOfTheBuildsLowerCoroutines [
 			description: 'Calls of llvm.coro left by ' , passes ]
 ]
 
+{ #category : 'tests - switched-resume' }
+LLVMCoroutineLoweringTest >> testPromiseWithALargeAlignment [
+	"Main cannot look into the coroutine, so it computes the remainder from the address that the allocator gave. There are
+	two coroutines because one alone can be aligned by chance."
+
+	| co |
+	co := self defineFunction: 'aligned' returning: LLVMType ptr parameters: { LLVMType i32 } do: [ :b :function |
+		      | coroutine promise |
+		      coroutine := LLVMCoroutine on: b.
+		      promise := coroutine promise: LLVMType i32 align: 64.
+		      coroutine beginAllocatingAlignedWith: 'aligned_alloc' sizeType: LLVMType i64.
+		      b store: (function argumentAt: 1) to: promise align: 64.
+		      coroutine suspend.
+		      b store: (b add: (function argumentAt: 1) and: (LLVMValue i32: 1)) to: promise align: 64.
+		      coroutine
+			      finalSuspend;
+			      endFreeingWith: 'free' ].
+	co addAttribute: 'noinline'.
+	self defineMain: [ :b |
+		| handles promises |
+		handles := #( 3 5 ) collect: [ :each | b call: 'aligned' returnType: LLVMType ptr args: { LLVMValue i32: each } ].
+		promises := handles collect: [ :each | b coroPromise: each align: 64 ].
+		promises do: [ :each |
+			| address |
+			address := b ptrToInt: each type: LLVMType i64.
+			self print: (b trunc: (b and: address and: (LLVMValue i64: 63)) to: LLVMType i32) on: b ].
+		handles with: promises do: [ :handle :promise |
+			self print: (b load: LLVMType i32 from: promise align: 64) on: b.
+			b coroResume: handle.
+			self print: (b load: LLVMType i32 from: promise align: 64) on: b.
+			b coroDestroy: handle ] ].
+	self assertOutput: '0 0 3 4 5 6'
+]
+
 { #category : 'tests - returned continuation' }
 LLVMCoroutineLoweringTest >> testRetconGeneratorRuns [
 

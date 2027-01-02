@@ -34,6 +34,8 @@ b ret: (LLVMValue i32: 0).
 module
 ```
 
+The frame has the alignment that its variables need, and the values that live across a suspend. `beginAllocatingWith:sizeType:` is for functions like malloc, which give a fixed alignment. Where the frame needs more, as for the wide vectors of AVX, use `beginAllocatingAlignedWith:sizeType:` with a function like aligned_alloc.
+
 `opt -O2` lowers coroutines like everything else. Alone their passes are `-passes=""coro-early,cgscc(coro-split),coro-cleanup""`, with coro-elide and coro-annotation-elide to avoid allocations. `LLVMCoroutineLoweringTest` has programs for all ABIs, `LLVMCoroutineWasmTest` runs them as WebAssembly.
 
 These are all intrinsics for coroutines of LLVM 23.1.7. The builder checks the arguments where LLVM only crashes or stops. The attributes presplitcoroutine, coro_only_destroy_when_complete and coro_elide_safe come from the coroId... messages, `destroyOnlyWhenComplete` and `LLVMIRBuilder>>callElideSafe:args:`, the metadata coro.outside.frame from `LLVMIRBuilder>>coroAllocaOutsideFrame:name:align:`.
@@ -85,6 +87,7 @@ Class {
 	#instVars : [
 		'builder',
 		'promise',
+		'promiseAlign',
 		'id',
 		'handle',
 		'cleanupBlock',
@@ -104,17 +107,47 @@ LLVMCoroutine class >> on: anLLVMIRBuilder [
 ]
 
 { #category : 'private' }
+LLVMCoroutine >> allocateWith: allocatorName args: args [
+
+	builder currentModule
+		declareFunction: allocatorName
+		returnType: LLVMType ptr
+		paramTypes: (args collect: [ :each | each type ]).
+	^ builder call: allocatorName returnType: LLVMType ptr args: args name: 'frame'
+]
+
+{ #category : 'private' }
 LLVMCoroutine >> append: aLabel [
 
 	^ builder currentFunction appendBlock: aLabel
 ]
 
 { #category : 'building' }
-LLVMCoroutine >> beginAllocatingWith: allocatorName sizeType: anIntegerType [
-	"Emit the start and answer the handle. The allocator is a function ptr (size), the size an i32 or i64 as its parameter."
+LLVMCoroutine >> beginAllocatingAlignedWith: allocatorName sizeType: anIntegerType [
+	"As beginAllocatingWith:sizeType:, for an allocator ptr (alignment, size) like aligned_alloc, with both as i32 or i64. It
+	gets the alignment that the frame needs, whatever lives there. The function given to endFreeingWith: has to accept its
+	memory, as free does for aligned_alloc."
 
-	| needed entry allocBlock beginBlock size memory frame |
-	id := builder coroIdAlign: 0 promise: promise.
+	"The promise is all that is known about the alignment here."
+	^ self beginWithAlign: (promiseAlign ifNil: [ 1 ]) sizeType: anIntegerType allocating: [ :size |
+		  self allocateWith: allocatorName args: { builder coroAlign: anIntegerType. size } ]
+]
+
+{ #category : 'building' }
+LLVMCoroutine >> beginAllocatingWith: allocatorName sizeType: anIntegerType [
+	"Emit the start and answer the handle. The allocator is a function ptr (size), the size an i32 or i64 as its parameter.
+	Its memory must have the alignment that the frame needs, which is the largest of all variables and values that live
+	there and not only that of the promise: see beginAllocatingAlignedWith:sizeType:."
+
+	^ self beginWithAlign: 0 sizeType: anIntegerType allocating: [ :size | self allocateWith: allocatorName args: { size } ]
+]
+
+{ #category : 'private' }
+LLVMCoroutine >> beginWithAlign: alignInteger sizeType: anIntegerType allocating: aBlock [
+	"alignInteger is what coro.id promises about the memory that aBlock answers for a size."
+
+	| needed entry allocBlock beginBlock memory frame |
+	id := builder coroIdAlign: alignInteger promise: promise.
 	needed := builder coroAlloc: id.
 	entry := builder currentBlock.
 	allocBlock := self append: 'coro.alloc'.
@@ -122,9 +155,7 @@ LLVMCoroutine >> beginAllocatingWith: allocatorName sizeType: anIntegerType [
 	builder
 		condBr: needed then: allocBlock else: beginBlock;
 		positionAtEnd: allocBlock.
-	size := builder coroSize: anIntegerType.
-	builder currentModule declareFunction: allocatorName returnType: LLVMType ptr paramTypes: { anIntegerType }.
-	memory := builder call: allocatorName returnType: LLVMType ptr args: { size } name: 'frame'.
+	memory := aBlock value: (builder coroSize: anIntegerType).
 	builder
 		br: beginBlock;
 		positionAtEnd: beginBlock.
@@ -206,8 +237,9 @@ LLVMCoroutine >> id [
 
 { #category : 'building' }
 LLVMCoroutine >> promise: anLLVMType align: alignInteger [
-	"Emit the alloca of the promise and answer its address. It comes before beginAllocatingWith:sizeType:."
+	"Emit the alloca of the promise and answer its address. It comes before the message that begins the coroutine."
 
+	promiseAlign := alignInteger.
 	^ promise := builder alloca: anLLVMType name: 'promise' align: alignInteger
 ]
 
