@@ -20,13 +20,20 @@ LLVMCoroutineWasmTest class >> shouldInheritSelectors [
 ]
 
 { #category : 'helpers - running' }
-LLVMCoroutineWasmTest >> outputWithPasses: passes [
-	"The lines that the program prints, separated by spaces."
+LLVMCoroutineWasmTest >> compile: passes to: aFileType [
+	"Lower the module and make program.o of it."
 
 	| target |
 	target := ' -mtriple=wasm32-unknown-unknown -mattr=' , features , ' '.
 	self run: 'opt' with: '-passes="' , passes , '"' , target , (self write: module printIR to: 'input.ll') , ' -o program.bc'.
-	self run: 'llc' with: '-O2 -filetype=obj' , target , 'program.bc -o program.o'.
+	self run: 'llc' with: '-O2 -filetype=' , aFileType , target , 'program.bc -o program.o'
+]
+
+{ #category : 'helpers - running' }
+LLVMCoroutineWasmTest >> outputWithPasses: passes [
+	"The lines that the program prints, separated by spaces."
+
+	self compile: passes to: 'obj'.
 	self run: 'wasm-ld' with: '--no-entry --export=main --export=__heap_base --allow-undefined program.o -o program.wasm'.
 	(directory / 'output.txt') ensureDelete.
 	self run: 'node' with: (self write: self script to: 'run.js') , ' > output.txt'.
@@ -84,6 +91,38 @@ LLVMCoroutineWasmTest >> setUp [
 	self run: 'llc' with: '--version > targets.txt'.
 	((directory / 'targets.txt') contents includesSubstring: 'wasm32') ifFalse: [
 		self skip: 'WebAssembly tools not available: llc has no target wasm32' ]
+]
+
+{ #category : 'tests - tail calls' }
+LLVMCoroutineWasmTest >> testAsyncSuspendIsATailCall [
+
+	| pointer |
+	self defineAsyncParts.
+	module declareFunction: 'send' callingConv: 'swifttailcc' returnType: LLVMType void paramTypes: { LLVMType ptr. LLVMType ptr } attributes: nil.
+	pointer := module addAsyncFunctionPointerNamed: 'worker.pointer' for: 'worker' contextSize: 16.
+	(self defineFunction: 'worker' returning: LLVMType void parameters: { LLVMType ptr } do: [ :b :function |
+		 | handle resume |
+		 function callingConv: 'swifttailcc'.
+		 handle := b
+			           coroBegin: (b coroIdAsync: (function argumentAt: 1) align: 16 functionPointer: pointer size: 16)
+			           memory: nil.
+		 resume := b coroAsyncResume.
+		 b
+			 coroSuspendAsync: resume
+			 projection: 'identity'
+			 tailCall: 'send'
+			 args: { resume. function argumentAt: 1 }
+			 resumedWith: { LLVMType ptr }
+			 contextIndex: 0;
+			 coroEndAsync: handle unwind: false;
+			 unreachable ]).
+	#( '+tail-call' '-tail-call' ) with: #( true false ) do: [ :each :isTailCall |
+		| calls |
+		features := each.
+		self compile: self coroutinePasses to: 'asm'.
+		calls := (directory / 'program.o') contents lines collect: [ :line | line substrings ] thenSelect: [ :words |
+			         words size = 2 and: [ words last = 'send' and: [ words first endsWith: 'call' ] ] ].
+		self assert: calls asArray equals: { { (isTailCall ifTrue: [ 'return_call' ] ifFalse: [ 'call' ]). 'send' } } ]
 ]
 
 { #category : 'tests - switched-resume' }
