@@ -296,11 +296,26 @@ LLVMIRBuilder >> coroDone: handleValue [
 		  name: 'done'
 ]
 
+{ #category : 'coroutines - returned continuation' }
+LLVMIRBuilder >> coroEnd: handleOrNil results: resultsToken [
+	"Emit `@llvm.coro.end` of a coroutine with coroIdRetconOnce:...; the token comes from coroEndResults:. What follows is
+	unreachable."
+
+	self coroCheckToken: resultsToken from: #( 'llvm.coro.end.results' ) for: 'llvm.coro.end'.
+	^ self coroEnd: handleOrNil unwind: false resultsToken: resultsToken
+]
+
 { #category : 'coroutines - switched-resume' }
 LLVMIRBuilder >> coroEnd: handleOrNil unwind: aBoolean [
 	"Emit `@llvm.coro.end`, where the coroutine returns to the one who resumed it. What follows runs only in the first call
-	of a switched-resume coroutine. CoroEarly replaces a missing handle. aBoolean is true in a block that unwinds."
+	of a switched-resume coroutine, and is unreachable in the others unless aBoolean is true, which stands for a block that
+	unwinds. CoroEarly replaces a missing handle."
 
+	(aBoolean = false and: [ self coroHasCall: 'llvm.coro.id.retcon.once(' with: '' ]) ifTrue: [
+		self currentFunction coroutinePrototype ifNotNil: [ :prototype |
+			prototype returnType isVoid ifFalse: [
+				self error: 'The continuation of ' , self currentFunction name , ' must return ' , prototype returnType irString
+					, ': use coroEnd:results:' ] ] ].
 	^ self coroEnd: handleOrNil unwind: aBoolean resultsToken: LLVMValue noneToken
 ]
 
@@ -323,6 +338,19 @@ LLVMIRBuilder >> coroEnd: handleOrNil unwind: aBoolean resultsToken: aToken [
 				  (LLVMValue i1: aBoolean).
 				  aToken }
 		  name: ''
+]
+
+{ #category : 'coroutines - returned continuation' }
+LLVMIRBuilder >> coroEndResults: valuesArray [
+	"Emit `@llvm.coro.end.results` and answer its token for coroEnd:results:. The values are what the prototype returns,
+	the fields one by one when that is a struct."
+
+	| name |
+	name := 'llvm.coro.end.results'.
+	self coroCheckIn: #( 'llvm.coro.id.retcon.once' ) for: name.
+	self currentFunction coroutinePrototype ifNotNil: [ :prototype |
+		self coroCheckValues: valuesArray types: (self coroFieldsOf: prototype returnType) for: name ].
+	^ self callVariadicIntrinsic: name fixedParamTypes: {  } returnType: LLVMType token args: valuesArray name: 'results'
 ]
 
 { #category : 'private - coroutines' }

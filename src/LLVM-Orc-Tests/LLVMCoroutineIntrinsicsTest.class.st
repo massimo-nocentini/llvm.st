@@ -224,6 +224,26 @@ LLVMCoroutineIntrinsicsTest >> testCoroEnd [
 	self should: [ builder coroEnd: id unwind: true ] refuseWith: 'llvm.coro.end needs a ptr, got token %id.0'
 ]
 
+{ #category : 'tests - returned continuation' }
+LLVMCoroutineIntrinsicsTest >> testCoroEndResults [
+
+	| results |
+	self should: [ builder coroEndResults: {  } ] refuseWith: 'llvm.coro.end.results needs a llvm.coro.id.retcon.once'.
+	self beginRetconFunctionReturning: LLVMType ptr prototype: LLVMType i32 parameters: { LLVMType ptr. LLVMType i1 }.
+	id := builder coroIdRetconOnce: (function argumentAt: 1) align: 8 prototype: 'proto' allocator: 'malloc' deallocator: 'free' size: 8.
+	handle := builder coroBegin: id memory: nil.
+	self should: [ builder coroEndResults: {  } ] refuseWith: 'llvm.coro.end.results must yield (i32), got ()'.
+	self should: [ builder coroEnd: handle unwind: false ] refuseWith: 'must return i32: use coroEnd:results:'.
+	self should: [ builder coroEnd: handle results: id ] refuseWith: 'llvm.coro.end needs the token of llvm.coro.end.results'.
+	results := builder coroEndResults: { function argumentAt: 2 }.
+	self assert: results type equals: LLVMType token.
+	self assertLast: '%results.2 = call token (...) @llvm.coro.end.results(i32 %n)'.
+	self assertDeclared: 'declare token @llvm.coro.end.results(...)'.
+	builder coroEnd: handle results: results.
+	self assertLast: 'call void @llvm.coro.end(ptr %hdl.1, i1 false, token %results.2)'.
+	builder coroEnd: handle unwind: true
+]
+
 { #category : 'tests - switched-resume' }
 LLVMCoroutineIntrinsicsTest >> testCoroFrameNoopAndIsInRamp [
 
