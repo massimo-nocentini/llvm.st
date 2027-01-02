@@ -121,6 +121,18 @@ LLVMCoroutineIntrinsicsTest >> beginSwitchedCoroutine [
 ]
 
 { #category : 'helpers' }
+LLVMCoroutineIntrinsicsTest >> idRetconOnceWithBuffer: aValue [
+
+	^ builder
+		  coroIdRetconOnce: aValue
+		  align: 8
+		  prototype: 'proto'
+		  allocator: 'malloc'
+		  deallocator: 'free'
+		  size: 32
+]
+
+{ #category : 'helpers' }
 LLVMCoroutineIntrinsicsTest >> idRetconWith: aDictionary [
 	"coro.id.retcon with good arguments but for those in aDictionary."
 
@@ -577,16 +589,21 @@ LLVMCoroutineIntrinsicsTest >> testCoroIdRetconOnce [
 	"Here the prototype returns what the continuation returns at its end, not what the coroutine returns."
 
 	self beginRetconFunctionReturning: LLVMType ptr prototype: LLVMType i32 parameters: { LLVMType ptr. LLVMType i1 }.
-	builder
-		coroIdRetconOnce: (function argumentAt: 1)
-		align: 8
-		prototype: 'proto'
-		allocator: 'malloc'
-		deallocator: 'free'
-		size: 32.
+	self idRetconOnceWithBuffer: (function argumentAt: 1).
 	self assertLast: '%id.0 = call token @llvm.coro.id.retcon.once(i32 32, i32 8, ptr %buffer, ptr @proto, ptr @malloc, ptr @free)'.
 	self assertDeclared: 'declare token @llvm.coro.id.retcon.once(i32, i32, ptr, ptr, ptr, ptr)'.
 	self assert: (function hasAttribute: 'presplitcoroutine')
+]
+
+{ #category : 'tests - returned continuation' }
+LLVMCoroutineIntrinsicsTest >> testCoroIdRetconOnceRefusesAnAllocaAsBuffer [
+
+	| slot |
+	self beginRetconFunctionReturning: LLVMType ptr prototype: LLVMType i32 parameters: { LLVMType ptr. LLVMType i1 }.
+	slot := builder alloca: LLVMType i64 name: 'slot' align: 8.
+	self
+		should: [ self idRetconOnceWithBuffer: slot ]
+		refuseWith: 'The buffer must not be an alloca of the coroutine, got ptr %slot'
 ]
 
 { #category : 'tests - returned continuation' }
