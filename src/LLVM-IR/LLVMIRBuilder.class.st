@@ -142,7 +142,7 @@ LLVMIRBuilder >> coroAllocaAlloc: sizeValue align: alignInteger [
 	| name |
 	name := 'llvm.coro.alloca.alloc'.
 	self
-		coroCheckIn: #( 'llvm.coro.id' 'llvm.coro.id.retcon' 'llvm.coro.id.retcon.once' 'llvm.coro.id.async' ) for: name;
+		coroCheckIn: self coroIdNames for: name;
 		coroCheckAlign: alignInteger orZero: false.
 	(sizeValue isNotNil and: [ { LLVMType i32. LLVMType i64 } includes: sizeValue type ]) ifFalse: [
 		self error: name , ' needs an i32 or i64 size, got ' , (sizeValue ifNil: [ 'nil' ] ifNotNil: [ sizeValue typedOperand ]) ].
@@ -340,7 +340,7 @@ LLVMIRBuilder >> coroBegin: idToken memory: pointerOrNil customAbi: anInteger [
 LLVMIRBuilder >> coroBegin: idToken memory: pointerOrNil intrinsic: aName extraTypes: types extraArgs: args [
 
 	self
-		coroCheckToken: idToken from: #( 'llvm.coro.id' 'llvm.coro.id.retcon' 'llvm.coro.id.retcon.once' 'llvm.coro.id.async' ) for: aName;
+		coroCheckToken: idToken from: self coroIdNames for: aName;
 		coroCheckNoOther: 'llvm.coro.begin'.
 	pointerOrNil ifNotNil: [ self coroCheckPointer: pointerOrNil for: aName ].
 	^ self
@@ -604,6 +604,7 @@ LLVMIRBuilder >> coroFieldsOf: aType [
 LLVMIRBuilder >> coroFrame [
 	"Emit `@llvm.coro.frame`: the handle of the enclosing coroutine, where the value of coroBegin:memory: is not at hand."
 
+	self coroCheckIn: self coroIdNames for: 'llvm.coro.frame'.
 	^ self
 		  callIntrinsic: 'llvm.coro.frame'
 		  returnType: LLVMType ptr
@@ -759,6 +760,13 @@ LLVMIRBuilder >> coroIdAsync: contextValue align: alignInteger functionPointer: 
 	^ id
 ]
 
+{ #category : 'private - coroutines' }
+LLVMIRBuilder >> coroIdNames [
+	"The intrinsics that make a function a coroutine, one for each kind."
+
+	^ #( 'llvm.coro.id' 'llvm.coro.id.retcon' 'llvm.coro.id.retcon.once' 'llvm.coro.id.async' )
+]
+
 { #category : 'coroutines - returned continuation' }
 LLVMIRBuilder >> coroIdRetcon: bufferValue align: alignInteger prototype: prototypeNameOrValue allocator: allocatorNameOrValue deallocator: deallocatorNameOrValue size: bytesInteger [
 	"Emit `@llvm.coro.id.retcon`, which makes the current function a returned-continuation coroutine, and answer its token.
@@ -846,6 +854,7 @@ LLVMIRBuilder >> coroIdRetconOnce: bufferValue align: alignInteger prototype: pr
 LLVMIRBuilder >> coroIsInRamp [
 	"Emit `@llvm.coro.is_in_ramp`: an i1, true in the first call of the coroutine and false once it was resumed or destroyed."
 
+	self coroCheckIn: self coroIdNames for: 'llvm.coro.is_in_ramp'.
 	^ self
 		  callIntrinsic: 'llvm.coro.is_in_ramp'
 		  returnType: LLVMType i1

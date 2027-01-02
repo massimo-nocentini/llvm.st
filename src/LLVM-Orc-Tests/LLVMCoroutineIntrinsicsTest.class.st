@@ -360,15 +360,23 @@ LLVMCoroutineIntrinsicsTest >> testCoroEndResults [
 { #category : 'tests - switched-resume' }
 LLVMCoroutineIntrinsicsTest >> testCoroFrameNoopAndIsInRamp [
 
-	self assert: builder coroFrame type equals: LLVMType ptr.
-	self assertLast: '%frame.0 = call ptr @llvm.coro.frame()'.
-	self assertDeclared: 'declare ptr @llvm.coro.frame()'.
+	self should: [ builder coroFrame ] refuseWith: 'llvm.coro.frame needs a llvm.coro.id or '.
+	self should: [ builder coroIsInRamp ] refuseWith: 'llvm.coro.is_in_ramp needs a llvm.coro.id or '.
 	self assert: builder coroNoop type equals: LLVMType ptr.
-	self assertLast: '%noop.1 = call ptr @llvm.coro.noop()'.
+	self assertLast: '%noop.0 = call ptr @llvm.coro.noop()'.
 	self assertDeclared: 'declare ptr @llvm.coro.noop()'.
+	self beginSwitchedCoroutine.
+	self assert: builder coroFrame type equals: LLVMType ptr.
+	self assertLast: '%frame.3 = call ptr @llvm.coro.frame()'.
+	self assertDeclared: 'declare ptr @llvm.coro.frame()'.
 	self assert: builder coroIsInRamp type equals: LLVMType i1.
-	self assertLast: '%ramp.2 = call i1 @llvm.coro.is_in_ramp()'.
-	self assertDeclared: 'declare i1 @llvm.coro.is_in_ramp()'
+	self assertLast: '%ramp.4 = call i1 @llvm.coro.is_in_ramp()'.
+	self assertDeclared: 'declare i1 @llvm.coro.is_in_ramp()'.
+	self beginRetconReturning: LLVMType ptr resumedWith: {  }.
+	builder
+		coroFrame;
+		coroIsInRamp.
+	self assertLast: '%ramp.3 = call i1 @llvm.coro.is_in_ramp()'
 ]
 
 { #category : 'tests - switched-resume' }
