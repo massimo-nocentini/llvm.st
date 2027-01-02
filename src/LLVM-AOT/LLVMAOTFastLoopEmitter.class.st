@@ -1073,27 +1073,6 @@ LLVMAOTFastLoopEmitter >> emitVerifyMutableRemoteTempVector: tvOop minSlotIndex:
 ]
 
 { #category : 'private - helpers' }
-LLVMAOTFastLoopEmitter >> patchPhiLineAt: lineIdx inBlock: block reg: reg type: anLLVMType incoming: pairsArray [
-
-	| line |
-	line := String streamContents: [ :s |
-		        s
-			        nextPutAll: reg irOperand;
-			        nextPutAll: ' = phi ';
-			        nextPutAll: anLLVMType irString;
-			        space.
-		        pairsArray withIndexDo: [ :pair :i |
-			        i > 1 ifTrue: [ s nextPutAll: ', ' ].
-			        s
-				        nextPutAll: '[ ';
-				        nextPutAll: pair key irOperand;
-				        nextPutAll: ', ';
-				        nextPutAll: pair value labelOperand;
-				        nextPutAll: ' ]' ] ].
-	block instructions at: lineIdx put: line
-]
-
-{ #category : 'private - helpers' }
 LLVMAOTFastLoopEmitter >> signedIntFromLEBytes: aByteArray start: oneBasedStart count: byteCount [
 
 	| unsigned bitWidth signBit |
@@ -1322,10 +1301,10 @@ LLVMAOTFastLoopEmitter >> emitInjectIntoPureLeafLoopFrom: leafChkBlk guards: gua
 	i1 := b addNuw: iPhi and: (LLVMValue i64: 1).
 	b br: leafHdrBlk.
 
-	self patchPhiLineAt: iPhiIdx inBlock: leafHdrBlk reg: iPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: iPhiIdx inBlock: leafHdrBlk reg: iPhi type: LLVMType i64 incoming: {
 			(LLVMValue i64: 0) -> parts fifth.
 			i1 -> stepBlk }.
-	self patchPhiLineAt: accPhiIdx inBlock: leafHdrBlk reg: accPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: accPhiIdx inBlock: leafHdrBlk reg: accPhi type: LLVMType i64 incoming: {
 			(guards at: #acc0) -> parts fifth.
 			evalRes -> stepBlk }.
 
@@ -1438,16 +1417,16 @@ LLVMAOTFastLoopEmitter >> emitInjectIntoRegisterLoopFrom: guards pc0Block: pc0Bl
 	i1 := b addNuw: iPhi and: (LLVMValue i64: 1).
 	b br: hdrBlk.
 
-	self patchPhiLineAt: iPhiIdx inBlock: hdrBlk reg: iPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: iPhiIdx inBlock: hdrBlk reg: iPhi type: LLVMType i64 incoming: {
 			(LLVMValue i64: 0) -> preEndBlk.
 			i1 -> stepBlk }.
-	self patchPhiLineAt: accPhiIdx inBlock: hdrBlk reg: accPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: accPhiIdx inBlock: hdrBlk reg: accPhi type: LLVMType i64 incoming: {
 			acc0 -> preEndBlk.
 			ovPair first -> stepBlk }.
-	self patchPhiLineAt: rcvrPhiIdx inBlock: hdrBlk reg: rcvrPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: rcvrPhiIdx inBlock: hdrBlk reg: rcvrPhi type: LLVMType i64 incoming: {
 			rcvr0 -> preEndBlk.
 			rcvrBody -> stepBlk }.
-	self patchPhiLineAt: curMPhiIdx inBlock: hdrBlk reg: curMPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: curMPhiIdx inBlock: hdrBlk reg: curMPhi type: LLVMType i64 incoming: {
 			self methodArg -> preEndBlk.
 			curMBody -> stepBlk }.
 
@@ -1623,19 +1602,19 @@ LLVMAOTFastLoopEmitter >> emitDoAccumLoopFrom: spec [
 	i1 := b addNuw: iPhi and: (LLVMValue i64: 1).
 	b br: hdrBlk.
 
-	self patchPhiLineAt: iPhiIdx inBlock: hdrBlk reg: iPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: iPhiIdx inBlock: hdrBlk reg: iPhi type: LLVMType i64 incoming: {
 			(LLVMValue i64: 0) -> preEndBlk.
 			i1 -> stepBlk }.
-	self patchPhiLineAt: accPhiIdx inBlock: hdrBlk reg: accPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: accPhiIdx inBlock: hdrBlk reg: accPhi type: LLVMType i64 incoming: {
 			(spec at: #acc0) -> preEndBlk.
 			ovPair first -> stepBlk }.
-	self patchPhiLineAt: rcvrPhiIdx inBlock: hdrBlk reg: rcvrPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: rcvrPhiIdx inBlock: hdrBlk reg: rcvrPhi type: LLVMType i64 incoming: {
 			(spec at: #rcvr0) -> preEndBlk.
 			rcvrBody -> stepBlk }.
-	self patchPhiLineAt: tvPhiIdx inBlock: hdrBlk reg: tvPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: tvPhiIdx inBlock: hdrBlk reg: tvPhi type: LLVMType i64 incoming: {
 			(spec at: #tv0) -> preEndBlk.
 			tvBody -> stepBlk }.
-	self patchPhiLineAt: curMPhiIdx inBlock: hdrBlk reg: curMPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: curMPhiIdx inBlock: hdrBlk reg: curMPhi type: LLVMType i64 incoming: {
 			self methodArg -> preEndBlk.
 			curMBody -> stepBlk }.
 
@@ -1844,13 +1823,13 @@ LLVMAOTFastLoopEmitter >> emitDoPureReadLoopFrom: preEndBlk rcvr0: rcvr0 expArrC
 	i1 := b addNuw: iPhi and: (LLVMValue i64: 1).
 	b br: hdrBlk.
 
-	self patchPhiLineAt: iPhiIdx inBlock: hdrBlk reg: iPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: iPhiIdx inBlock: hdrBlk reg: iPhi type: LLVMType i64 incoming: {
 			(LLVMValue i64: 0) -> preEndBlk.
 			i1 -> stepBlk }.
-	self patchPhiLineAt: rcvrPhiIdx inBlock: hdrBlk reg: rcvrPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: rcvrPhiIdx inBlock: hdrBlk reg: rcvrPhi type: LLVMType i64 incoming: {
 			rcvr0 -> preEndBlk.
 			rcvrBody -> stepBlk }.
-	self patchPhiLineAt: curMPhiIdx inBlock: hdrBlk reg: curMPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: curMPhiIdx inBlock: hdrBlk reg: curMPhi type: LLVMType i64 incoming: {
 			self methodArg -> preEndBlk.
 			curMBody -> stepBlk }.
 
@@ -2237,22 +2216,22 @@ LLVMAOTFastLoopEmitter >> emitNumberToDoGeneralLoopAt: flTodoHdr from: genPreBlk
 	ifl := b extractValue: iov index: 1.
 	b condBr: ifl then: yieldOvBlk else: flTodoHdr branchWeights: self emitBranchWeightsUnlikely.
 
-	self patchPhiLineAt: curPhiIdx inBlock: flTodoHdr reg: curPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: curPhiIdx inBlock: flTodoHdr reg: curPhi type: LLVMType i64 incoming: {
 			rcvr0 -> genPreBlk.
 			nxt -> stepBlk }.
-	self patchPhiLineAt: cbPhiIdx inBlock: flTodoHdr reg: cbPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: cbPhiIdx inBlock: flTodoHdr reg: cbPhi type: LLVMType i64 incoming: {
 			parts first -> genPreBlk.
 			cbBody -> stepBlk }.
-	self patchPhiLineAt: brPhiIdx inBlock: flTodoHdr reg: brPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: brPhiIdx inBlock: flTodoHdr reg: brPhi type: LLVMType i64 incoming: {
 			parts second -> genPreBlk.
 			brBody -> stepBlk }.
-	self patchPhiLineAt: c0PhiIdx inBlock: flTodoHdr reg: c0Phi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: c0PhiIdx inBlock: flTodoHdr reg: c0Phi type: LLVMType i64 incoming: {
 			parts third -> genPreBlk.
 			c0Body -> stepBlk }.
-	self patchPhiLineAt: c1PhiIdx inBlock: flTodoHdr reg: c1Phi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: c1PhiIdx inBlock: flTodoHdr reg: c1Phi type: LLVMType i64 incoming: {
 			parts fourth -> genPreBlk.
 			c1Body -> stepBlk }.
-	self patchPhiLineAt: curMPhiIdx inBlock: flTodoHdr reg: curMPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: curMPhiIdx inBlock: flTodoHdr reg: curMPhi type: LLVMType i64 incoming: {
 			self methodArg -> genPreBlk.
 			curMBody -> stepBlk }.
 
@@ -2444,16 +2423,16 @@ LLVMAOTFastLoopEmitter >> emitNumberToDoPattern2LoopAt: p2HdrBlk from: p2InitBlk
 	ifl := b extractValue: iov index: 1.
 	b condBr: ifl then: iovBlk else: p2HdrBlk branchWeights: self emitBranchWeightsUnlikely.
 
-	self patchPhiLineAt: curPhiIdx inBlock: p2HdrBlk reg: curPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: curPhiIdx inBlock: p2HdrBlk reg: curPhi type: LLVMType i64 incoming: {
 			rcvr0 -> p2InitBlk.
 			nxt -> stepBlk }.
-	self patchPhiLineAt: accPhiIdx inBlock: p2HdrBlk reg: accPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: accPhiIdx inBlock: p2HdrBlk reg: accPhi type: LLVMType i64 incoming: {
 			s0 -> p2InitBlk.
 			sum -> stepBlk }.
-	self patchPhiLineAt: tvPhiIdx inBlock: p2HdrBlk reg: tvPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: tvPhiIdx inBlock: p2HdrBlk reg: tvPhi type: LLVMType i64 incoming: {
 			c0 -> p2InitBlk.
 			tvBody -> stepBlk }.
-	self patchPhiLineAt: curMPhiIdx inBlock: p2HdrBlk reg: curMPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: curMPhiIdx inBlock: p2HdrBlk reg: curMPhi type: LLVMType i64 incoming: {
 			self methodArg -> p2InitBlk.
 			curMBody -> stepBlk }.
 
@@ -2661,28 +2640,28 @@ LLVMAOTFastLoopEmitter >> emitAdoPureLeafLoopWithGuards: guards doneBlock: doneB
 	i1 := b addNuw: iPhi and: (LLVMValue i64: 1).
 	b br: hdrBlk.
 
-	self patchPhiLineAt: (phiIdxs at: 1) inBlock: hdrBlk reg: iPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: (phiIdxs at: 1) inBlock: hdrBlk reg: iPhi type: LLVMType i64 incoming: {
 			(LLVMValue i64: 0) -> parts fifth.
 			i1 -> stepBlk }.
-	self patchPhiLineAt: (phiIdxs at: 2) inBlock: hdrBlk reg: rcvrPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: (phiIdxs at: 2) inBlock: hdrBlk reg: rcvrPhi type: LLVMType i64 incoming: {
 			(guards at: #rcvr0) -> parts fifth.
 			rcvrBody -> stepBlk }.
-	self patchPhiLineAt: (phiIdxs at: 3) inBlock: hdrBlk reg: darrPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: (phiIdxs at: 3) inBlock: hdrBlk reg: darrPhi type: LLVMType i64 incoming: {
 			(guards at: #darr) -> parts fifth.
 			darrBody -> stepBlk }.
-	self patchPhiLineAt: (phiIdxs at: 4) inBlock: hdrBlk reg: cbPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: (phiIdxs at: 4) inBlock: hdrBlk reg: cbPhi type: LLVMType i64 incoming: {
 			parts first -> parts fifth.
 			cbBody -> stepBlk }.
-	self patchPhiLineAt: (phiIdxs at: 5) inBlock: hdrBlk reg: brPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: (phiIdxs at: 5) inBlock: hdrBlk reg: brPhi type: LLVMType i64 incoming: {
 			parts second -> parts fifth.
 			brBody -> stepBlk }.
-	self patchPhiLineAt: (phiIdxs at: 6) inBlock: hdrBlk reg: c0Phi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: (phiIdxs at: 6) inBlock: hdrBlk reg: c0Phi type: LLVMType i64 incoming: {
 			parts third -> parts fifth.
 			c0Body -> stepBlk }.
-	self patchPhiLineAt: (phiIdxs at: 7) inBlock: hdrBlk reg: c1Phi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: (phiIdxs at: 7) inBlock: hdrBlk reg: c1Phi type: LLVMType i64 incoming: {
 			parts fourth -> parts fifth.
 			c1Body -> stepBlk }.
-	self patchPhiLineAt: (phiIdxs at: 8) inBlock: hdrBlk reg: curMPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: (phiIdxs at: 8) inBlock: hdrBlk reg: curMPhi type: LLVMType i64 incoming: {
 			self methodArg -> parts fifth.
 			curMBody -> stepBlk }.
 
@@ -3242,22 +3221,22 @@ LLVMAOTFastLoopEmitter >> emitKvdPattern2LoopWithGuards: guards pc0Block: pc0Blo
 	i1 := b addNuw: iPhi and: (LLVMValue i64: 1).
 	b br: p2HdrBlk.
 
-	self patchPhiLineAt: (phiIdxs at: 1) inBlock: p2HdrBlk reg: iPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: (phiIdxs at: 1) inBlock: p2HdrBlk reg: iPhi type: LLVMType i64 incoming: {
 			(LLVMValue i64: 0) -> p2InitBlk.
 			i1 -> stepBlk }.
-	self patchPhiLineAt: (phiIdxs at: 2) inBlock: p2HdrBlk reg: accPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: (phiIdxs at: 2) inBlock: p2HdrBlk reg: accPhi type: LLVMType i64 incoming: {
 			(guards at: #s0) -> p2InitBlk.
 			accNext -> stepBlk }.
-	self patchPhiLineAt: (phiIdxs at: 3) inBlock: p2HdrBlk reg: rcvrPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: (phiIdxs at: 3) inBlock: p2HdrBlk reg: rcvrPhi type: LLVMType i64 incoming: {
 			(guards at: #rcvr0) -> p2InitBlk.
 			rcvrBody -> stepBlk }.
-	self patchPhiLineAt: (phiIdxs at: 4) inBlock: p2HdrBlk reg: darrPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: (phiIdxs at: 4) inBlock: p2HdrBlk reg: darrPhi type: LLVMType i64 incoming: {
 			(guards at: #darr) -> p2InitBlk.
 			darrBody -> stepBlk }.
-	self patchPhiLineAt: (phiIdxs at: 5) inBlock: p2HdrBlk reg: tvPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: (phiIdxs at: 5) inBlock: p2HdrBlk reg: tvPhi type: LLVMType i64 incoming: {
 			(guards at: #c0) -> p2InitBlk.
 			tvBody -> stepBlk }.
-	self patchPhiLineAt: (phiIdxs at: 6) inBlock: p2HdrBlk reg: curMPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: (phiIdxs at: 6) inBlock: p2HdrBlk reg: curMPhi type: LLVMType i64 incoming: {
 			self methodArg -> p2InitBlk.
 			curMBody -> stepBlk }.
 
@@ -3483,28 +3462,28 @@ LLVMAOTFastLoopEmitter >> emitKvdPureLeafLoopFrom: chkPureBlk guards: guards don
 	i1 := b addNuw: iPhi and: (LLVMValue i64: 1).
 	b br: hdrBlk.
 
-	self patchPhiLineAt: (phiIdxs at: 1) inBlock: hdrBlk reg: iPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: (phiIdxs at: 1) inBlock: hdrBlk reg: iPhi type: LLVMType i64 incoming: {
 			(LLVMValue i64: 0) -> chkPureBlk.
 			i1 -> stepBlk }.
-	self patchPhiLineAt: (phiIdxs at: 2) inBlock: hdrBlk reg: rcvrPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: (phiIdxs at: 2) inBlock: hdrBlk reg: rcvrPhi type: LLVMType i64 incoming: {
 			(guards at: #rcvr0) -> chkPureBlk.
 			rcvrBody -> stepBlk }.
-	self patchPhiLineAt: (phiIdxs at: 3) inBlock: hdrBlk reg: darrPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: (phiIdxs at: 3) inBlock: hdrBlk reg: darrPhi type: LLVMType i64 incoming: {
 			(guards at: #darr) -> chkPureBlk.
 			darrBody -> stepBlk }.
-	self patchPhiLineAt: (phiIdxs at: 4) inBlock: hdrBlk reg: cbPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: (phiIdxs at: 4) inBlock: hdrBlk reg: cbPhi type: LLVMType i64 incoming: {
 			parts first -> chkPureBlk.
 			cbBody -> stepBlk }.
-	self patchPhiLineAt: (phiIdxs at: 5) inBlock: hdrBlk reg: brPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: (phiIdxs at: 5) inBlock: hdrBlk reg: brPhi type: LLVMType i64 incoming: {
 			parts second -> chkPureBlk.
 			brBody -> stepBlk }.
-	self patchPhiLineAt: (phiIdxs at: 6) inBlock: hdrBlk reg: c0Phi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: (phiIdxs at: 6) inBlock: hdrBlk reg: c0Phi type: LLVMType i64 incoming: {
 			parts third -> chkPureBlk.
 			c0Body -> stepBlk }.
-	self patchPhiLineAt: (phiIdxs at: 7) inBlock: hdrBlk reg: c1Phi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: (phiIdxs at: 7) inBlock: hdrBlk reg: c1Phi type: LLVMType i64 incoming: {
 			parts fourth -> chkPureBlk.
 			c1Body -> stepBlk }.
-	self patchPhiLineAt: (phiIdxs at: 8) inBlock: hdrBlk reg: curMPhi type: LLVMType i64 incoming: {
+	self builder patchPhiLineAt: (phiIdxs at: 8) inBlock: hdrBlk reg: curMPhi type: LLVMType i64 incoming: {
 			self methodArg -> chkPureBlk.
 			curMBody -> stepBlk }.
 

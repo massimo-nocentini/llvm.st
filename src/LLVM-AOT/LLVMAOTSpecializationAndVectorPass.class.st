@@ -2850,7 +2850,7 @@ LLVMAOTSpecializationAndVectorPass >> emitVecInnerLoopBodyAndStoresIn: ctx bodyC
 	olatchBlk := self function appendBlock: (ctx at: #prefix) , 'olatch'.
 	b condBr: vkMore then: innerBlk else: olatchBlk loopMetadata: innerMd.
 
-	self
+	b
 		patchPhiLineAt: (bodyCtx at: #vkPhiIdx)
 		inBlock: innerBlk
 		reg: vk
@@ -2869,7 +2869,7 @@ LLVMAOTSpecializationAndVectorPass >> emitVecInnerLoopBodyAndStoresIn: ctx bodyC
 		phiTy := isFloatRed
 			         ifTrue: [ LLVMType double ]
 			         ifFalse: [ use32 ifTrue: [ LLVMType i32 ] ifFalse: [ LLVMType i64 ] ].
-		self
+		b
 			patchPhiLineAt: ((bodyCtx at: #vriPhiIdxs) at: rIdx)
 			inBlock: innerBlk
 			reg: (vriCur at: rIdx)
@@ -3097,7 +3097,7 @@ LLVMAOTSpecializationAndVectorPass >> finishVecOuterLatchAndPollIn: ctx bodyCtx:
 	evStayBlk := fn appendBlock: prefix , 'ev_stay'.
 	evBailBlk := fn appendBlock: prefix , 'ev_bail'.
 
-	self
+	b
 		patchPhiLineAt: viPhiIdx
 		inBlock: outerBlk
 		reg: vi
@@ -3109,7 +3109,7 @@ LLVMAOTSpecializationAndVectorPass >> finishVecOuterLatchAndPollIn: ctx bodyCtx:
 		| rop outerTy |
 		rop := ((plan at: #reductions) at: rIdx) second.
 		outerTy := rop = 'fadd' ifTrue: [ LLVMType double ] ifFalse: [ LLVMType i64 ].
-		self
+		b
 			patchPhiLineAt: (vaccPhiIdxs at: rIdx)
 			inBlock: outerBlk
 			reg: (vaccOuter at: rIdx)
@@ -3356,27 +3356,6 @@ LLVMAOTSpecializationAndVectorPass >> loadVecSlotOop: refStr [
 			  align: 8
 			  tbaa: self module tbaaSpurMethodLiteralId ].
 	self error: 'Unknown invariant slot ref: ' , refStr
-]
-
-{ #category : 'vector codegen' }
-LLVMAOTSpecializationAndVectorPass >> patchPhiLineAt: lineIdx inBlock: block reg: reg type: anLLVMType incoming: pairsArray [
-
-	| line |
-	line := String streamContents: [ :s |
-		        s
-			        nextPutAll: reg irOperand;
-			        nextPutAll: ' = phi ';
-			        nextPutAll: anLLVMType irString;
-			        space.
-		        pairsArray withIndexDo: [ :pair :i |
-			        i > 1 ifTrue: [ s nextPutAll: ', ' ].
-			        s
-				        nextPutAll: '[ ';
-				        nextPutAll: pair key irOperand;
-				        nextPutAll: ', %';
-				        nextPutAll: pair value name;
-				        nextPutAll: ' ]' ] ].
-	block instructions at: lineIdx put: line
 ]
 
 { #category : 'vector codegen' }

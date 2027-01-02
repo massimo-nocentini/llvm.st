@@ -1869,24 +1869,36 @@ LLVMIRBuilder >> overflowIntrinsic64: opName lhs: lhsValue rhs: rhsValue [
 LLVMIRBuilder >> phi: anLLVMType incoming: pairsArray [
 	"Emit a PHI node. Each element in pairsArray is `value -> blockOrLabelName`."
 
-	| reg line |
+	| reg |
 	reg := self newRegisterPrefixed: 'phi' type: anLLVMType.
-	line := String streamContents: [ :s |
-		        s
-			        nextPutAll: reg irOperand;
-			        nextPutAll: ' = phi ';
-			        nextPutAll: anLLVMType irString;
-			        space.
-		        pairsArray withIndexDo: [ :pair :i |
-			        i > 1 ifTrue: [ s nextPutAll: ', ' ].
-			        s
-				        nextPutAll: '[ ';
-				        nextPutAll: pair key irOperand;
-				        nextPutAll: ', ';
-				        nextPutAll: (self blockLabelOf: pair value);
-				        nextPutAll: ' ]' ] ].
-	currentBlock addInstruction: line.
+	currentBlock addInstruction: (self phiLineFor: reg type: anLLVMType incoming: pairsArray).
 	^ reg
+]
+
+{ #category : 'ssa' }
+LLVMIRBuilder >> patchPhiLineAt: lineIdx inBlock: block reg: reg type: anLLVMType incoming: pairsArray [
+	"Give the phi node reg, emitted as line lineIdx of block, its final incoming pairs."
+
+	block instructions at: lineIdx put: (self phiLineFor: reg type: anLLVMType incoming: pairsArray)
+]
+
+{ #category : 'private' }
+LLVMIRBuilder >> phiLineFor: reg type: anLLVMType incoming: pairsArray [
+
+	^ String streamContents: [ :s |
+		  s
+			  nextPutAll: reg irOperand;
+			  nextPutAll: ' = phi ';
+			  nextPutAll: anLLVMType irString;
+			  space.
+		  pairsArray withIndexDo: [ :pair :i |
+			  i > 1 ifTrue: [ s nextPutAll: ', ' ].
+			  s
+				  nextPutAll: '[ ';
+				  nextPutAll: pair key irOperand;
+				  nextPutAll: ', ';
+				  nextPutAll: (self blockLabelOf: pair value);
+				  nextPutAll: ' ]' ] ]
 ]
 
 { #category : 'positioning' }
