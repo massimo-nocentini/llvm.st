@@ -946,7 +946,9 @@ LLVMIRBuilder >> coroSave: handleValue [
 	"Emit `@llvm.coro.save` and answer its token for coroSuspend:final:. From here on the coroutine may be resumed, even by
 	another thread before the suspend is reached."
 
-	self coroCheckPointer: handleValue for: 'llvm.coro.save'.
+	self
+		coroCheckIn: #( 'llvm.coro.id' ) for: 'llvm.coro.save';
+		coroCheckPointer: handleValue for: 'llvm.coro.save'.
 	^ self
 		  callIntrinsic: 'llvm.coro.save'
 		  returnType: LLVMType token

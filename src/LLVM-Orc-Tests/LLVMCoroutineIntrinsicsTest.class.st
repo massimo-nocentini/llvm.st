@@ -531,6 +531,7 @@ LLVMCoroutineIntrinsicsTest >> testCoroSaveAndSuspend [
 
 	| save |
 	self should: [ builder coroSuspend: nil final: false ] refuseWith: 'llvm.coro.suspend needs a llvm.coro.id in function f'.
+	self should: [ builder coroSave: (function argumentAt: 1) ] refuseWith: 'llvm.coro.save needs a llvm.coro.id in function f'.
 	self beginSwitchedCoroutine.
 	self assert: (builder coroSuspend: nil final: false) type equals: LLVMType i8.
 	self assertLast: '%susp.2 = call i8 @llvm.coro.suspend(token none, i1 false)'.
