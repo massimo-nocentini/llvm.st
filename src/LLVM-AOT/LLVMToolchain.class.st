@@ -31,8 +31,8 @@ LLVMToolchain class >> toolNamed: aToolName [
 LLVMToolchain >> compile: aModule passes: passes to: aFileType [
 	"Lower the module and make program.o of it."
 
-	self run: 'opt' with: '-passes="' , passes , '" ' , (self write: aModule printIR to: 'input.ll') , ' -o program.bc'.
-	self run: 'llc' with: '-O2 -relocation-model=pic -filetype=' , aFileType , ' program.bc -o program.o'
+	self run: 'opt' with: '-passes="' , passes , '"' , self targetFlags , ' ' , (self write: aModule printIR to: 'input.ll') , ' -o program.bc'.
+	self run: 'llc' with: '-O2' , self objectFlags , ' -filetype=' , aFileType , self targetFlags , ' program.bc -o program.o'
 ]
 
 { #category : 'accessing' }
@@ -69,6 +69,12 @@ LLVMToolchain >> initialize [
 ]
 
 { #category : 'private' }
+LLVMToolchain >> linkerArguments [
+
+	^ 'program.o -o program'
+]
+
+{ #category : 'private' }
 LLVMToolchain >> linkerName [
 	"Only to link, with the C library of this machine."
 
@@ -84,11 +90,10 @@ LLVMToolchain >> lower: aModule passes: passes [
 ]
 
 { #category : 'private' }
-LLVMToolchain >> missingToolIn: toolNames [
-	"A text that names the first that this machine does not have, or nil."
+LLVMToolchain >> missingToolIn: toolNames from: aText [
+	"The text with the name of the first tool that this machine does not have, or nil."
 
-	toolNames do: [ :each |
-		(self class toolNamed: each) ifNil: [ ^ 'opt/llc not available on PATH: no ' , each ] ].
+	toolNames do: [ :each | (self class toolNamed: each) ifNil: [ ^ aText , ': no ' , each ] ].
 	^ nil
 ]
 
@@ -96,14 +101,21 @@ LLVMToolchain >> missingToolIn: toolNames [
 LLVMToolchain >> missingTools [
 	"A text that names the first tool that this machine does not have to lower a module, or nil."
 
-	^ self missingToolIn: #( 'opt' 'llc' )
+	^ self missingToolIn: #( 'opt' 'llc' ) from: 'opt/llc not available on PATH'
 ]
 
 { #category : 'testing' }
 LLVMToolchain >> missingToolsToRun [
 	"As missingTools, with the linker that outputOf:passes: needs too."
 
-	^ self missingToolIn: { 'opt'. 'llc'. self linkerName }
+	^ self missingTools ifNil: [ self missingToolIn: { self linkerName } from: 'opt/llc not available on PATH' ]
+]
+
+{ #category : 'private' }
+LLVMToolchain >> objectFlags [
+	"Of llc."
+
+	^ ' -relocation-model=pic'
 ]
 
 { #category : 'running' }
@@ -112,9 +124,16 @@ LLVMToolchain >> outputOf: aModule passes: passes [
 	is stopped with an error."
 
 	self compile: aModule passes: passes to: 'obj'.
-	self run: self linkerName with: 'program.o -o program'.
+	self run: self linkerName with: self linkerArguments.
 	self runProgram.
 	^ (directory / 'output.txt') contents
+]
+
+{ #category : 'accessing' }
+LLVMToolchain >> pointerSize [
+	"Of the programs, in bytes."
+
+	^ 8
 ]
 
 { #category : 'private' }
@@ -124,6 +143,12 @@ LLVMToolchain >> problemOf: exitCode [
 	exitCode = (128 + 24) ifTrue: [ ^ 'was stopped after ' , secondsToRun printString , ' s of processor time' ].
 	exitCode = (128 + 25) ifTrue: [ ^ 'was stopped because it printed too much' ].
 	^ 'failed with exit code ' , exitCode printString , ': ' , self errorText
+]
+
+{ #category : 'private' }
+LLVMToolchain >> programCommand [
+
+	^ './program'
 ]
 
 { #category : 'initialize-release' }
@@ -149,8 +174,8 @@ LLVMToolchain >> runProgram [
 	command for a limit, but every shell has ulimit."
 
 	| exitCode |
-	exitCode := self exitCodeOf: 'ulimit -c 0 && ulimit -S -f 20000 && ulimit -S -t ' , secondsToRun printString
-		            , ' && ./program > output.txt'.
+	exitCode := self exitCodeOf: 'ulimit -c 0 && ulimit -S -f 20000 && ulimit -S -t ' , secondsToRun printString , ' && '
+		            , self programCommand , ' > output.txt'.
 	exitCode = 0 ifFalse: [ self error: 'The program ' , (self problemOf: exitCode) ]
 ]
 
@@ -159,6 +184,13 @@ LLVMToolchain >> secondsToRun: anInteger [
 	"The processor time that a program of outputOf:passes: may use."
 
 	secondsToRun := anInteger
+]
+
+{ #category : 'private' }
+LLVMToolchain >> targetFlags [
+	"Of opt and llc. Without any they work for this machine."
+
+	^ ''
 ]
 
 { #category : 'private' }

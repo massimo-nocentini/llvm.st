@@ -218,7 +218,7 @@ LLVMToolchainTest >> withTools: toolNames do: aBlock [
 
 	| given others |
 	given := toolNames collect: [ :each | 'LLVMIR_' , each asUppercase -> '/bin/sh' ].
-	others := #( 'opt' 'llc' 'clang' 'cc' ) reject: [ :each | toolNames includes: each ].
+	others := #( 'opt' 'llc' 'clang' 'cc' 'wasm-ld' 'node' ) reject: [ :each | toolNames includes: each ].
 	^ self
 		  withEnvironment: given , (others collect: [ :each | 'LLVMIR_' , each asUppercase -> nil ])
 			  , { 'PATH' -> '/nowhere'. 'HOME' -> '/nowhere' }
