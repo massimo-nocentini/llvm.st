@@ -15,6 +15,16 @@ LLVMWasmToolchainTest class >> shouldInheritSelectors [
 ]
 
 { #category : 'helpers' }
+LLVMWasmToolchainTest >> callMallocOn: b [
+	"Four bytes, and declare free for them. Who uses the block with a volatile load keeps opt from removing it."
+
+	b currentModule
+		declareFunction: 'malloc' returnType: LLVMType ptr paramTypes: { LLVMType i64 };
+		declareFunction: 'free' returnType: LLVMType void paramTypes: { LLVMType ptr }.
+	^ b call: 'malloc' returnType: LLVMType ptr args: { LLVMValue i64: 4 }
+]
+
+{ #category : 'helpers' }
 LLVMWasmToolchainTest >> newToolchain [
 
 	^ LLVMWasmToolchain new
@@ -36,10 +46,22 @@ LLVMWasmToolchainTest >> testMemoryOfMallocIsNotZero [
 	| module |
 	self skipWithout: toolchain missingToolsToRun.
 	module := self programDoing: [ :b |
-		          b currentModule declareFunction: 'malloc' returnType: LLVMType ptr paramTypes: { LLVMType i64 }.
-		          b printLine: '%d' with: {
-				          (b loadVolatile: LLVMType i32 from: (b call: 'malloc' returnType: LLVMType ptr args: { LLVMValue i64: 4 }) align: 4) } ].
+		          | block |
+		          block := self callMallocOn: b.
+		          b
+			          printLine: '%d' with: { b loadVolatile: LLVMType i32 from: block align: 4 };
+			          call: 'free' returnType: LLVMType void args: { block } ].
 	self deny: (toolchain outputOf: module passes: toolchain coroutinePasses) equals: '0' , String lf
+]
+
+{ #category : 'tests - running' }
+LLVMWasmToolchainTest >> testMemoryThatIsNotFreedIsAnError [
+	"Such as the frame of a coroutine that nobody destroys."
+
+	self
+		shouldRun: (self programDoing: [ :b |
+				 2 timesRepeat: [ b loadVolatile: LLVMType i32 from: (self callMallocOn: b) align: 4 ] ])
+		failWith: 'failed with exit code 1: blocks of malloc that were not freed: 2'
 ]
 
 { #category : 'tests - finding' }

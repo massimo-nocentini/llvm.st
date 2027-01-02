@@ -92,6 +92,8 @@ const allocate = (align, size) => {
   new Uint8Array(memory.buffer, at, Number(size)).fill(0xA5);
   return at;
 };
+const fail = (text) => { console.error(text); process.exit(1); };
+const blocks = new Set();
 const env = {
   printf: (format, args) => {
     const numbers = new DataView(memory.buffer, args);
@@ -101,15 +103,16 @@ const env = {
   },
   puts: (at) => { print(read(at) + "\n"); return 0; },
   putchar: (code) => { print(String.fromCharCode(code)); return code; },
-  malloc: (size) => allocate(16, size),
+  malloc: (size) => { const at = allocate(16, size); blocks.add(at); return at; },
   aligned_alloc: (align, size) => allocate(Number(align), size),
-  free: () => {},
+  free: (at) => { blocks.delete(at); },
   exit: () => process.exit(0)
 };
 const program = new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync("program.wasm")), { env });
 memory = program.exports.memory;
 top = program.exports.__heap_base.value;
 program.exports.main();
+if (blocks.size > 0) fail("blocks of malloc that were not freed: " + blocks.size);
 '
 ]
 

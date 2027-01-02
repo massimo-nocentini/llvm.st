@@ -349,7 +349,9 @@ LLVMCoroutineLoweringTest >> testAsyncCoroutineRuns [
 			        name: '' ].
 		call value: (b coroPrepareAsync: worker) value: 5.
 		self print: 'parked' on: b.
-		call value: (b load: LLVMType ptr from: context align: 8) value: 7 ].
+		call value: (b load: LLVMType ptr from: context align: 8) value: 7.
+		module declareFunction: 'free' returnType: LLVMType void paramTypes: { LLVMType ptr }.
+		b call: 'free' returnType: LLVMType void args: { context } ].
 	self assertOutput: '1 5 parked 12 finish'
 ]
 
@@ -372,14 +374,16 @@ LLVMCoroutineLoweringTest >> testAwaitSuspendVoidAndBool [
 
 	self defineAsker.
 	self defineMain: [ :b |
-		| handle |
-		#( false true ) do: [ :answer |
-			handle := b call: 'asker' returnType: LLVMType ptr args: { LLVMValue i1: answer }.
-			b coroResume: handle.
-			self print: (b coroDone: handle) on: b ].
-		b coroResume: handle.
-		self print: (b coroDone: handle) on: b.
-		b coroDestroy: handle ].
+		| handles |
+		handles := #( false true ) collect: [ :answer |
+			           | handle |
+			           handle := b call: 'asker' returnType: LLVMType ptr args: { LLVMValue i1: answer }.
+			           b coroResume: handle.
+			           self print: (b coroDone: handle) on: b.
+			           handle ].
+		b coroResume: handles last.
+		self print: (b coroDone: handles last) on: b.
+		handles do: [ :each | b coroDestroy: each ] ].
 	self assertOutput: 'tell ask ready 1 tell ask 0 ready 1'
 ]
 
