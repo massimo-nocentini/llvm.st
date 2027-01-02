@@ -67,7 +67,13 @@ LLVMAOTClusterTest >> siteIn: caller to: callee [
 
 { #category : 'helpers' }
 LLVMAOTClusterTest >> siteIn: caller to: callee receiver: aClass [
-	"The PIC map of caller with one entry: its first send with as many arguments as callee has, recorded with aClass as receiver."
+
+	^ self siteIn: caller to: callee receiver: aClass argument: nil flags: 0
+]
+
+{ #category : 'helpers' }
+LLVMAOTClusterTest >> siteIn: caller to: callee receiver: aClass argument: anArgumentClassOrNil flags: flags [
+	"The PIC map of caller with one entry: its first send with as many arguments as callee has, recorded with aClass as receiver. Flag 8 says that the class of the first argument is known, flag 4 that callee is a method of a generic function."
 
 	| calleeBytes sendPc isQuick site |
 	calleeBytes := LLVMAOTSpeculativeInliner extractBytecodesFrom: callee.
@@ -85,7 +91,10 @@ LLVMAOTClusterTest >> siteIn: caller to: callee receiver: aClass [
 				    bytecodes: calleeBytes).
 			   calleeBytes size.
 			   (isQuick ifTrue: [ callee primitive ] ifFalse: [ 0 ]).
-			   (LLVMAOTRuntimeABI literalHashForMethod: callee) }.
+			   (LLVMAOTRuntimeABI literalHashForMethod: callee).
+			   (anArgumentClassOrNil ifNil: [ 0 ] ifNotNil: [ :cls | cls basicIdentityHash ]).
+			   0.
+			   flags }.
 	site resolvedCalleeMethod: callee.
 	^ Dictionary new
 		  at: sendPc put: site;
@@ -152,6 +161,46 @@ LLVMAOTClusterTest >> testSendToSelfUsesTheKnownReceiverClassNotTheRecordedOne [
 			self assertCollection: merged hasSameElements: { callee. right }.
 			self deny: (artifact irString includesSubstring:
 					 ', ' , subclasses first basicIdentityHash asString , String lf) ]
+]
+
+{ #category : 'tests' }
+LLVMAOTClusterTest >> testSendOfAGenericFunctionUsesTheKnownArgumentClass [
+	"The argument chooses the method of a generic function. So the recorded method is merged only when the site recorded one argument class, and when that is not another class than the known one."
+
+	| forInteger callee caller merged |
+	self assert: SmallInteger basicIdentityHash equals: 1.
+	[
+	LLVMGenericDispatch for: #mix: on: helperClass when: { helperClass. SmallInteger } compile: 'mix: x ^ x + 1000'.
+	LLVMGenericDispatch for: #mix: on: helperClass when: { helperClass. Character } compile: 'mix: x ^ x'.
+	forInteger := LLVMGenericDispatch resolveStub: helperClass >> #mix: withArguments: { helperClass new. 5 }.
+	callee := helperClass >> (helperClass compile: 'next: x ^ self mix: x').
+	caller := helperClass >> (helperClass compile: 'call: x ^ self next: x').
+	"Known class, recorded class, flags of the inner site (32 is a predicated method)"
+	merged := {
+		          { SmallInteger. SmallInteger. 12 }.
+		          { nil. SmallInteger. 12 }.
+		          { Character. SmallInteger. 12 }.
+		          { SmallInteger. nil. 4 }.
+		          { SmallInteger. SmallInteger. 44 } } collect: [ :row |
+		| ir |
+		ir := (self
+			       artifactOf: caller
+			       sites: (self
+					        siteIn: caller
+					        to: callee
+					        receiver: helperClass
+					        argument: row first
+					        flags: (row first ifNil: [ 0 ] ifNotNil: [ 8 ]))
+			       calling: callee
+			       calleeSites: (self
+					        siteIn: callee
+					        to: forInteger
+					        receiver: helperClass
+					        argument: row second
+					        flags: row third)) irString.
+		ir includesSubstring: '@orc_cluster_2(' ].
+	self assert: merged equals: #( true true false false false ) ] ensure: [
+		LLVMGenericDispatch undefine: #mix: on: helperClass ]
 ]
 
 { #category : 'tests' }

@@ -683,10 +683,17 @@ LLVMAOTClusterCompiler >> analyzeLiteralSendInCallee: ins calleeMethod: calleeMe
 				  at: #stack put: (self replaceTop: na + 1 on: stack depth: inDepth with: #immediate);
 				  yourself ] ].
 
-	"3. Take the target method from the PIC site when that saw exactly the class rcvrCi, else look it up. The child guards on rcvrCi, and the site of an inherited method often saw another subclass."
+	"3. Take the target method from the PIC site when it was recorded for the classes known here, else look it up."
 	targetMethod := nil.
 	(site notNil and: [
-		 site isMonomorphic and: [ site nargs = na and: [ site rcvrClassIdx = rcvrCi ] ] ]) ifTrue: [
+		 site isMonomorphic and: [
+			 site nargs = na and: [
+				 self
+					 isTargetOfSite: site
+					 selector: sel
+					 rcvrClassIdx: rcvrCi
+					 argClassIdxs: ((inDepth - na + 1 to: inDepth) collect: [ :i |
+							  self classIdxOfAbstractVal: (stack at: i) ]) ] ] ]) ifTrue: [
 		site isMonomorphicQuick ifTrue: [
 			((LLVMAOTSpeculativeInliner isEligibleQuickSite: site nargs: na) and: [
 				 site calleePrimIdx between: 256 and: 519 ]) ifTrue: [
@@ -768,6 +775,20 @@ LLVMAOTClusterCompiler >> analyzeLiteralSendInCallee: ins calleeMethod: calleeMe
 				  yourself ] ].
 
 	^ nil
+]
+
+{ #category : 'private - analysis' }
+LLVMAOTClusterCompiler >> isTargetOfSite: site selector: aSelector rcvrClassIdx: rcvrCi argClassIdxs: argCis [
+	"Whether the method that site recorded is the target for a receiver of class rcvrCi and arguments of classes argCis (0 is an unknown class). The site of an inherited method often saw another subclass. The arguments only choose the method of a generic function."
+
+	site rcvrClassIdx = rcvrCi ifFalse: [ ^ false ].
+	site isGenericDispatch ifFalse: [ ^ true ].
+	(LLVMAOTSpeculativeInliner
+		 satisfiesMultiArgGuardsForSite: site
+		 nargs: argCis size
+		 selector: aSelector) ifFalse: [ ^ false ].
+	^ (argCis with: ({ site arg0ClassIdx. site arg1ClassIdx } first: argCis size) collect: [ :known :recorded |
+		   known = 0 or: [ known = recorded ] ]) allSatisfy: [ :isSame | isSame ]
 ]
 
 { #category : 'private - analysis' }
