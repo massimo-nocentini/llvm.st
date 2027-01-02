@@ -701,7 +701,12 @@ LLVMModule >> addRawDeclarationLine: aDeclLine named: aNameString callingConv: c
 
 { #category : 'declarations' }
 LLVMModule >> addRawGlobalLine: aGlobalDeclLine [
+	"Add a printed global of another module. Its name is recorded, so that a later declareExternalGlobal:type:align: does not declare it again."
 
+	| name |
+	name := ((aGlobalDeclLine copyAfter: $@) copyUpTo: $=) trimBoth copyWithout: $".
+	(globalNames includes: name) ifTrue: [ ^ self ].
+	globalNames add: name.
 	globals add: aGlobalDeclLine
 ]
 

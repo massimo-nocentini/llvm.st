@@ -2281,3 +2281,15 @@ LLVMFrontendPerformancePackTest >> testVectorLoopWithSharedSubexpressionsCompile
 	self assert: artifact irString notEmpty
 ]
 
+{ #category : 'tests - sends' }
+LLVMFrontendPerformancePackTest >> testRawGlobalLinesRegisterTheirNames [
+	"A raw global line and a later declaration of the same name must give one definition."
+
+	| module ir |
+	module := LLVMModule named: 'raw_globals'.
+	module addRawGlobalLine: '@llvmir_aot_ksel = external global [16 x i64], align 8'.
+	module addRawGlobalLine: '@llvmir_aot_ksel = external global [16 x i64], align 8'.
+	ir := module printIR.
+	self assert: (ir lines count: [ :line | line beginsWith: '@llvmir_aot_ksel = ' ]) equals: 1
+]
+
