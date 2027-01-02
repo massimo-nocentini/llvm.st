@@ -398,6 +398,24 @@ LLVMModule >> functionTypeOf: aNameString ifAbsent: aBlock [
 	^ declaredTypes at: aNameString ifAbsent: [ nil ]
 ]
 
+{ #category : 'declarations' }
+LLVMModule >> globalText: aString named: aName [
+	"The address of a private constant with the text and a zero byte. Equal texts of the same name share it, and another
+	text gets a number behind the name."
+
+	| uniqueName line number |
+	uniqueName := aName.
+	number := 1.
+	[
+	line := '@' , uniqueName , ' = private constant [' , (aString size + 1) asString , ' x i8] c"'
+	        , (LLVMIRPrinter escapeIRString: aString) , '\00"'.
+	(globalNames includes: uniqueName) and: [ (globals includes: line) not ] ] whileTrue: [
+		number := number + 1.
+		uniqueName := aName , '.' , number asString ].
+	self addRawGlobalLine: line.
+	^ LLVMValue global: uniqueName type: LLVMType ptr
+]
+
 { #category : 'metadata - dwarf' }
 LLVMModule >> normalizeDwarfColumn: colIntOrNil [
 	"Normalize a 1-based DWARF column number: nil/<= 0 clamps to 1, 1..65535 stays exact, and > 65535 emits DWARF unknown-column sentinel 0 (LLVM LLParser rejects !DILocation column > UINT16_MAX)."

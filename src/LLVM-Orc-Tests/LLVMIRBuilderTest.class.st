@@ -833,6 +833,21 @@ LLVMIRBuilderTest >> testTargetLayoutFromPrimitiveResultAndOfflineDefaults [
 ]
 
 { #category : 'tests' }
+LLVMIRBuilderTest >> testTwoTextsWithTheSameLettersStayApart [
+
+	| mod fn |
+	mod := LLVMModule named: 'm'.
+	fn := mod defineFunction: 'show' returnType: LLVMType void paramTypes: {  } do: [ :b |
+		      #( 'a b' 'ab' 'ab!' 'ab' 'a b' ) do: [ :each | b printLine: each with: {  } ].
+		      b retVoid ].
+	self assert: mod globals asArray equals: #( '@text.ab = private constant [5 x i8] c"a b\0A\00"' '@text.ab.2 = private constant [4 x i8] c"ab\0A\00"'
+		   '@text.ab.3 = private constant [5 x i8] c"ab!\0A\00"' ).
+	self
+		assert: ((self linesOf: fn) allButFirst allButLast collect: [ :each | each copyAfterLast: $@ ]) asArray
+		equals: #( 'text.ab)' 'text.ab.2)' 'text.ab.3)' 'text.ab.2)' 'text.ab)' )
+]
+
+{ #category : 'tests' }
 LLVMIRBuilderTest >> testTypesIRStringAndEquality [
 
 	| st fnTy vecTy arrTy |
