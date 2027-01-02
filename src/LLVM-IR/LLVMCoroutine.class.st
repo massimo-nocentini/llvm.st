@@ -71,17 +71,21 @@ LLVMCoroutine >> endFreeingWith: deallocatorName [
 	"Emit the cleanup, which frees the frame unless its allocation was elided, and the end, which answers the handle to the
 	first caller. The deallocator is a function void (ptr). Nothing can be emitted after this."
 
-	| memory needed freeBlock |
+	| memory needed freeBlock deadBlock |
 	builder positionAtEnd: cleanupBlock.
 	memory := builder coroFree: id frame: handle.
 	needed := builder icmp: #ne lhs: memory rhs: LLVMValue nullPtr.
 	freeBlock := self append: 'coro.free'.
+	deadBlock := self append: 'coro.dead'.
 	builder
-		condBr: needed then: freeBlock else: suspendBlock;
+		condBr: needed then: freeBlock else: deadBlock;
 		positionAtEnd: freeBlock.
 	builder currentModule declareFunction: deallocatorName returnType: LLVMType void paramTypes: { LLVMType ptr }.
 	builder
 		call: deallocatorName returnType: LLVMType void args: { memory };
+		br: deadBlock;
+		positionAtEnd: deadBlock;
+		coroDead: handle;
 		br: suspendBlock;
 		positionAtEnd: suspendBlock;
 		coroEnd: handle unwind: false.

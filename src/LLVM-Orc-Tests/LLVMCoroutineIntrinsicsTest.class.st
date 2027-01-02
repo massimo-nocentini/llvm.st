@@ -688,7 +688,7 @@ switch i8 %susp.6, label %coro.suspend [
 coro.cleanup:
 %mem.8 = call ptr @llvm.coro.free(token %id.0, ptr %hdl.5)
 %cmp.9 = icmp ne ptr %mem.8, null
-br i1 %cmp.9, label %coro.free, label %coro.suspend
+br i1 %cmp.9, label %coro.free, label %coro.dead
 coro.suspend:
 call void @llvm.coro.end(ptr %hdl.5, i1 false, token none)
 ret ptr %hdl.5
@@ -704,6 +704,9 @@ call void @llvm.trap()
 unreachable
 coro.free:
 call void @free(ptr %mem.8)
+br label %coro.dead
+coro.dead:
+call void @llvm.coro.dead(ptr %hdl.5)
 br label %coro.suspend
 ' withUnixLineEndings
 ]

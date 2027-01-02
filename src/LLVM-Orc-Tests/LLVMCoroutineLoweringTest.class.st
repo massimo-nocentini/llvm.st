@@ -387,6 +387,26 @@ LLVMCoroutineLoweringTest >> testDestroyBeforeTheEnd [
 	self assertOutput: 'alloc step step destroy cleanup free end'
 ]
 
+{ #category : 'tests - elision' }
+LLVMCoroutineLoweringTest >> testFrameElidedWhenTheCoroutineEndsByItself [
+	"Without a final suspend the second part runs into the cleanup."
+
+	self defineTracingAllocator.
+	self defineFunction: 'twice' returning: LLVMType ptr parameters: { LLVMType i32 } do: [ :b :function |
+		| coroutine |
+		coroutine := LLVMCoroutine on: b.
+		coroutine beginAllocatingWith: 'allocate' sizeType: LLVMType i64.
+		self print: 'first' on: b.
+		coroutine suspend.
+		self print: (function argumentAt: 1) on: b.
+		b br: coroutine cleanupBlock.
+		coroutine endFreeingWith: 'release' ].
+	self defineMain: [ :b |
+		b coroResume: (b call: 'twice' returnType: LLVMType ptr args: { LLVMValue i32: 2 }).
+		self print: 'end' on: b ].
+	self assertOutput: 'alloc first 2 free end' optimized: 'first 2 end'
+]
+
 { #category : 'tests - switched-resume' }
 LLVMCoroutineLoweringTest >> testGeneratorIsSplit [
 
