@@ -63,6 +63,23 @@ LLVMPass2SpecializedStencilsTest >> extractFunctionNamed: stencilFuncName from: 
 	^ ''
 ]
 
+{ #category : 'helpers' }
+LLVMPass2SpecializedStencilsTest >> run: stencilName in: irString stack: anArray prepare: aBlock [
+	"Run the stencil, whose name ends with the state of the tos register, on a stack that holds anArray, top first."
+
+	| machine |
+	machine := LLVMIrMachine atBytecodeWithStack: anArray tosInRegister: (stencilName endsWith: '_s1').
+	aBlock value: machine.
+	machine run: (self extractFunctionNamed: 'stencil_' , stencilName from: irString) lines.
+	^ machine
+]
+
+{ #category : 'helpers' }
+LLVMPass2SpecializedStencilsTest >> smallIntegerOop: anInteger [
+
+	^ ((anInteger bitShift: 3) + 1) bitAnd: 16rFFFFFFFFFFFFFFFF
+]
+
 { #category : 'tests' }
 LLVMPass2SpecializedStencilsTest >> testArithmeticAndCollectionSplitStencils [
 
@@ -186,6 +203,49 @@ LLVMPass2SpecializedStencilsTest >> testComparisonEqualityRemoteTempAndReturnSte
 		rtfPop := self extractFunctionNamed: 'stencil_pop_store_remote_temp_fp_s0' from: ir.
 		self assert: (rtfPop includesSubstring: 'i64 ' , LLVMHotStateOffsets offOldMask printString).
 		self assert: (rtfPop includesSubstring: 'getelementptr inbounds i64, ptr %sp, i64 1') ]
+]
+
+{ #category : 'tests' }
+LLVMPass2SpecializedStencilsTest >> testFastComparesAnswerWhatSmalltalkAnswers [
+
+	#( 'x86_64' 'aarch64' ) do: [ :target |
+		| ir |
+		ir := self emittedIrForTarget: target.
+		#( #( 'lt' #< ) #( 'le' #<= ) #( 'gt' #> ) #( 'ge' #>= ) #( 'eq' #= ) #( 'ne' #~= ) ) do: [ :spec |
+			#( '_s0' '_s1' ) do: [ :state |
+				#( #( 3 3 ) #( 3 5 ) #( 5 3 ) #( -4 2 ) #( 2 -4 ) ) do: [ :pair |
+					| stack answer exitOf |
+					stack := {
+						         (self smallIntegerOop: pair second).
+						         (self smallIntegerOop: pair first).
+						         1001 }.
+					answer := pair first perform: spec second with: pair second.
+					exitOf := [ :name |
+						          | machine |
+						          machine := self run: name , '_fast' , state in: ir stack: stack prepare: [ :m |  ].
+						          {
+							          machine target.
+							          (machine stackFrom: machine arguments third).
+							          machine arguments fifth } ].
+					self
+						assert: (exitOf value: 'send_' , spec first)
+						equals: {
+								'@__vm_hole_fallthrough'.
+								#( 1001 ).
+								(answer
+									 ifTrue: [ LLVMIrMachine trueOop ]
+									 ifFalse: [ LLVMIrMachine falseOop ]) }.
+					{
+						(answer -> '_jtrue').
+						(answer not -> '_jfalse') } do: [ :jump |
+						self
+							assert: (exitOf value: 'fused_' , spec first , jump value)
+							equals: {
+									(jump key
+										 ifTrue: [ '@__vm_hole_target' ]
+										 ifFalse: [ '@__vm_hole_fallthrough' ]).
+									#( 1001 ).
+									#poison } ] ] ] ] ]
 ]
 
 { #category : 'tests' }
