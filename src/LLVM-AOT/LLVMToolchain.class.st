@@ -26,6 +26,14 @@ LLVMToolchain class >> toolNamed: aToolName [
 	^ candidates detect: [ :each | each isFile ] ifFound: [ :each | each fullName ] ifNone: [ nil ]
 ]
 
+{ #category : 'private' }
+LLVMToolchain >> compile: aModule passes: passes to: aFileType [
+	"Lower the module and make program.o of it."
+
+	self run: 'opt' with: '-passes="' , passes , '" ' , (self write: aModule printIR to: 'input.ll') , ' -o program.bc'.
+	self run: 'llc' with: '-O2 -relocation-model=pic -filetype=' , aFileType , ' program.bc -o program.o'
+]
+
 { #category : 'accessing' }
 LLVMToolchain >> directory [
 
@@ -38,6 +46,13 @@ LLVMToolchain >> initialize [
 	super initialize.
 	directory := FileLocator temp / ('llvm_toolchain_' , UUID new asString36).
 	directory ensureCreateDirectory
+]
+
+{ #category : 'private' }
+LLVMToolchain >> linkerName [
+	"Only to link, with the C library of this machine."
+
+	^ (self class toolNamed: 'clang') ifNil: [ 'cc' ] ifNotNil: [ 'clang' ]
 ]
 
 { #category : 'running' }
@@ -55,6 +70,16 @@ LLVMToolchain >> missingTools [
 	#( 'opt' 'llc' ) do: [ :each |
 		(self class toolNamed: each) ifNil: [ ^ 'opt/llc not available on PATH: no ' , each ] ].
 	^ nil
+]
+
+{ #category : 'running' }
+LLVMToolchain >> outputOf: aModule passes: passes [
+	"What the main function of the module prints, after these passes of opt."
+
+	self compile: aModule passes: passes to: 'obj'.
+	self run: self linkerName with: 'program.o -o program'.
+	LibC uniqueInstance system: 'cd "' , directory fullName , '" && ./program > output.txt'.
+	^ (directory / 'output.txt') contents
 ]
 
 { #category : 'initialize-release' }

@@ -17,6 +17,17 @@ LLVMToolchainTest >> newToolchain [
 	^ LLVMToolchain new
 ]
 
+{ #category : 'helpers' }
+LLVMToolchainTest >> programDoing: aBlock [
+	"A module whose function main has the code of the block, which gets the builder."
+
+	^ (LLVMModule named: 'm')
+		  defineFunction: 'main' returnType: LLVMType i32 paramTypes: {  } do: [ :b |
+			  aBlock value: b.
+			  b ret: (LLVMValue i32: 0) ];
+		  yourself
+]
+
 { #category : 'running' }
 LLVMToolchainTest >> setUp [
 
@@ -87,6 +98,18 @@ LLVMToolchainTest >> testRunWithoutTheTool [
 			raise: Error
 			whoseDescriptionIncludes: 'There is no opt'
 			description: 'no error' ]
+]
+
+{ #category : 'tests - running' }
+LLVMToolchainTest >> testRunsAProgram [
+
+	| module |
+	self skipWithout: toolchain missingTools.
+	module := self programDoing: [ :b |
+		          b
+			          printLine: 'main: %d' with: { LLVMValue i32: 42 };
+			          printLine: 'main: end' with: {  } ].
+	self assert: (toolchain outputOf: module passes: 'default<O2>') lines equals: #( 'main: 42' 'main: end' )
 ]
 
 { #category : 'tests - finding' }
