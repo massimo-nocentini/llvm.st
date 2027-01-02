@@ -335,6 +335,24 @@ LLVMCoroutineLoweringTest >> testAwaitSuspendVoidAndBool [
 	self assertOutput: 'tell ask ready 1 tell ask 0 ready 1'
 ]
 
+{ #category : 'tests - elision' }
+LLVMCoroutineLoweringTest >> testCoroElideRemovesTheAllocation [
+	"The pass wants the split coroutine inlined into the function that destroys it."
+
+	self defineTracingAllocator.
+	self defineGenerator.
+	self defineMain: [ :b |
+		| handle |
+		handle := b call: 'generator' returnType: LLVMType ptr args: { LLVMValue i32: 3 }.
+		b coroResume: handle.
+		self print: (b load: LLVMType i32 from: (b coroPromise: handle align: 4) align: 4) on: b.
+		b coroDestroy: handle ].
+	self assert: (self outputWithPasses: 'coro-early,cgscc(coro-split,inline),coro-cleanup') equals: 'alloc 1 free'.
+	self
+		assert: (self outputWithPasses: 'coro-early,cgscc(coro-split,inline,function(coro-elide)),coro-cleanup')
+		equals: '1'
+]
+
 { #category : 'tests - switched-resume' }
 LLVMCoroutineLoweringTest >> testCustomAbiIsAcceptedUntilCoroSplit [
 
