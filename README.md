@@ -293,6 +293,18 @@ LLVMXRayExamples openWorkbenchOnDotProductAB.
 
 `<llvmGenerator>` and `<llvmCallCC>` do not use them.
 
+### Patterns
+
+`LLVMCoroutinePatterns` shows what coroutines are good for, in eight small programs: `generator`, `earlyCancel`, `lazyPipeline`, `treeWalk`, `sameFringe`, `producerAndConsumer`, `cooperativeScheduler` and `asyncAwait`. Click on the icon of a method in the class browser, or evaluate
+
+```smalltalk
+LLVMCoroutinePatterns treeWalk inspect.
+```
+
+With the group `Spec` the inspector runs the program and draws what each coroutine does and when. [**docs/gallery.md**](docs/gallery.md#coroutine-patterns) has all methods with their pictures.
+
+![What the coroutines of treeWalk do, from top to bottom](docs/images/coroutine-treeWalk.png)
+
 ## Packages & Groups
 
 - `LLVM-Compiler` (`Core`): `LLVMCompiler`, `LLVMPragmaPlugin`, `LLVMInlineSelfPlugin`, `LLVMTailRecursionPlugin`, `LLVMAOTPragmaPlugin`, `LLVMJitPragmaPlugin`, `LLVMAOTEligibility`, `LLVMAOTProfileExporter`, `LLVMAOTProfileAuditor`
