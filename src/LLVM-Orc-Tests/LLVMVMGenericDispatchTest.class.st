@@ -901,6 +901,54 @@ LLVMVMGenericDispatchTest >> testMovingGCStressAndZeroStubFrameWhenVMPrimitivePr
 		self assert: (inst gcMix: 'hello' tag: #keepAliveSym) equals: 14 ]
 ]
 
+{ #category : 'tests - regressions' }
+LLVMVMGenericDispatchTest >> testStaleNativeDispatcherRetiresOnlyItsOwnUnit [
+	"When the rules change while a dispatcher is compiled, its code is useless. Retire that code, but do not uninstall the dispatcher id, which can have newer code by then."
+
+	| host stubEngineClass entry |
+	host := self newTempClassNamed: #LLVMGDStaleHost superclass: Object slots: #(  ).
+	stubEngineClass := self
+		                   newTempClassNamed: #LLVMGDStaleEngine
+		                   superclass: LLVMOrcEngine
+		                   slots: #( #log #whileInstalling ).
+	stubEngineClass
+		compile: 'log ^ log';
+		compile: 'log: aCollection whileInstalling: aBlock log := aCollection. whileInstalling := aBlock';
+		compile: 'isGenericDispatcherSupported ^ true';
+		compile: 'isEnabled ^ true';
+		compile: 'vmLayout ^ LLVMTargetLayout defaultOffline';
+		compile: 'installGenericDispatcherId: id epoch: epoch ir: ir symbol: symbol optLevel: optLevel
+	whileInstalling value.
+	^ #unit';
+		compile: 'retireCodeUnit: aUnit log add: #retired -> aUnit';
+		compile: 'uninstallGenericDispatcherId: id log add: #uninstalled -> id'.
+	self trackGeneric: #staleEval: on: host.
+	LLVMGenericDispatch
+		for: #staleEval:
+		on: host
+		whenExact: { host. SmallInteger }
+		compile: 'staleEval: x ^ x + 3'.
+	entry := LLVMGenericDispatch entryFor: #staleEval: on: host.
+	#( false true ) do: [ :isAsync |
+		| stubEngine |
+		stubEngine := stubEngineClass new.
+		stubEngine
+			log: OrderedCollection new
+			whileInstalling: [ entry rebuildDescriptorAndBumpEpoch: false ].
+		entry engine: stubEngine.
+		self
+			assert: (entry compileNativeDispatcherOptLevel: 2 async: isAsync)
+			equals: isAsync.
+		isAsync ifTrue: [
+			| deadline |
+			deadline := Time millisecondClockValue + 5000.
+			[ stubEngine log isEmpty and: [ Time millisecondClockValue < deadline ] ] whileTrue: [
+				(Delay forMilliseconds: 5) wait ] ].
+		self assert: stubEngine log asArray equals: { #retired -> #unit }.
+		self assert: entry orcUnit isNil.
+		self deny: entry isCompiledForCurrentEpoch ]
+]
+
 { #category : 'tests - specificity' }
 LLVMVMGenericDispatchTest >> testSymmetricVsClosAmbiguityExactClassFallbackAndResolveQueries [
 

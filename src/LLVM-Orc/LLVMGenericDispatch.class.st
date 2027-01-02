@@ -2467,7 +2467,7 @@ LLVMGenericDispatch >> compileNativeDispatcherOptLevel: optLevel async: isAsyncB
 	"Emit the LLVM 23 IR decision tree once for the current descriptor epoch and, when LLVMOrcEngine supports ABI v4 generic dispatchers, compile & install it into the VM.
 	When `isAsyncBoolean` is true, schedules IR emission and ORC compilation on a background Smalltalk process off the UI thread."
 
-	| eng descSnap epSnap sym layout ir unit |
+	| eng descSnap epSnap sym layout compile bgProc |
 	eng := self engine.
 	eng isGenericDispatcherSupported ifFalse: [
 		self buildDecisionTreeIR.
@@ -2481,70 +2481,21 @@ LLVMGenericDispatch >> compileNativeDispatcherOptLevel: optLevel async: isAsyncB
 		epSnap := epoch.
 		sym := self nextSymbolNameForEpoch: epSnap ].
 	layout := eng vmLayout.
-
-	isAsyncBoolean == true ifTrue: [
-		| bgProc |
-		self cancelAsyncCompileSilently.
-		bgProc := [
-		          [
-		          | asyncIr asyncUnit shouldInstall |
-		          asyncIr := LLVMGenericDecisionTreeCompiler new
-			                     descriptor: descSnap;
-			                     symbolName: sym;
-			                     targetLayout: layout;
-			                     buildIR.
-		          shouldInstall := self class lock critical: [
-			                           disposed ~~ true and: [ epoch = epSnap ] ].
-		          shouldInstall ifTrue: [
-			          asyncUnit := eng
-				                       installGenericDispatcherId: dispatcherId
-				                       epoch: epSnap
-				                       ir: asyncIr
-				                       symbol: sym
-				                       optLevel: optLevel.
-			          self class lock critical: [
-				          (disposed ~~ true and: [ epoch = epSnap ])
-					          ifTrue: [
-						          compiledIR := asyncIr.
-						          compiledSymbolName := sym.
-						          compiledEpoch := epSnap.
-						          orcUnit := asyncUnit ]
-					          ifFalse: [
-						          [ eng retireCodeUnit: asyncUnit ]
-							          on: Error
-							          do: [ :ignore | ] ] ] ] ]
-			          on: Error
-			          do: [ :ignore | ] ] newProcess.
-		bgProc priority: Processor userBackgroundPriority.
-		bgProc name: 'LLVMGenericDispatch async ORC ' , sym.
-		self class lock critical: [ asyncCompileProcess := bgProc ].
-		bgProc resume.
-		^ true ].
+	compile := [
+	           self
+		           installDecisionTreeFor: descSnap
+		           epoch: epSnap
+		           symbol: sym
+		           layout: layout
+		           optLevel: optLevel ].
 
 	self cancelAsyncCompileSilently.
-	ir := LLVMGenericDecisionTreeCompiler new
-		      descriptor: descSnap;
-		      symbolName: sym;
-		      targetLayout: layout;
-		      buildIR.
-	unit := eng
-		        installGenericDispatcherId: dispatcherId
-		        epoch: epSnap
-		        ir: ir
-		        symbol: sym
-		        optLevel: optLevel.
-	self class lock critical: [
-		(disposed ~~ true and: [ epoch = epSnap ])
-			ifTrue: [
-				compiledIR := ir.
-				compiledSymbolName := sym.
-				compiledEpoch := epSnap.
-				orcUnit := unit ]
-			ifFalse: [
-				[ eng uninstallGenericDispatcherId: dispatcherId ]
-					on: Error
-					do: [ :ignore | ].
-				^ false ] ].
+	isAsyncBoolean == true ifFalse: [ ^ compile value ].
+	bgProc := [ compile on: Error do: [ :ignore | ] ] newProcess.
+	bgProc priority: Processor userBackgroundPriority.
+	bgProc name: 'LLVMGenericDispatch async ORC ' , sym.
+	self class lock critical: [ asyncCompileProcess := bgProc ].
+	bgProc resume.
 	^ true
 ]
 
@@ -2876,6 +2827,38 @@ LLVMGenericDispatch >> initializeSelector: aSelector ownerClass: anOwnerClass po
 
 	self rebuildDescriptorLockedBumpEpoch: true.
 	self installStubMethodOnOwnerClass
+]
+
+{ #category : 'compiling - orc' }
+LLVMGenericDispatch >> installDecisionTreeFor: aDescriptor epoch: anEpoch symbol: aSymbolName layout: aLayout optLevel: optLevel [
+	"Compile and install the decision tree of a copy of my descriptor. Answer false if my rules changed meanwhile: then retire only the new unit, because my dispatcher id can have newer code."
+
+	| ir unit isCurrent |
+	ir := LLVMGenericDecisionTreeCompiler new
+		      descriptor: aDescriptor;
+		      symbolName: aSymbolName;
+		      targetLayout: aLayout;
+		      buildIR.
+	isCurrent := [ disposed ~~ true and: [ epoch = anEpoch ] ].
+	(self class lock critical: isCurrent) ifFalse: [ ^ false ].
+	unit := self engine
+		        installGenericDispatcherId: (aDescriptor at: 11)
+		        epoch: anEpoch
+		        ir: ir
+		        symbol: aSymbolName
+		        optLevel: optLevel.
+	^ self class lock critical: [
+		  isCurrent value
+			  ifTrue: [
+				  compiledIR := ir.
+				  compiledSymbolName := aSymbolName.
+				  compiledEpoch := anEpoch.
+				  orcUnit := unit ]
+			  ifFalse: [
+				  [ self engine retireCodeUnit: unit ]
+					  on: Error
+					  do: [ :ignore | ] ].
+		  isCurrent value ]
 ]
 
 { #category : 'private' }
