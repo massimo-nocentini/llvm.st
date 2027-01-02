@@ -92,6 +92,34 @@ LLVMCoroutineIntrinsicsTest >> testCoroAllocTakesTheTokenOfCoroId [
 ]
 
 { #category : 'tests - switched-resume' }
+LLVMCoroutineIntrinsicsTest >> testCoroAwaitSuspend [
+
+	| types awaiter |
+	types := { LLVMType ptr. LLVMType ptr }.
+	module
+		declareFunction: 'v' returnType: LLVMType void paramTypes: types;
+		declareFunction: 'b' returnType: LLVMType i1 paramTypes: types;
+		declareFunction: 'h' returnType: LLVMType ptr paramTypes: types.
+	awaiter := function argumentAt: 1.
+	self beginSwitchedCoroutine.
+	self assert: (builder coroAwaitSuspendVoid: 'v' awaiter: awaiter handle: handle) isNil.
+	self assertLast: 'call void @llvm.coro.await.suspend.void(ptr %a, ptr %hdl.1, ptr @v)'.
+	self assertDeclared: 'declare void @llvm.coro.await.suspend.void(ptr, ptr, ptr)'.
+	self assert: (builder coroAwaitSuspendBool: 'b' awaiter: awaiter handle: handle) type equals: LLVMType i1.
+	self assertLast: '%suspend.2 = call i1 @llvm.coro.await.suspend.bool(ptr %a, ptr %hdl.1, ptr @b)'.
+	self assertDeclared: 'declare i1 @llvm.coro.await.suspend.bool(ptr, ptr, ptr)'.
+	self assert: (builder coroAwaitSuspendHandle: (LLVMValue global: 'h' type: LLVMType ptr) awaiter: awaiter handle: handle) isNil.
+	self assertLast: 'call void @llvm.coro.await.suspend.handle(ptr %a, ptr %hdl.1, ptr @h)'.
+	self assertDeclared: 'declare void @llvm.coro.await.suspend.handle(ptr, ptr, ptr)'.
+	self
+		should: [ builder coroAwaitSuspendHandle: 'b' awaiter: awaiter handle: handle ]
+		refuseWith: 'llvm.coro.await.suspend.handle needs a function ptr (ptr, ptr), and @b is i1 (ptr, ptr)'.
+	self should: [ builder coroAwaitSuspendVoid: 'gone' awaiter: awaiter handle: handle ] refuseWith: 'Declare or define @gone first'.
+	self should: [ builder coroAwaitSuspendVoid: awaiter awaiter: awaiter handle: handle ] refuseWith: 'needs a function, got ptr %a'.
+	self should: [ builder coroAwaitSuspendBool: 'b' awaiter: awaiter handle: nil ] refuseWith: 'needs a ptr, got nil'
+]
+
+{ #category : 'tests - switched-resume' }
 LLVMCoroutineIntrinsicsTest >> testCoroBeginIsTheOnlyOne [
 
 	id := builder coroIdAlign: 0 promise: nil.

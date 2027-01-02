@@ -78,6 +78,76 @@ LLVMIRBuilder >> coroAlloc: idToken [
 		  name: 'alloc'
 ]
 
+{ #category : 'private - coroutines' }
+LLVMIRBuilder >> coroAwaitSuspend: aSuffix returning: aType function: aNameOrValue awaiter: awaiterValue handle: handleValue wrapperReturning: wrapperType [
+
+	| name wrapper |
+	name := 'llvm.coro.await.suspend.' , aSuffix.
+	self
+		coroCheckIn: #( 'llvm.coro.id' ) for: name;
+		coroCheckPointer: awaiterValue for: name;
+		coroCheckPointer: handleValue for: name.
+	wrapper := self
+		           coroFunction: aNameOrValue
+		           type: (LLVMType functionReturning: wrapperType params: { LLVMType ptr. LLVMType ptr })
+		           for: name.
+	^ self
+		  callIntrinsic: name
+		  returnType: aType
+		  paramTypes: {
+				  LLVMType ptr.
+				  LLVMType ptr.
+				  LLVMType ptr }
+		  args: {
+				  awaiterValue.
+				  handleValue.
+				  wrapper }
+		  name: 'suspend'
+]
+
+{ #category : 'coroutines - switched-resume' }
+LLVMIRBuilder >> coroAwaitSuspendBool: aFunctionNameOrValue awaiter: awaiterValue handle: handleValue [
+	"Emit `@llvm.coro.await.suspend.bool`, as coroAwaitSuspendVoid:awaiter:handle: with a function i1 (ptr, ptr). When the
+	i1 that it answers is false the coroutine goes on without a suspend."
+
+	^ self
+		  coroAwaitSuspend: 'bool'
+		  returning: LLVMType i1
+		  function: aFunctionNameOrValue
+		  awaiter: awaiterValue
+		  handle: handleValue
+		  wrapperReturning: LLVMType i1
+]
+
+{ #category : 'coroutines - switched-resume' }
+LLVMIRBuilder >> coroAwaitSuspendHandle: aFunctionNameOrValue awaiter: awaiterValue handle: handleValue [
+	"Emit `@llvm.coro.await.suspend.handle`, as coroAwaitSuspendVoid:awaiter:handle: with a function ptr (ptr, ptr). It
+	answers the handle of the coroutine to go on with: symmetric transfer, a tail call that does not grow the stack."
+
+	^ self
+		  coroAwaitSuspend: 'handle'
+		  returning: LLVMType void
+		  function: aFunctionNameOrValue
+		  awaiter: awaiterValue
+		  handle: handleValue
+		  wrapperReturning: LLVMType ptr
+]
+
+{ #category : 'coroutines - switched-resume' }
+LLVMIRBuilder >> coroAwaitSuspendVoid: aFunctionNameOrValue awaiter: awaiterValue handle: handleValue [
+	"Emit `@llvm.coro.await.suspend.void` between a coroSave: and its coroSuspend:final:. The function void (ptr awaiter,
+	ptr handle) may hand the coroutine to others, which resume it at once; LLVM keeps its code apart until the coroutine
+	is split."
+
+	^ self
+		  coroAwaitSuspend: 'void'
+		  returning: LLVMType void
+		  function: aFunctionNameOrValue
+		  awaiter: awaiterValue
+		  handle: handleValue
+		  wrapperReturning: LLVMType void
+]
+
 { #category : 'coroutines - switched-resume' }
 LLVMIRBuilder >> coroBegin: idToken memory: pointerOrNil [
 	"Emit `@llvm.coro.begin` and answer the handle of the coroutine, which is the address of its frame. The memory must have
@@ -262,6 +332,30 @@ LLVMIRBuilder >> coroFree: idToken frame: frameValue [
 		  name: 'mem'
 ]
 
+{ #category : 'private - coroutines' }
+LLVMIRBuilder >> coroFunction: aNameOrValue for: aName [
+	"The global of a function given by its name, its global or its LLVMFunction."
+
+	| function |
+	(aNameOrValue isKindOf: LLVMValue) ifFalse: [
+		aNameOrValue ifNil: [ self error: aName , ' needs a function, got nil' ].
+		function := aNameOrValue isString ifTrue: [ aNameOrValue ] ifFalse: [ aNameOrValue name ].
+		^ LLVMValue global: function type: LLVMType ptr ].
+	aNameOrValue isGlobal ifFalse: [ self error: aName , ' needs a function, got ' , aNameOrValue typedOperand ].
+	^ aNameOrValue
+]
+
+{ #category : 'private - coroutines' }
+LLVMIRBuilder >> coroFunction: aNameOrValue type: aFunctionType for: aName [
+
+	| function type |
+	function := self coroFunction: aNameOrValue for: aName.
+	type := self coroTypeOfFunction: function.
+	(type isNil or: [ type = aFunctionType ]) ifFalse: [
+		self error: aName , ' needs a function ' , aFunctionType irString , ', and ' , function irOperand , ' is ' , type irString ].
+	^ function
+]
+
 { #category : 'coroutines - handles' }
 LLVMIRBuilder >> coroHandleFromPromise: promiseValue align: alignInteger [
 	"Emit `@llvm.coro.promise` in the other direction: from the address of the promise to the handle."
@@ -419,6 +513,15 @@ LLVMIRBuilder >> coroSuspend: saveTokenOrNil final: aBoolean [
 				  (saveTokenOrNil ifNil: [ LLVMValue noneToken ]).
 				  (LLVMValue i1: aBoolean) }
 		  name: 'susp'
+]
+
+{ #category : 'private - coroutines' }
+LLVMIRBuilder >> coroTypeOfFunction: aGlobal [
+	"The type, or nil when the module has the declaration only as text."
+
+	^ self currentModule
+		  functionTypeOf: aGlobal name
+		  ifAbsent: [ self error: 'Declare or define ' , aGlobal irOperand , ' first' ]
 ]
 
 { #category : 'private - coroutines' }
