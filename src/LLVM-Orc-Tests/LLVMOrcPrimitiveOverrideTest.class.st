@@ -128,6 +128,34 @@ LLVMOrcPrimitiveOverrideTest >> tearDown [
 ]
 
 { #category : 'tests' }
+LLVMOrcPrimitiveOverrideTest >> testDisabledPluginRefusesEveryCompilationInTheSameWay [
+	"The code tells that the plugin is off ('unsupported operation' is for a VM or plugin that cannot do it at all), and the message tells how to switch it on"
+
+	engine isPrimitiveOverrideSupported ifFalse: [
+		self skip: 'LLVMOrcPlugin with primitive overrides is not loaded in this VM' ].
+	engine disable.
+	{
+		[ engine primitiveCompile: 'ir' name: 'unit' opt: 2 ].
+		[ engine primitiveCompileBitcode: #[ 1 ] name: 'unit' opt: 2 ].
+		[ engine primitiveCompileAsync: 'ir' name: 'unit' opt: 2 semaphoreIndex: 0 ].
+		[ engine primitiveCompileObjectIR: 'ir' triple: nil opt: 2 ].
+		[ engine primitiveRegister: 1 entry: 0 method: thisContext method flags: 0 ].
+		[ engine primitiveInstallGenericDispatcherId: 1 epoch: 1 ir: 'ir' symbol: 'f' opt: 2 ].
+		[ engine primitiveInvokePrimitiveUnit: 1 ].
+		[ engine primitiveRegisterExternalSymbol: 'f' address: nil ].
+		[ engine primitiveLoadLibrary: nil ].
+		[ engine primitiveCompilePrimitive: 'ir' symbol: 'f' name: 'unit' opt: 2 ].
+		[ engine primitiveRegisterNumberedPrimitive: 1 index: 580 ].
+		[ engine primitiveRegisterNamedPrimitive: 1 module: 'LiveOrcTestPlugin' name: 'f' ] } do: [ :call |
+		self
+			should: call
+			raise: LLVMOrcError
+			withExceptionDo: [ :error |
+				self assert: error errorCode equals: #'no modification'.
+				self assert: (error pluginMessage includesSubstring: 'primitiveEnable: true') ] ]
+]
+
+{ #category : 'tests' }
 LLVMOrcPrimitiveOverrideTest >> testInstallAndRevertNamedPrimitiveLive [
 
 	| obj override vmList |
