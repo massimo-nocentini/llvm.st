@@ -206,7 +206,7 @@ LLVMAOTClusterCompiler >> computeCallerBackwardLiveness [
 				(callerLiveStackByPc at: spc ifAbsent: [ nil ]) ifNotNil: [ :s | outS addAll: s ] ].
 			inT := outT copy.
 			inS := outS copy.
-			self transferLivenessFor: ins inDepth: inDepth temps: inT stack: inS.
+			ins transferLivenessAtDepth: inDepth temps: inT stack: inS.
 			oldT := (callerLiveTempsByPc at: pc) size.
 			oldS := (callerLiveStackByPc at: pc) size.
 			(callerLiveTempsByPc at: pc) addAll: inT.
@@ -214,72 +214,6 @@ LLVMAOTClusterCompiler >> computeCallerBackwardLiveness [
 			((callerLiveTempsByPc at: pc) size > oldT or: [
 				 (callerLiveStackByPc at: pc) size > oldS ]) ifTrue: [
 				changed := true ] ] ]
-]
-
-{ #category : 'private - liveness' }
-LLVMAOTClusterCompiler >> transferLivenessFor: ins inDepth: inDepth temps: liveT stack: liveS [
-
-	| op |
-	op := ins opcode.
-	((op between: 64 and: 75) or: [ op = 229 ]) ifTrue: [
-		liveS remove: inDepth + 1 ifAbsent: [ ].
-		liveT add: ins tempIndex.
-		^ self ].
-	op = 83 ifTrue: [
-		liveS remove: inDepth + 1 ifAbsent: [ ].
-		liveS add: inDepth.
-		^ self ].
-	((op between: 208 and: 215) or: [ op = 242 or: [ op = 245 ] ]) ifTrue: [
-		liveT remove: ins tempIndex ifAbsent: [ ].
-		liveS add: inDepth.
-		^ self ].
-	op = 216 ifTrue: [
-		liveS remove: inDepth ifAbsent: [ ].
-		^ self ].
-	((op between: 0 and: 63) or: [
-		 (op between: 76 and: 82) or: [
-			 #( 226 227 228 232 233 251 ) includes: op ] ]) ifTrue: [
-		liveS remove: inDepth + 1 ifAbsent: [ ].
-		^ self ].
-	op = 92 ifTrue: [
-		liveS add: inDepth.
-		^ self ].
-	((op between: 184 and: 199) or: [ op = 238 or: [ op = 239 ] ]) ifTrue: [
-		liveS add: inDepth.
-		^ self ].
-	((op between: 200 and: 207) or: [
-		 op = 240 or: [ op = 243 or: [ op = 252 or: [ op = 253 ] ] ] ]) ifTrue: [
-		liveS add: inDepth.
-		^ self ].
-	op = 231 ifTrue: [
-		| k popVals resDepth |
-		k := ins pushNewArrayCount.
-		popVals := ins pushNewArrayPopValues.
-		resDepth := popVals ifTrue: [ inDepth - k + 1 ] ifFalse: [ inDepth + 1 ].
-		liveS remove: resDepth ifAbsent: [ ].
-		popVals ifTrue: [ inDepth - k + 1 to: inDepth do: [ :i | liveS add: i ] ].
-		^ self ].
-	op = 249 ifTrue: [
-		| popCount resDepth |
-		popCount := ins closurePopCount.
-		resDepth := inDepth - popCount + 1.
-		liveS remove: resDepth ifAbsent: [ ].
-		inDepth - popCount + 1 to: inDepth do: [ :i | liveS add: i ].
-		^ self ].
-	(op between: 96 and: 127) ifTrue: [
-		| na base |
-		na := LLVMSistaDecoder specialSelectorArgCounts at: op - 96 + 1.
-		base := inDepth - na.
-		liveS remove: base ifAbsent: [ ].
-		base to: inDepth do: [ :i | liveS add: i ].
-		^ self ].
-	((op between: 128 and: 175) or: [ op = 234 or: [ op = 235 ] ]) ifTrue: [
-		| na base |
-		na := ins sendNumArgs.
-		base := inDepth - na.
-		liveS remove: base ifAbsent: [ ].
-		base to: inDepth do: [ :i | liveS add: i ].
-		^ self ]
 ]
 
 { #category : 'private - discovery' }

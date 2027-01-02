@@ -22,3 +22,22 @@ LLVMAOTDecoderTest >> testSuccessorPcs [
 	self assert: (dec byPc at: 9) successorPcs equals: #(  ).
 	self assert: (dec byPc at: 10) successorPcs equals: #(  )
 ]
+
+{ #category : 'tests' }
+LLVMAOTDecoderTest >> testRemoteTempAccessUsesTheTempVector [
+	"Opcodes 251 to 253 read the temp that holds the vector, so that temp is live before them."
+
+	| dec |
+	"0 push remote 1 of temp 3; 3 store into remote 0 of temp 4; 6 pop into remote 2 of temp 5; 9 returnReceiver"
+	dec := LLVMSistaDecoder decodeBytecodes: #[ 251 1 3 252 0 4 253 2 5 88 ].
+	#( 0 #( 3 ) #( ) 3 #( 4 ) #( 1 ) 6 #( 5 ) #( 1 ) ) groupsOf: 3 atATimeDo: [ :pc :usedTemps :usedSlots |
+		| liveTemps liveSlots |
+		liveTemps := Set new.
+		liveSlots := Set new.
+		(dec byPc at: pc)
+			transferLivenessAtDepth: (dec depthAtPc: pc)
+			temps: liveTemps
+			stack: liveSlots.
+		self assert: liveTemps asSortedCollection asArray equals: usedTemps.
+		self assert: liveSlots asSortedCollection asArray equals: usedSlots ]
+]

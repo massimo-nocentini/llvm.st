@@ -120,6 +120,19 @@ LLVMSistaInstruction >> isReturn [
 	^ opcode between: 88 and: 94
 ]
 
+{ #category : 'testing' }
+LLVMSistaInstruction >> isStore [
+	"Whether I store the top of the stack into an instance variable, a temp, a remote temp or a literal variable, with or without popping it."
+
+	^ (opcode between: 200 and: 215) or: [ #( 240 241 242 243 244 245 252 253 ) includes: opcode ]
+]
+
+{ #category : 'testing' }
+LLVMSistaInstruction >> isTempStore [
+
+	^ (opcode between: 208 and: 215) or: [ opcode = 242 or: [ opcode = 245 ] ]
+]
+
 { #category : 'accessing' }
 LLVMSistaInstruction >> jumpTarget [
 
@@ -397,6 +410,24 @@ LLVMSistaInstruction >> stackEffect: anInteger [
 ]
 
 { #category : 'decoding' }
+LLVMSistaInstruction >> replacedOperandCount [
+	"How many stack entries I replace by the one that I push, or nil when I do not push."
+
+	(opcode between: 0 and: 82) ifTrue: [ ^ 0 ].
+	(opcode between: 96 and: 127) ifTrue: [
+		^ (LLVMSistaDecoder specialSelectorArgCounts at: opcode - 95) + 1 ].
+	((opcode between: 128 and: 175) or: [ opcode = 234 or: [ opcode = 235 ] ]) ifTrue: [
+		^ self sendNumArgs + 1 ].
+	(#( 226 227 228 229 232 233 251 ) includes: opcode) ifTrue: [ ^ 0 ].
+	opcode = 231 ifTrue: [
+		^ self pushNewArrayPopValues
+			  ifTrue: [ self pushNewArrayCount ]
+			  ifFalse: [ 0 ] ].
+	opcode = 249 ifTrue: [ ^ self closurePopCount ].
+	^ nil
+]
+
+{ #category : 'decoding' }
 LLVMSistaInstruction >> successorPcs [
 	"The pcs that can run after me: first the next instruction, then the jump target."
 
@@ -405,4 +436,23 @@ LLVMSistaInstruction >> successorPcs [
 	^ self isConditionalJump
 		  ifTrue: [ { nextPc. jumpTarget } ]
 		  ifFalse: [ { jumpTarget } ]
+]
+
+{ #category : 'decoding' }
+LLVMSistaInstruction >> transferLivenessAtDepth: depth temps: liveTemps stack: liveSlots [
+	"Turn what is live after me into what is live before me. `liveTemps` holds 0-based temp indices and `liveSlots` 1-based stack positions; I run at stack depth `depth`."
+
+	self replacedOperandCount ifNotNil: [ :count |
+		liveSlots remove: depth - count + 1 ifAbsent: [ ].
+		depth - count + 1 to: depth do: [ :slot | liveSlots add: slot ] ].
+	opcode = 83 ifTrue: [
+		liveSlots remove: depth + 1 ifAbsent: [ ].
+		liveSlots add: depth ].
+	opcode = 216 ifTrue: [ liveSlots remove: depth ifAbsent: [ ] ].
+	(opcode = 92 or: [ self isConditionalJump or: [ self isStore ] ]) ifTrue: [
+		liveSlots add: depth ].
+
+	self isTempStore ifTrue: [ liveTemps remove: self tempIndex ifAbsent: [ ] ].
+	((opcode between: 64 and: 75) or: [ opcode = 229 or: [ opcode between: 251 and: 253 ] ])
+		ifTrue: [ liveTemps add: self tempIndex ]
 ]
