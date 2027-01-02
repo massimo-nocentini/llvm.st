@@ -104,6 +104,36 @@ LLVMCompilerCoBootstrapTest >> tearDown [
 ]
 
 { #category : 'tests' }
+LLVMCompilerCoBootstrapTest >> testAnnotatedMethodQueriesFindClassSideAndTraitMethodsInNameOrder [
+
+	| cls tr queries |
+	cls := self
+		       newNamedSubclassOf: Object
+		       named: #LLVMCoBootQueryFixture
+		       package: 'LLVM-Compiler-Tests-CoBootstrapTemp'.
+	tr := self
+		      newNamedTrait: #LLVMCoBootQueryTrait
+		      package: 'LLVM-Compiler-Tests-CoBootstrapTemp'.
+	queries := Dictionary new
+		           at: #aotAnnotatedMethods put: 'aot: x <llvmAot> ^ x';
+		           at: #jitAnnotatedMethods put: 'jit: x <llvmJit: #eager> ^ x';
+		           at: #tailRecursiveAnnotatedMethods put: 'tail: x <llvmTailRecursive> ^ x';
+		           at: #generatorAnnotatedMethods put: 'generator: x <llvmGenerator> self yield: x';
+		           at: #callCCAnnotatedMethods put: 'callCC: x <llvmCallCC> ^ x';
+		           yourself.
+	queries keysAndValuesDo: [ :query :source |
+		| names |
+		{ tr. cls class. cls } do: [ :each | each compile: source ].
+		names := (LLVMCompiler perform: query) collect: [ :each |
+			         LLVMAOTProfileExporter methodDisplayNameFor: each ].
+		self assert: names asArray equals: names asArray sort.
+		self
+			assert: (names select: [ :each | each beginsWith: 'LLVMCoBootQuery' ]) asArray
+			equals: (#( 'LLVMCoBootQueryFixture class>>#' 'LLVMCoBootQueryFixture>>#' 'LLVMCoBootQueryTrait>>#' )
+					 collect: [ :each | each , (source substrings: ' ') first ]) ]
+]
+
+{ #category : 'tests' }
 LLVMCompilerCoBootstrapTest >> testCoBootstrapSummaryCountsAndInstallState [
 
 	| baseline cls after summaryInstalled |

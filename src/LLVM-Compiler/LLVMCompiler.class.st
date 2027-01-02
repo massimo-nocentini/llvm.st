@@ -49,18 +49,10 @@ LLVMCompiler class >> aotAnnotatedMethods [
 LLVMCompiler class >> aotAnnotatedMethodsForTarget: aTargetSymbol [
 	"Answer all installed local methods on registered classes and traits carrying a valid <llvmAot> pragma applicable to aTargetSymbol (#all, #native, or #wasm)"
 
-	| result |
 	(LLVMAOTPragmaPlugin validTargets includes: aTargetSymbol) ifFalse: [
 		self error: 'Invalid AOT target: expected #all, #native, or #wasm, got ' , aTargetSymbol printString ].
-	result := OrderedCollection new.
-	Smalltalk globals allClassesAndTraits do: [ :classOrTrait |
-		{ classOrTrait. classOrTrait classSide } do: [ :behavior |
-			behavior localMethods do: [ :method |
-				(LLVMAOTPragmaPlugin method: method matchesTarget: aTargetSymbol) ifTrue: [
-					result add: method ] ] ] ].
-	^ result sorted: [ :a :b |
-		  (LLVMAOTProfileExporter methodDisplayNameFor: a)
-		  <= (LLVMAOTProfileExporter methodDisplayNameFor: b) ]
+	^ self installedMethodsSelect: [ :method |
+		  LLVMAOTPragmaPlugin method: method matchesTarget: aTargetSymbol ]
 ]
 
 { #category : 'analysis' }
@@ -120,16 +112,8 @@ LLVMCompiler class >> exportAOTProfileTo: aFilePath [
 LLVMCompiler class >> callCCAnnotatedMethods [
 	"Answer all installed local methods on registered classes and traits carrying a valid <llvmCallCC> pragma"
 
-	| result |
-	result := OrderedCollection new.
-	Smalltalk globals allClassesAndTraits do: [ :classOrTrait |
-		{ classOrTrait. classOrTrait classSide } do: [ :behavior |
-			behavior localMethods do: [ :method |
-				(LLVMCallCCPlugin isCallCCMethod: method) ifTrue: [
-					result add: method ] ] ] ].
-	^ result sorted: [ :a :b |
-		  (LLVMAOTProfileExporter methodDisplayNameFor: a)
-		  <= (LLVMAOTProfileExporter methodDisplayNameFor: b) ]
+	^ self installedMethodsSelect: [ :method |
+		  LLVMCallCCPlugin isCallCCMethod: method ]
 ]
 
 { #category : 'analysis' }
@@ -177,32 +161,16 @@ LLVMCompiler class >> configureCompiler: anOpalCompiler [
 LLVMCompiler class >> generatorAnnotatedMethods [
 	"Answer all installed local methods on registered classes and traits carrying <llvmGenerator>"
 
-	| result |
-	result := OrderedCollection new.
-	Smalltalk globals allClassesAndTraits do: [ :classOrTrait |
-		{ classOrTrait. classOrTrait classSide } do: [ :behavior |
-			behavior localMethods do: [ :method |
-				(LLVMGeneratorPlugin isGeneratorMethod: method) ifTrue: [
-					result add: method ] ] ] ].
-	^ result sorted: [ :a :b |
-		  (LLVMAOTProfileExporter methodDisplayNameFor: a)
-		  <= (LLVMAOTProfileExporter methodDisplayNameFor: b) ]
+	^ self installedMethodsSelect: [ :method |
+		  LLVMGeneratorPlugin isGeneratorMethod: method ]
 ]
 
 { #category : 'analysis' }
 LLVMCompiler class >> inlineSelfAnnotatedMethods [
 	"Answer all installed local methods on registered classes and traits carrying a valid <llvmInlineSelf:> or <llvmInlineSelf:mode:> pragma"
 
-	| result |
-	result := OrderedCollection new.
-	Smalltalk globals allClassesAndTraits do: [ :classOrTrait |
-		{ classOrTrait. classOrTrait classSide } do: [ :behavior |
-			behavior localMethods do: [ :method |
-				(LLVMInlineSelfPlugin inlineSelfSpecForMethod: method) ifNotNil: [
-					result add: method ] ] ] ].
-	^ result sorted: [ :a :b |
-		  (LLVMAOTProfileExporter methodDisplayNameFor: a)
-		  <= (LLVMAOTProfileExporter methodDisplayNameFor: b) ]
+	^ self installedMethodsSelect: [ :method |
+		  (LLVMInlineSelfPlugin inlineSelfSpecForMethod: method) notNil ]
 ]
 
 { #category : 'installing' }
@@ -211,6 +179,19 @@ LLVMCompiler class >> install [
 
 	<script>
 	self plugins do: [ :plugin | plugin install ]
+]
+
+{ #category : 'private' }
+LLVMCompiler class >> installedMethodsSelect: aBlock [
+	"Answer the local methods of the registered classes and traits, both sides, for which aBlock answers true, in name order"
+
+	| result |
+	result := OrderedCollection new.
+	Smalltalk globals allClassesAndTraits do: [ :classOrTrait |
+		{ classOrTrait. classOrTrait classSide } do: [ :behavior |
+			behavior localMethods do: [ :method |
+				(aBlock value: method) ifTrue: [ result add: method ] ] ] ].
+	^ LLVMAOTProfileExporter sortedByDisplayName: result
 ]
 
 { #category : 'testing' }
@@ -223,17 +204,9 @@ LLVMCompiler class >> isInstalled [
 LLVMCompiler class >> jitAnnotatedMethods [
 	"Answer all installed local methods on registered classes and traits carrying a valid <llvmJit:> or <llvmJitNoOSR> pragma"
 
-	| result |
-	result := OrderedCollection new.
-	Smalltalk globals allClassesAndTraits do: [ :classOrTrait |
-		{ classOrTrait. classOrTrait classSide } do: [ :behavior |
-			behavior localMethods do: [ :method |
-				((LLVMJitPragmaPlugin jitModeForMethod: method) notNil or: [
-					 LLVMJitPragmaPlugin isNoOSRMethod: method ]) ifTrue: [
-					result add: method ] ] ] ].
-	^ result sorted: [ :a :b |
-		  (LLVMAOTProfileExporter methodDisplayNameFor: a)
-		  <= (LLVMAOTProfileExporter methodDisplayNameFor: b) ]
+	^ self installedMethodsSelect: [ :method |
+		  (LLVMJitPragmaPlugin jitModeForMethod: method) notNil or: [
+			  LLVMJitPragmaPlugin isNoOSRMethod: method ] ]
 ]
 
 { #category : 'analysis' }
@@ -284,9 +257,7 @@ LLVMCompiler class >> recompileAnnotatedMethodsInClass: aBehavior [
 			((self isRewrittenMethod: method) and: [ method hasSourceCode ]) ifTrue: [
 				otherMethods add: method ] ] ].
 	^ self
-		  recompileRemainingMethods: (otherMethods sorted: [ :a :b |
-				   (LLVMAOTProfileExporter methodDisplayNameFor: a)
-				   <= (LLVMAOTProfileExporter methodDisplayNameFor: b) ])
+		  recompileRemainingMethods: (LLVMAOTProfileExporter sortedByDisplayName: otherMethods)
 		  appendingTo: recompiled
 ]
 
@@ -306,9 +277,7 @@ LLVMCompiler class >> recompileAnnotatedMethodsInPackage: aPackageName [
 					 method origin == method methodClass and: [ self isRewrittenMethod: method ] ] ] ])
 			ifTrue: [ otherMethods add: method ] ].
 	^ self
-		  recompileRemainingMethods: (otherMethods sorted: [ :a :b |
-				   (LLVMAOTProfileExporter methodDisplayNameFor: a)
-				   <= (LLVMAOTProfileExporter methodDisplayNameFor: b) ])
+		  recompileRemainingMethods: (LLVMAOTProfileExporter sortedByDisplayName: otherMethods)
 		  appendingTo: recompiled
 ]
 
@@ -426,16 +395,8 @@ LLVMCompiler class >> recompileRemainingMethods: aMethodCollection appendingTo: 
 LLVMCompiler class >> tailRecursiveAnnotatedMethods [
 	"Answer all installed local methods on registered classes and traits carrying a valid <llvmTailRecursive> or <llvmTailRecursive:> pragma"
 
-	| result |
-	result := OrderedCollection new.
-	Smalltalk globals allClassesAndTraits do: [ :classOrTrait |
-		{ classOrTrait. classOrTrait classSide } do: [ :behavior |
-			behavior localMethods do: [ :method |
-				(LLVMTailRecursionPlugin tailRecursiveModeForMethod: method) ifNotNil: [
-					result add: method ] ] ] ].
-	^ result sorted: [ :a :b |
-		  (LLVMAOTProfileExporter methodDisplayNameFor: a)
-		  <= (LLVMAOTProfileExporter methodDisplayNameFor: b) ]
+	^ self installedMethodsSelect: [ :method |
+		  (LLVMTailRecursionPlugin tailRecursiveModeForMethod: method) notNil ]
 ]
 
 { #category : 'installing' }

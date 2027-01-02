@@ -541,9 +541,7 @@ LLVMInlineSelfPlugin class >> sortMethodsInDependencyOrder: aMethodCollection [
 	"Topologically sort aMethodCollection so helpers appear before callers, breaking ties deterministically by display name and guarding against cycles."
 
 	| sorted methodSet visited visiting ordered |
-	sorted := aMethodCollection asArray sorted: [ :a :b |
-		          (LLVMAOTProfileExporter methodDisplayNameFor: a)
-		          <= (LLVMAOTProfileExporter methodDisplayNameFor: b) ].
+	sorted := LLVMAOTProfileExporter sortedByDisplayName: aMethodCollection asArray.
 	methodSet := IdentitySet withAll: sorted.
 	visited := IdentitySet new.
 	visiting := IdentitySet new.

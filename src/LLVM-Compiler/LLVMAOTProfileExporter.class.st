@@ -466,6 +466,13 @@ LLVMAOTProfileExporter class >> sanitizeIdFor: aMethodName index: zeroBasedIndex
 	^ 'm' , idxStr , '_' , sanitized
 ]
 
+{ #category : 'formatting' }
+LLVMAOTProfileExporter class >> sortedByDisplayName: aMethodCollection [
+
+	^ aMethodCollection sorted: [ :a :b |
+		  (self methodDisplayNameFor: a) <= (self methodDisplayNameFor: b) ]
+]
+
 { #category : 'validation' }
 LLVMAOTProfileExporter class >> validateKnownSendLiterals: rawValue numLiterals: numLiterals [
 	"Validate and normalize optional 'known_send_literals' JSON field.
@@ -555,8 +562,7 @@ LLVMAOTProfileExporter >> collectFromMethods: aMethodCollection [
 	self validateRequestedTarget.
 	self resetCollectionState.
 
-	sorted := aMethodCollection asArray sorted: [ :a :b |
-		          (self class methodDisplayNameFor: a) <= (self class methodDisplayNameFor: b) ].
+	sorted := self class sortedByDisplayName: aMethodCollection asArray.
 
 	sorted do: [ :method | self processMethod: method ].
 	self rebuildEntries
@@ -584,16 +590,10 @@ LLVMAOTProfileExporter >> description: aString [
 { #category : 'private' }
 LLVMAOTProfileExporter >> discoverSystemPragmaMethods [
 
-	| selectors discovered |
+	| selectors |
 	selectors := LLVMAOTPragmaPlugin aotDiscoveryPragmaSelectors.
-	discovered := OrderedCollection new.
-	Smalltalk globals allClassesAndTraits do: [ :classOrTrait |
-		{ classOrTrait. classOrTrait classSide } do: [ :behavior |
-			behavior localMethods do: [ :method |
-				(method pragmas anySatisfy: [ :p | selectors includes: p selector ]) ifTrue: [
-					discovered add: method ] ] ] ].
-	^ discovered asArray sorted: [ :a :b |
-		  (self class methodDisplayNameFor: a) <= (self class methodDisplayNameFor: b) ]
+	^ (LLVMCompiler installedMethodsSelect: [ :method |
+		   method pragmas anySatisfy: [ :p | selectors includes: p selector ] ]) asArray
 ]
 
 { #category : 'private' }
