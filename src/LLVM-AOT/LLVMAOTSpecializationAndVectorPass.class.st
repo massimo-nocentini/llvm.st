@@ -845,23 +845,7 @@ LLVMAOTSpecializationAndVectorPass >> computeInnermostLoopHeaders [
 { #category : 'private - loop analysis' }
 LLVMAOTSpecializationAndVectorPass >> successorsForInstruction: ins [
 
-	| op depthAt |
-	op := ins opcode.
-	depthAt := self decoder depthAt.
-	(op between: 88 and: 94) ifTrue: [ ^ #(  ) ].
-	((op between: 176 and: 183) or: [ op = 237 ]) ifTrue: [
-		^ (depthAt includesKey: ins jumpTarget)
-			  ifTrue: [ { ins jumpTarget } ]
-			  ifFalse: [ #(  ) ] ].
-	((op between: 184 and: 199) or: [ op = 238 or: [ op = 239 ] ]) ifTrue: [
-		| out |
-		out := OrderedCollection new.
-		(depthAt includesKey: ins nextPc) ifTrue: [ out add: ins nextPc ].
-		(depthAt includesKey: ins jumpTarget) ifTrue: [ out add: ins jumpTarget ].
-		^ out asArray ].
-	^ (depthAt includesKey: ins nextPc)
-		  ifTrue: [ { ins nextPc } ]
-		  ifFalse: [ #(  ) ]
+	^ ins successorPcs select: [ :pc | self decoder depthAt includesKey: pc ]
 ]
 
 { #category : 'private - type analysis' }

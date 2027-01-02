@@ -395,3 +395,14 @@ LLVMSistaInstruction >> stackEffect: anInteger [
 
 	stackEffect := anInteger
 ]
+
+{ #category : 'decoding' }
+LLVMSistaInstruction >> successorPcs [
+	"The pcs that can run after me: first the next instruction, then the jump target."
+
+	self isReturn ifTrue: [ ^ #(  ) ].
+	self isJump ifFalse: [ ^ { nextPc } ].
+	^ self isConditionalJump
+		  ifTrue: [ { nextPc. jumpTarget } ]
+		  ifFalse: [ { jumpTarget } ]
+]

@@ -115,7 +115,7 @@ LLVMSistaDecoder >> computeStackDepthsAndCFG [
 	specialNArgs := self class specialSelectorArgCounts.
 
 	[ work isNotEmpty ] whileTrue: [
-		| cur ins op d dOut succs |
+		| cur ins op d dOut |
 		cur := work removeLast.
 		ins := byPc at: cur ifAbsent: [
 			       LLVMOrcUnsupportedMethod signal: 'Invalid jump target pc ' , cur asString ].
@@ -125,62 +125,49 @@ LLVMSistaDecoder >> computeStackDepthsAndCFG [
 		self recordTempUsageFor: ins.
 		self recordFeatureUsageFor: ins.
 		dOut := nil.
-		succs := #(  ).
 
 		(op between: 0 and: 83) ifTrue: [
-			dOut := d + 1.
-			succs := { ins nextPc } ].
+			dOut := d + 1 ].
 		(op between: 88 and: 91) ifTrue: [
-			dOut := d.
-			succs := #(  ) ].
+			dOut := d ].
 		op = 92 ifTrue: [
 			d < 1 ifTrue: [
 				LLVMOrcUnsupportedMethod signal: 'Stack underflow on returnTop at pc ' , cur asString ].
-			dOut := d - 1.
-			succs := #(  ) ].
+			dOut := d - 1 ].
 		op = 95 ifTrue: [
-			dOut := d.
-			succs := { ins nextPc } ].
+			dOut := d ].
 		(op between: 96 and: 127) ifTrue: [
 			| na |
 			na := specialNArgs at: op - 95.
 			d < (na + 1) ifTrue: [
 				LLVMOrcUnsupportedMethod signal: 'Stack underflow on special send ' , op asString , ' at pc ' , cur asString ].
-			dOut := d - na.
-			succs := { ins nextPc } ].
+			dOut := d - na ].
 		(op between: 128 and: 143) ifTrue: [
 			d < 1 ifTrue: [
 				LLVMOrcUnsupportedMethod signal: 'Stack underflow on send0 at pc ' , cur asString ].
-			dOut := d.
-			succs := { ins nextPc } ].
+			dOut := d ].
 		(op between: 144 and: 159) ifTrue: [
 			d < 2 ifTrue: [
 				LLVMOrcUnsupportedMethod signal: 'Stack underflow on send1 at pc ' , cur asString ].
-			dOut := d - 1.
-			succs := { ins nextPc } ].
+			dOut := d - 1 ].
 		(op between: 160 and: 175) ifTrue: [
 			d < 3 ifTrue: [
 				LLVMOrcUnsupportedMethod signal: 'Stack underflow on send2 at pc ' , cur asString ].
-			dOut := d - 2.
-			succs := { ins nextPc } ].
+			dOut := d - 2 ].
 		((op between: 176 and: 183) or: [ op = 237 ]) ifTrue: [
 			dOut := d.
-			ins isBackwardJump ifTrue: [ targetsSet add: ins jumpTarget ].
-			succs := { ins jumpTarget } ].
+			ins isBackwardJump ifTrue: [ targetsSet add: ins jumpTarget ] ].
 		((op between: 184 and: 199) or: [ op = 238 or: [ op = 239 ] ]) ifTrue: [
 			d < 1 ifTrue: [
 				LLVMOrcUnsupportedMethod signal: 'Stack underflow on conditional jump at pc ' , cur asString ].
 			dOut := d - 1.
-			ins isBackwardJump ifTrue: [ targetsSet add: ins jumpTarget ].
-			succs := { ins nextPc. ins jumpTarget } ].
+			ins isBackwardJump ifTrue: [ targetsSet add: ins jumpTarget ] ].
 		(op between: 200 and: 216) ifTrue: [
 			d < 1 ifTrue: [
 				LLVMOrcUnsupportedMethod signal: 'Stack underflow on pop/store opcode ' , op asString , ' at pc ' , cur asString ].
-			dOut := d - 1.
-			succs := { ins nextPc } ].
+			dOut := d - 1 ].
 		(#( 226 227 228 229 232 233 251 ) includes: op) ifTrue: [
-			dOut := d + 1.
-			succs := { ins nextPc } ].
+			dOut := d + 1 ].
 		op = 231 ifTrue: [
 			| k |
 			k := ins pushNewArrayCount.
@@ -189,8 +176,7 @@ LLVMSistaDecoder >> computeStackDepthsAndCFG [
 					d < k ifTrue: [
 						LLVMOrcUnsupportedMethod signal: 'Stack underflow on pushNewArray at pc ' , cur asString ].
 					dOut := d - k + 1 ]
-				ifFalse: [ dOut := d + 1 ].
-			succs := { ins nextPc } ].
+				ifFalse: [ dOut := d + 1 ] ].
 		(op = 233 and: [ ins charCode < 0 ]) ifTrue: [
 			LLVMOrcUnsupportedMethod signal: 'Negative extB on push Character at pc ' , cur asString ].
 		(op = 234 or: [ op = 235 ]) ifTrue: [
@@ -204,25 +190,21 @@ LLVMSistaDecoder >> computeStackDepthsAndCFG [
 			na := ins sendNumArgs.
 			d < (na + 1) ifTrue: [
 				LLVMOrcUnsupportedMethod signal: 'Stack underflow on extended send at pc ' , cur asString ].
-			dOut := d - na.
-			succs := { ins nextPc } ].
+			dOut := d - na ].
 		(#( 240 242 253 ) includes: op) ifTrue: [
 			d < 1 ifTrue: [
 				LLVMOrcUnsupportedMethod signal: 'Stack underflow on pop-store opcode ' , op asString , ' at pc ' , cur asString ].
-			dOut := d - 1.
-			succs := { ins nextPc } ].
+			dOut := d - 1 ].
 		(#( 243 245 252 ) includes: op) ifTrue: [
 			d < 1 ifTrue: [
 				LLVMOrcUnsupportedMethod signal: 'Stack underflow on store opcode ' , op asString , ' at pc ' , cur asString ].
-			dOut := d.
-			succs := { ins nextPc } ].
+			dOut := d ].
 		op = 249 ifTrue: [
 			| popN |
 			popN := ins closurePopCount.
 			d < popN ifTrue: [
 				LLVMOrcUnsupportedMethod signal: 'Stack underflow on pushFullClosure at pc ' , cur asString ].
-			dOut := d - popN + 1.
-			succs := { ins nextPc } ].
+			dOut := d - popN + 1 ].
 
 		dOut ifNil: [
 			LLVMOrcUnsupportedMethod signal: 'Unsupported SistaV1 opcode ' , op asString , ' at pc ' , cur asString ].
@@ -231,7 +213,7 @@ LLVMSistaDecoder >> computeStackDepthsAndCFG [
 		dOut > self class maxStackDepthLimit ifTrue: [
 			LLVMOrcUnsupportedMethod signal: 'Static stack depth ' , dOut asString , ' exceeds limit ' , self class maxStackDepthLimit asString ].
 
-		succs do: [ :s |
+		ins successorPcs do: [ :s |
 			(s < 0 or: [ s >= n ]) ifTrue: [
 				LLVMOrcUnsupportedMethod signal: 'Out-of-bounds target pc ' , s asString , ' from pc ' , cur asString ].
 			(depthAt includesKey: s)

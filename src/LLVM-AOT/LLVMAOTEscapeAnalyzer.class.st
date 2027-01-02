@@ -226,7 +226,7 @@ LLVMAOTEscapeAnalyzer >> computeBackwardLiveness [
 			| pc inDepth succs outTemps outStack inT inS oldTSize oldSSize |
 			pc := ins pc.
 			inDepth := decoder depthAtPc: pc.
-			succs := self successorPcsFor: ins.
+			succs := ins successorPcs.
 			outTemps := Set new.
 			outStack := Set new.
 			succs do: [ :spc |
@@ -493,7 +493,7 @@ LLVMAOTEscapeAnalyzer >> runForwardAbstractFlow [
 			state ifNotNil: [
 				inDepth := decoder depthAtPc: pc.
 				outState := self stepAbstractInstruction: ins state: state inDepth: inDepth.
-				(self successorPcsFor: ins) do: [ :spc |
+				ins successorPcs do: [ :spc |
 					(self mergeState: outState intoPc: spc) ifTrue: [ changed := true ] ] ] ] ]
 ]
 
@@ -724,19 +724,6 @@ LLVMAOTEscapeAnalyzer >> stepAbstractInstruction: ins state: state inDepth: inDe
 	"Fallback conservative escape"
 	1 to: inDepth do: [ :idx | self markAbstractValEscaped: (stack at: idx) ].
 	^ { temps. (Array new: ([ decoder depthAtPc: ins nextPc ] on: Error do: [ 0 ]) withAll: #unknown) }
-]
-
-{ #category : 'private' }
-LLVMAOTEscapeAnalyzer >> successorPcsFor: ins [
-
-	| op |
-	op := ins opcode.
-	(op between: 88 and: 92) ifTrue: [ ^ #(  ) ].
-	((op between: 176 and: 183) or: [ op = 237 ]) ifTrue: [
-		^ { ins jumpTarget } ].
-	((op between: 184 and: 199) or: [ op = 238 or: [ op = 239 ] ]) ifTrue: [
-		^ { ins jumpTarget. ins nextPc } ].
-	^ { ins nextPc }
 ]
 
 { #category : 'private' }

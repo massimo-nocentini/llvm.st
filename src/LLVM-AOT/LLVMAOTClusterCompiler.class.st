@@ -201,7 +201,7 @@ LLVMAOTClusterCompiler >> computeCallerBackwardLiveness [
 			inDepth := dec depthAtPc: pc.
 			outT := Set new.
 			outS := Set new.
-			(self successorPcsForInstruction: ins) do: [ :spc |
+			ins successorPcs do: [ :spc |
 				(callerLiveTempsByPc at: spc ifAbsent: [ nil ]) ifNotNil: [ :s | outT addAll: s ].
 				(callerLiveStackByPc at: spc ifAbsent: [ nil ]) ifNotNil: [ :s | outS addAll: s ] ].
 			inT := outT copy.
@@ -214,18 +214,6 @@ LLVMAOTClusterCompiler >> computeCallerBackwardLiveness [
 			((callerLiveTempsByPc at: pc) size > oldT or: [
 				 (callerLiveStackByPc at: pc) size > oldS ]) ifTrue: [
 				changed := true ] ] ]
-]
-
-{ #category : 'private - liveness' }
-LLVMAOTClusterCompiler >> successorPcsForInstruction: ins [
-
-	| op |
-	op := ins opcode.
-	(op between: 88 and: 94) ifTrue: [ ^ #(  ) ].
-	((op between: 176 and: 183) or: [ op = 237 ]) ifTrue: [ ^ { ins jumpTarget } ].
-	((op between: 184 and: 199) or: [ op = 238 or: [ op = 239 ] ]) ifTrue: [
-		^ { ins jumpTarget. ins nextPc } ].
-	^ { ins nextPc }
 ]
 
 { #category : 'private - liveness' }
@@ -636,7 +624,7 @@ LLVMAOTClusterCompiler >> analyzeAcyclicClusterCallee: calleeMethod nargs: expec
 
 		outStack ifNil: [ ^ nil ].
 
-		(self successorPcsForInstruction: ins) do: [ :spc |
+		ins successorPcs do: [ :spc |
 			self mergeCalleeState: { temps. outStack } intoPc: spc states: states ] ].
 
 	hasReturn ifFalse: [ ^ nil ].
@@ -1203,7 +1191,7 @@ LLVMAOTClusterCompiler >> runCallerVirtualFlowCandidates: candidates escaped: es
 					(callerLiveStackByPc at: pc ifAbsent: [ #(  ) ]) do: [ :si |
 						(si between: 1 and: state second size) ifTrue: [
 							self markVirtualEscaped: (state second at: si) into: escaped ] ] ].
-				(self successorPcsForInstruction: ins) do: [ :spc |
+				ins successorPcs do: [ :spc |
 					(self
 						 mergeCallerVirtualState: outState
 						 intoPc: spc
