@@ -6,6 +6,23 @@ Class {
 }
 
 { #category : 'helpers' }
+LLVMCoroutinePictureTest >> canvasOf: lines [
+
+	^ [ (self pictureOf: lines) canvas ]
+		  on: Error
+		  do: [ :error |
+			  (error messageText asString includesSubstring: 'libcairo') ifTrue: [ self skip: 'Cairo is not available' ].
+			  error pass ]
+]
+
+{ #category : 'helpers' }
+LLVMCoroutinePictureTest >> labelsOfEventsIn: aCanvas [
+	"The texts of the events, in the order of time."
+
+	^ aCanvas shapes asArray select: [ :each | each class = RSLabel and: [ each model isKindOf: Association ] ]
+]
+
+{ #category : 'helpers' }
 LLVMCoroutinePictureTest >> pictureOf: lines [
 
 	^ LLVMCoroutinePicture of: (String lf join: lines) title: 'test'
@@ -31,6 +48,19 @@ LLVMCoroutinePictureTest >> testEventsAreWhoAndWhat [
 LLVMCoroutinePictureTest >> testLineWithoutWhoIsOfMain [
 
 	self assert: (self pictureOf: #( 'the end' )) events asArray equals: { ('main' -> 'the end') }
+]
+
+{ #category : 'tests - picture' }
+LLVMCoroutinePictureTest >> testTimeGoesDown [
+
+	| labels x |
+	labels := self labelsOfEventsIn: (self canvasOf: #( 'main: a' 'squares: bbb' 'squares: c' 'main: ddddd' )).
+	self assert: (labels collect: [ :each | each text ]) equals: #( 'a' 'bbb' 'c' 'ddddd' ).
+	labels overlappingPairsDo: [ :above :below | self assert: above encompassingRectangle bottom < below encompassingRectangle top ].
+	x := labels collect: [ :each | each position x rounded ].
+	self assert: x first equals: x fourth.
+	self assert: x second equals: x third.
+	self assert: x first < x second
 ]
 
 { #category : 'tests - events' }

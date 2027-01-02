@@ -19,6 +19,16 @@ LLVMCoroutinePicture class >> of: aText title: aString [
 	^ self new setText: aText title: aString
 ]
 
+{ #category : 'drawing' }
+LLVMCoroutinePicture >> canvas [
+
+	| canvas |
+	canvas := RSCanvas new.
+	events withIndexDo: [ :each :i |
+		canvas addShape: ((self text: each value model: each) translateTo: (self lanes indexOf: each key) * 120 @ (self rowOf: i)) ].
+	^ canvas
+]
+
 { #category : 'private' }
 LLVMCoroutinePicture >> eventOf: aLine [
 	"A line that does not say who is of main."
@@ -49,9 +59,27 @@ LLVMCoroutinePicture >> moves [
 	^ (1 to: events size - 1) select: [ :i | (events at: i) key ~= (events at: i + 1) key ]
 ]
 
+{ #category : 'private' }
+LLVMCoroutinePicture >> rowOf: anInteger [
+	"The y of the middle of an event."
+
+	^ anInteger * 36
+]
+
 { #category : 'initialization' }
 LLVMCoroutinePicture >> setText: aText title: aString [
 
 	title := aString.
 	events := aText lines reject: [ :each | each isEmpty ] thenCollect: [ :each | self eventOf: each ]
+]
+
+{ #category : 'private' }
+LLVMCoroutinePicture >> text: aString model: anObject [
+
+	^ RSLabel new
+		  text: aString;
+		  fontSize: 13;
+		  color: (Color fromHexString: '191919');
+		  model: anObject;
+		  yourself
 ]
