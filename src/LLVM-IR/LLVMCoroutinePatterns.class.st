@@ -54,8 +54,9 @@ LLVMCoroutinePatterns class >> asyncAwait [
 	control is back in main, which plays the event loop: it answers the question and resumes fetch. When fetch ends, it
 	stores its result into its promise and goes on with the one who waits there, which is page.
 
-	I print 'page: await 1', 'fetch: ask for 1', 'main: answer 10', 'fetch: return 10' and 'fetch: close', the same
-	for 2, and at the end 'page: return 30' and 'main: got 30'. Nobody awaits page, so it goes on with coroNoop, a coroutine that does nothing.
+	I print 'page: await 1', 'fetch: ask for 1', 'main: answer 10', 'fetch: return 10' and 'fetch: close', the same for 2,
+	and at the end 'page: return 30' and 'main: got 30'. Nobody awaits page, so it goes on with coroNoop, a coroutine that
+	does nothing.
 	These are switched-resume coroutines, as in C++. The async ABI of Swift does the same in another way."
 
 	<script: 'self asyncAwait inspect'>
@@ -142,7 +143,7 @@ LLVMCoroutinePatterns class >> count: counter on: b below: limitValue do: aBlock
 			b store: (b add: value and: (LLVMValue i32: 1)) to: counter align: 4 ]
 ]
 
-{ #category : 'private' }
+{ #category : 'coroutines' }
 LLVMCoroutinePatterns class >> defineAwaitIn: module [
 	"Emit the functions that run when a coroutine suspends: void wait(ptr pair, ptr handle) leaves the coroutine in a pair,
 	and ptr waiter(ptr pair, ptr handle) answers the one that waits there, to go on with it."
@@ -155,7 +156,7 @@ LLVMCoroutinePatterns class >> defineAwaitIn: module [
 		b ret: (b load: LLVMType ptr from: (self waiterIn: (function argumentAt: 1) on: b) align: 8) ]
 ]
 
-{ #category : 'private' }
+{ #category : 'coroutines' }
 LLVMCoroutinePatterns class >> defineConsumerIn: module [
 	"Emit the coroutine ptr consumer(ptr channel). The block transfer goes on with the producer."
 
@@ -179,7 +180,7 @@ LLVMCoroutinePatterns class >> defineConsumerIn: module [
 			endFreeingWith: 'free' ]
 ]
 
-{ #category : 'private' }
+{ #category : 'coroutines' }
 LLVMCoroutinePatterns class >> defineFetchIn: module [
 	"Emit the task ptr fetch(ptr loop, i32 key). Its promise is a pair: the one who awaits it, and its result."
 
@@ -204,7 +205,7 @@ LLVMCoroutinePatterns class >> defineFetchIn: module [
 			endFreeingWith: 'free' after: [ b printLine: 'fetch: close' ] ]
 ]
 
-{ #category : 'private' }
+{ #category : 'coroutines' }
 LLVMCoroutinePatterns class >> definePageIn: module [
 	"Emit the task ptr page(ptr loop). The block await is what 'await fetch(key)' means in other languages."
 
@@ -231,7 +232,7 @@ LLVMCoroutinePatterns class >> definePageIn: module [
 			endFreeingWith: 'free' ]
 ]
 
-{ #category : 'private' }
+{ #category : 'coroutines' }
 LLVMCoroutinePatterns class >> defineParserIn: module [
 	"Emit the coroutine ptr parser(), which passes on the values of a reader and destroys it in its cleanup."
 
@@ -253,7 +254,7 @@ LLVMCoroutinePatterns class >> defineParserIn: module [
 					coroDestroy: reader ] ]
 ]
 
-{ #category : 'private' }
+{ #category : 'coroutines' }
 LLVMCoroutinePatterns class >> defineProducerIn: module [
 	"Emit the coroutine ptr producer(ptr channel). The block transfer goes on with the consumer."
 
@@ -279,7 +280,7 @@ LLVMCoroutinePatterns class >> defineProducerIn: module [
 			endFreeingWith: 'free' ]
 ]
 
-{ #category : 'private' }
+{ #category : 'coroutines' }
 LLVMCoroutinePatterns class >> defineQueueIn: module [
 	"Emit void enqueue(ptr queue, ptr handle) and ptr dequeue(ptr queue)."
 
@@ -291,7 +292,7 @@ LLVMCoroutinePatterns class >> defineQueueIn: module [
 		b ret: (b load: LLVMType ptr from: (self advance: 0 inQueue: (function argumentAt: 1) on: b) align: 4) ]
 ]
 
-{ #category : 'private' }
+{ #category : 'coroutines' }
 LLVMCoroutinePatterns class >> defineReaderIn: module [
 	"Emit the coroutine ptr reader(), which yields 9 values if nobody destroys it before."
 
@@ -311,7 +312,7 @@ LLVMCoroutinePatterns class >> defineReaderIn: module [
 			endFreeingWith: 'free' after: [ b printLine: 'reader: close' ] ]
 ]
 
-{ #category : 'private' }
+{ #category : 'coroutines' }
 LLVMCoroutinePatterns class >> defineStage: aName in: module do: aBlock [
 	"Emit a coroutine ptr (ptr source) that works on the values of another one. aBlock emits what to do with a value; it
 	gets the builder, the coroutine, to yield: with, and the value. The source belongs to the stage, which destroys it."
@@ -333,7 +334,7 @@ LLVMCoroutinePatterns class >> defineStage: aName in: module do: aBlock [
 					printLine: aName , ': close' ] ]
 ]
 
-{ #category : 'private' }
+{ #category : 'coroutines' }
 LLVMCoroutinePatterns class >> defineSwapIn: module [
 	"Emit ptr swap(ptr channel, ptr handle), which runs when a coroutine suspends: it waits in the channel now, and the one
 	that waited there goes on."
@@ -347,7 +348,7 @@ LLVMCoroutinePatterns class >> defineSwapIn: module [
 			ret: next ]
 ]
 
-{ #category : 'private' }
+{ #category : 'coroutines' }
 LLVMCoroutinePatterns class >> defineTaskIn: module [
 	"Emit the task ptr task(ptr queue, i32 number, i32 steps), which waits in the queue before each step and behind the
 	last one."
@@ -370,7 +371,7 @@ LLVMCoroutinePatterns class >> defineTaskIn: module [
 			endFreeingWith: 'free' after: [ b printLine: 'task %d: close' with: { number } ] ]
 ]
 
-{ #category : 'private' }
+{ #category : 'coroutines' }
 LLVMCoroutinePatterns class >> defineWalk: aName in: module [
 	"Emit the coroutine ptr (ptr node, i32 level), which yields the values of a tree from left to right. It calls itself for
 	the two subtrees. The variable child holds the coroutine of the subtree where the walk is, or null, for the cleanup:

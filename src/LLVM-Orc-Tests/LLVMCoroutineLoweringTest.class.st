@@ -932,6 +932,9 @@ LLVMCoroutineLoweringTest >> testPatternsAnswerValidModules [
 	| scripts |
 	scripts := self scriptsOfThePatterns.
 	self deny: scripts isEmpty.
+	self
+		assert: (scripts collect: [ :each | each method selector ]) asArray sort
+		equals: (LLVMCoroutinePatterns class selectorsInProtocol: #patterns) asArray sort.
 	scripts do: [ :each |
 		self assert: each arguments first equals: 'self ' , each method selector , ' inspect'.
 		module := LLVMCoroutinePatterns perform: each method selector.
