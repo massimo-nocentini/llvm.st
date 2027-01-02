@@ -5,7 +5,7 @@ Features:
 - Arbitrary arity (`1`, `2`, `3`, ...) with CLOS/Dylan-style left-to-right subclass specificity resolution;
 - Packed 64-bit `(arg0ClassTag | (arg1ClassTag << 32))` Spur64 class-tag extraction (matching `pharo-vm` Pass 2 `LLVMIRPicSlot.reserved` arg-tag packing);
 - Epoch-guarded native LLVM IR `switch i64` dispatcher compiled & hot-installed via `LLVMOrcEngine` (ABI v3) when available, with transparent Smalltalk fallback when ORC is disabled or unavailable;
-- Automatic epoch invalidation whenever methods are added, removed, or replaced, plus clean `#dispose` to revert the native ORC primitive override.
+- Automatic epoch invalidation whenever methods are added, removed, or replaced, or a class change gives another handler to classes dispatched before, plus clean `#dispose` to revert the native ORC primitive override.
 "
 Class {
 	#name : 'LLVMGenericFunction',
@@ -27,6 +27,7 @@ Class {
 		'engine'
 	],
 	#classVars : [
+		'LiveFunctions',
 		'NextDispatcherId'
 	],
 	#category : 'LLVM-Orc',
@@ -39,6 +40,34 @@ LLVMGenericFunction class >> named: aSymbol arity: anInteger [
 	^ self new
 		  initializeNamed: aSymbol arity: anInteger;
 		  yourself
+]
+
+{ #category : 'system hooks' }
+LLVMGenericFunction class >> onHierarchyChanged: anAnnouncement [
+
+	| live |
+	live := [ LiveFunctions ifNil: [ #(  ) ] ifNotNil: [ :set | set asArray ] ]
+		        valueUnpreemptively.
+	live do: [ :each | each ifNotNil: [ each hierarchyChanged ] ]
+]
+
+{ #category : 'system hooks' }
+LLVMGenericFunction class >> registerLiveFunction: aGenericFunction [
+	"Held weakly, to tell it about class changes."
+
+	| isFirst |
+	[
+	isFirst := LiveFunctions isNil.
+	isFirst ifTrue: [ LiveFunctions := WeakSet new ].
+	LiveFunctions add: aGenericFunction ] valueUnpreemptively.
+	isFirst ifTrue: [
+		SystemAnnouncer uniqueInstance unsubscribe: self.
+		#( #ClassModifiedClassDefinition #ClassRemoved ) do: [ :sym |
+			Smalltalk globals at: sym ifPresent: [ :cls |
+				SystemAnnouncer uniqueInstance weak
+					when: cls
+					send: #onHierarchyChanged:
+					to: self ] ] ]
 ]
 
 { #category : 'private' }
@@ -479,6 +508,14 @@ LLVMGenericFunction >> ensureDispatcherMethodInstalled [
 	dispatcherObj := dispatcherClass new
 ]
 
+{ #category : 'private' }
+LLVMGenericFunction >> hierarchyChanged [
+	"Forget the cache and the native dispatcher only when a class that was dispatched before has another handler now."
+
+	(resolvedCache associations anySatisfy: [ :each |
+		 (self resolveHandlerForClasses: each key) ~~ each value ]) ifTrue: [ self bumpEpoch ]
+]
+
 { #category : 'initialization' }
 LLVMGenericFunction >> initializeNamed: aSymbol arity: anInteger [
 
@@ -490,7 +527,8 @@ LLVMGenericFunction >> initializeNamed: aSymbol arity: anInteger [
 	resolvedCache := Dictionary new.
 	epoch := 1.
 	compiledEpoch := 0.
-	dispatcherId := self class nextDispatcherId
+	dispatcherId := self class nextDispatcherId.
+	self class registerLiveFunction: self
 ]
 
 { #category : 'private' }

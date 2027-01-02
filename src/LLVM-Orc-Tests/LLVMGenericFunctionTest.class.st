@@ -122,3 +122,49 @@ LLVMGenericFunctionTest >> testSingleArgImmediateAndHeapTags [
 	self assert: (gf value: 1.5) equals: (#flt -> 1.5).
 	self assert: (gf value: 3 @ 4) equals: (#pt -> 3)
 ]
+
+{ #category : 'tests' }
+LLVMGenericFunctionTest >> testDispatchFollowsAChangeOfSuperclass [
+
+	| classes a b x newClass untouched untouchedEpoch epoch |
+	classes := OrderedCollection new.
+	newClass := [ :name :superclass |
+	            (superclass << name
+		             slots: {  };
+		             package: 'LLVM-Orc-Tests-Temp') install ].
+	[
+	a := newClass value: #LLVMGFChangeA value: Object.
+	b := newClass value: #LLVMGFChangeB value: Object.
+	x := newClass value: #LLVMGFChangeX value: a.
+	classes addAll: { x. b. a }.
+	gf := LLVMGenericFunction named: #changing arity: 1.
+	gf
+		when: { a } do: [ :each | #a ];
+		when: { b } do: [ :each | #b ].
+	untouched := LLVMGenericFunction named: #untouched arity: 1.
+	untouched when: { b } do: [ :each | #b ].
+	self assert: (untouched value: b new) equals: #b.
+	untouchedEpoch := untouched epoch.
+	self assert: (gf value: x new) equals: #a.
+	gf compileDispatcher.
+	self assert: (gf value: x new) equals: #a.
+
+	"A change that does not matter keeps the native dispatcher"
+	epoch := gf epoch.
+	classes addFirst: (newClass value: #LLVMGFChangeY value: x).
+	(a << #LLVMGFChangeX
+		 slots: { #slot };
+		 package: 'LLVM-Orc-Tests-Temp') install.
+	self assert: gf epoch equals: epoch.
+	self assert: (gf value: x new) equals: #a.
+
+	(b << #LLVMGFChangeX
+		 slots: {  };
+		 package: 'LLVM-Orc-Tests-Temp') install.
+	self assert: (gf value: (Smalltalk globals at: #LLVMGFChangeX) new) equals: #b.
+	gf compileDispatcher.
+	self assert: (gf value: (Smalltalk globals at: #LLVMGFChangeX) new) equals: #b.
+	self assert: untouched epoch equals: untouchedEpoch ] ensure: [
+		classes do: [ :each |
+			[ each removeFromSystem ] on: Error do: [ :ignore | ] ] ]
+]
