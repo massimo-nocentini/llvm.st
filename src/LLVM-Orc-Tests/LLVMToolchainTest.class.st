@@ -150,6 +150,17 @@ LLVMToolchainTest >> testMissingToolIsReported [
 ]
 
 { #category : 'tests - running' }
+LLVMToolchainTest >> testPrintsSeveralNumbersInALine [
+
+	self skipWithout: toolchain missingToolsToRun.
+	self
+		assert: (toolchain
+				 outputOf: (self programDoing: [ :b | b printLine: 'level %d: visit %d' with: { LLVMValue i32: 7. LLVMValue i32: -2 } ])
+				 passes: 'default<O2>')
+		equals: 'level 7: visit -2' , String lf
+]
+
+{ #category : 'tests - running' }
 LLVMToolchainTest >> testProgramThatFails [
 
 	self

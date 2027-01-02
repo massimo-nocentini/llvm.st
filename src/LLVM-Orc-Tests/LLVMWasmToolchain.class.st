@@ -93,7 +93,9 @@ const allocate = (align, size) => {
 };
 const env = {
   printf: (format, args) => {
-    print(read(format).replace("%d", () => new DataView(memory.buffer).getInt32(args, true)));
+    const numbers = new DataView(memory.buffer, args);
+    let at = 0;
+    print(read(format).replace(/%d/g, () => numbers.getInt32(4 * at++, true)));
     return 0;
   },
   puts: (at) => { print(read(at) + "\n"); return 0; },

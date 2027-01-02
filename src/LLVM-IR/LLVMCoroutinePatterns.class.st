@@ -161,8 +161,8 @@ LLVMCoroutinePatterns class >> generator [
 { #category : 'patterns' }
 LLVMCoroutinePatterns class >> lazyPipeline [
 	"A pipeline of stages, each a coroutine that takes values from the one before it: here a source, a filter and a map. Use
-	it to put together small steps that know nothing of each other. It is lazy: no stage runs before someone asks for a
-	value, so the source may be endless, and no list is made in between.
+	it to put together small steps that know nothing of each other. It is lazy: a call makes the first value, and after that
+	a stage runs only when someone asks for the next one. So the source may be endless, and no list is made in between.
 
 	main resumes only the last stage. squares needs a value and resumes odd, and odd resumes numbers. The value comes back
 	the same way. When odd gets an even number it does not yield, but asks numbers again.
