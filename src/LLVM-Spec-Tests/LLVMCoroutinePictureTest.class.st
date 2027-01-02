@@ -16,6 +16,13 @@ LLVMCoroutinePictureTest >> canvasOf: lines [
 ]
 
 { #category : 'helpers' }
+LLVMCoroutinePictureTest >> labelOf: aString in: aCanvas [
+	"The name of a lane or the title."
+
+	^ aCanvas shapes detect: [ :each | each class = RSLabel and: [ each text = aString and: [ (each model isKindOf: Association) not ] ] ]
+]
+
+{ #category : 'helpers' }
 LLVMCoroutinePictureTest >> labelsOfEventsIn: aCanvas [
 	"The texts of the events, in the order of time."
 
@@ -42,6 +49,20 @@ LLVMCoroutinePictureTest >> testEventsAreWhoAndWhat [
 	self
 		assert: (self pictureOf: #( 'main: resume' 'task 1: got: 7' '' )) events asArray
 		equals: { ('main' -> 'resume'). ('task 1' -> 'got: 7') }
+]
+
+{ #category : 'tests - picture' }
+LLVMCoroutinePictureTest >> testLanesHaveTheirName [
+	"Over the first event, and the lane is wide enough for the name too."
+
+	| canvas names |
+	canvas := self canvasOf: #( 'main: a' 'a coroutine with a long name: b' 'numbers: c' ).
+	names := #( 'main' 'a coroutine with a long name' 'numbers' ) collect: [ :each | self labelOf: each in: canvas ].
+	names with: (self labelsOfEventsIn: canvas) do: [ :name :event |
+		self assert: name position x rounded equals: event position x rounded ].
+	self assert: (names collect: [ :each | each encompassingRectangle bottom ]) max < (self labelsOfEventsIn: canvas) first encompassingRectangle top.
+	names overlappingPairsDo: [ :left :right |
+		self assert: left encompassingRectangle right + 20 < right encompassingRectangle left ]
 ]
 
 { #category : 'tests - events' }

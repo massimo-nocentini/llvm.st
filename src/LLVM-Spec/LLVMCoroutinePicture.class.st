@@ -22,26 +22,29 @@ LLVMCoroutinePicture class >> of: aText title: aString [
 { #category : 'drawing' }
 LLVMCoroutinePicture >> canvas [
 
-	| canvas labels columns |
+	| canvas names labels columns |
+	names := self lanes collect: [ :each | (self text: each model: each) bold ].
 	labels := events collect: [ :each | self text: each value model: each ].
-	columns := self columnsFor: labels.
+	columns := self columnsFor: names and: labels.
 	canvas := RSCanvas new.
+	names do: [ :each | canvas addShape: (each translateTo: (columns at: each model) center x @ (self rowOf: 0)) ].
 	labels withIndexDo: [ :each :i |
 		canvas addShape: (each translateTo: (columns at: each model key) center x @ (self rowOf: i)) ].
 	^ canvas
 ]
 
 { #category : 'private' }
-LLVMCoroutinePicture >> columnsFor: labels [
-	"The rectangle of each lane, as wide as its longest text needs."
+LLVMCoroutinePicture >> columnsFor: names and: labels [
+	"The rectangle of each lane, as wide as its name and its longest text need."
 
 	| columns left |
 	columns := OrderedDictionary new.
 	left := 0.
-	self lanes do: [ :lane |
+	names do: [ :name |
 		| width |
-		width := (labels select: [ :each | each model key = lane ] thenCollect: [ :each | each width ]) max + 24.
-		columns at: lane put: (left @ 0 extent: width @ (self rowOf: events size + 1)).
+		width := (labels select: [ :each | each model key = name text ] thenCollect: [ :each | each width ]) max.
+		width := (width max: name width) + 24.
+		columns at: name text put: (left @ (self rowOf: 0) corner: left + width @ (self rowOf: events size + 1)).
 		left := left + width + 24 ].
 	^ columns
 ]
