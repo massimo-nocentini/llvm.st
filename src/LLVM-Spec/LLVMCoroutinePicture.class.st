@@ -9,7 +9,7 @@ I show what the coroutines of a program do and when. My text is the output of th
 	 title: 'numbers') savePngTo: 'numbers.png' asFileReference
 ```
 
-`LLVMCoroutinePicture class>>exportAllTo:` makes the pictures of all `LLVMCoroutinePatterns` for `docs/images`.
+`LLVMCoroutinePicture class>>exportAllTo:` makes the pictures of all `LLVMCoroutinePatterns`. `LLVMCoroutineGallery` uses it for `docs/images`.
 
 `canvas` has the size of the whole picture, for a file. `canvasToScroll` is for a window.
 "

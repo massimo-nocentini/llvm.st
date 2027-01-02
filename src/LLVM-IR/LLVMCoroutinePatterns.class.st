@@ -56,8 +56,8 @@ LLVMCoroutinePatterns class >> asyncAwait [
 	once, page would not suspend at all.
 
 	I print 'page: await 1', 'fetch: ask for 1', 'main: answer 10', 'fetch: return 10' and 'fetch: close', the same for 2,
-	and at the end 'page: return 30', 'main: got 30' and 'page: close'. Nobody awaits page, so when it
-	ends it goes on with coroNoop, a coroutine that does nothing.
+	and at the end 'page: return 30', 'main: got 30' and 'page: close'. Nobody awaits page, so at its end
+	it goes on with coroNoop, a coroutine that does nothing.
 
 	These are switched-resume coroutines, as in C++. The async ABI of Swift does the same in another way."
 
@@ -161,9 +161,9 @@ LLVMCoroutinePatterns class >> count: counter on: b below: limitValue do: aBlock
 { #category : 'coroutines' }
 LLVMCoroutinePatterns class >> defineAsync: aName in: module parameters: types do: aBlock [
 	"Emit what an 'async' function is in other languages: a task, a coroutine that others can await. aBlock emits its work
-	and answers the result, an i32. It gets the builder, the function and the coroutine. The promise is a pair: the one who
-	awaits the task, which goes on when the task ends, and the result. At first that is coroNoop, a coroutine that does
-	nothing, because the task may end before anyone awaits it."
+	and answers the result, an i32. It gets the builder, the function and the coroutine. The promise is a pair: who goes
+	on when the task ends, and the result. The first is coroNoop, a coroutine that does nothing, until someone awaits the
+	task, because a task may end before that."
 
 	module defineFunction: aName returnType: LLVMType ptr paramTypes: types do: [ :b :function |
 		| coroutine promise result |
