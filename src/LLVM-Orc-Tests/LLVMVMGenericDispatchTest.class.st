@@ -1824,3 +1824,68 @@ LLVMVMGenericDispatchTest >> verifyIRWithOptAndLlcIfAvailable: irString triples:
 		ensure: [
 			[ tmpDir ensureDeleteAll ] on: Error do: [ :ignore | ] ]
 ]
+
+{ #category : 'tests - regressions' }
+LLVMVMGenericDispatchTest >> testTraitRulesFollowClassChangesWhileTheHierarchyIsDirty [
+	"No query of LLVMGenericDispatch between the class changes: that would clean the hierarchy."
+
+	| trait base first second sub changed removed index bitIsSet |
+	trait := self newTempTraitNamed: #LLVMGDTDirtyTrait.
+	base := self newTempClassNamed: #LLVMGDTDirtyBase superclass: Object slots: #(  ).
+	changed := self newTempClassNamed: #LLVMGDTDirtyChanged superclass: base slots: #(  ).
+	removed := self
+		           newTempClassNamed: #LLVMGDTDirtyRemoved
+		           superclass: base
+		           traits: trait
+		           slots: #(  ).
+	self trackGeneric: #dirtyMode on: base.
+	LLVMGenericDispatch define: #dirtyMode on: base policy: #symmetric.
+	LLVMGenericDispatch
+		for: #dirtyMode
+		on: base
+		when: { nil }
+		compile: 'dirtyMode ^ #wildcard'.
+	LLVMGenericDispatch
+		for: #dirtyMode
+		on: base
+		when: { trait }
+		compile: 'dirtyMode ^ #trait'.
+	self assert: removed new dirtyMode equals: #trait.
+	self assert: changed new dirtyMode equals: #wildcard.
+
+	first := self
+		         newTempClassNamed: #LLVMGDTDirtyFirst
+		         superclass: base
+		         traits: trait
+		         slots: #(  ).
+	second := self
+		          newTempClassNamed: #LLVMGDTDirtySecond
+		          superclass: base
+		          traits: trait
+		          slots: #(  ).
+	sub := self newTempClassNamed: #LLVMGDTDirtySub superclass: second slots: #(  ).
+	self assert: first new dirtyMode equals: #trait.
+	self assert: second new dirtyMode equals: #trait.
+	self assert: sub new dirtyMode equals: #trait.
+
+	"The trait is added to and removed from a class that exists"
+	(base << #LLVMGDTDirtyChanged
+		 traits: trait;
+		 slots: #(  );
+		 package: 'LLVM-Orc-Tests-Temp') install.
+	self assert: changed new dirtyMode equals: #trait.
+	(base << #LLVMGDTDirtyChanged
+		 slots: #(  );
+		 package: 'LLVM-Orc-Tests-Temp') install.
+	self assert: changed new dirtyMode equals: #wildcard.
+
+	"The classIndex of a removed class may be used again"
+	index := removed basicIdentityHash.
+	bitIsSet := [
+	            | bits |
+	            bits := ((LLVMGenericDispatch entryFor: #dirtyMode on: base) descriptor at: 7) first.
+	            (bits at: (index bitShift: -3) + 1 ifAbsent: [ 0 ]) anyMask: (1 bitShift: (index bitAnd: 7)) ].
+	self assert: bitIsSet value.
+	removed removeFromSystem.
+	self deny: bitIsSet value
+]

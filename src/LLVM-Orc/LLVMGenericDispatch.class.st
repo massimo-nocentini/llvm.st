@@ -1374,7 +1374,8 @@ LLVMGenericDispatch class >> objectClassOf: anObject [
 
 { #category : 'system hooks' }
 LLVMGenericDispatch class >> onHierarchyChanged: anAnnouncement [
-	"M4 lazy/dirty hierarchy invalidation: incrementally maintain SharedClassByIndex in O(1), mark preorder tables dirty, and flush/invalidate active descriptors ONLY on the clean->dirty transition so batch package loads execute in O(1) per class."
+	"M4 lazy/dirty hierarchy invalidation: incrementally maintain SharedClassByIndex in O(1), mark preorder tables dirty, and flush/invalidate active descriptors ONLY on the clean->dirty transition so batch package loads execute in O(1) per class.
+	Generics with trait rules are refreshed on every change: the VM decides the use of a trait only from the bitsets, so while the hierarchy is dirty it would miss new users and accept a class that got the recycled classIndex of a removed user."
 
 	| shouldFlush |
 	shouldFlush := false.
@@ -1382,14 +1383,17 @@ LLVMGenericDispatch class >> onHierarchyChanged: anAnnouncement [
 		self updateClassByIndexFromHierarchyAnnouncementLocked: anAnnouncement.
 		SharedPreorderTable := nil.
 		SharedPreorderIntervals := nil.
-		(self registry isEmpty not and: [ HierarchyDirty ~~ true ]) ifTrue: [
-			| entries |
+		self registry isEmpty ifFalse: [
+			| entries wasDirty |
+			wasDirty := HierarchyDirty == true.
 			HierarchyDirty := true.
 			entries := OrderedCollection new.
 			self registry valuesDo: [ :bySel |
-				bySel valuesDo: [ :entry | entries add: entry ] ].
+				bySel valuesDo: [ :entry |
+					(wasDirty not or: [ entry hasTraitRules ]) ifTrue: [
+						entries add: entry ] ] ].
 			entries do: [ :entry | entry markHierarchyDirtyLocked ].
-			shouldFlush := true ] ].
+			shouldFlush := entries isNotEmpty ] ].
 	shouldFlush ifTrue: [ self flushCache ]
 ]
 
@@ -2948,6 +2952,12 @@ LLVMGenericDispatch >> installStubMethodOnOwnerClass [
 ]
 
 { #category : 'testing' }
+LLVMGenericDispatch >> hasTraitRules [
+
+	^ traitList isNotNil and: [ traitList isNotEmpty ]
+]
+
+{ #category : 'testing' }
 LLVMGenericDispatch >> isCompiledForCurrentEpoch [
 
 	| curEpoch |
@@ -2957,7 +2967,7 @@ LLVMGenericDispatch >> isCompiledForCurrentEpoch [
 
 { #category : 'private - hierarchy' }
 LLVMGenericDispatch >> markHierarchyDirtyLocked [
-	"Called once under self class lock on clean->dirty hierarchy transition:
+	"Called under self class lock on the clean->dirty hierarchy transition, and with trait rules on every later change:
 	- If ownerClass>>selector is no longer our stub (hand-edited by user), detach cleanly;
 	- Otherwise unregister native ORC dispatcher, nil preorderTable so C fallback uses exact superclass walks immediately (while refreshing lightweight trait bitsets if any trait rules exist), and bump epoch last."
 
