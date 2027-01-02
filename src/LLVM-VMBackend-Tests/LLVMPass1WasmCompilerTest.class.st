@@ -579,6 +579,46 @@ LLVMPass1WasmCompilerTest >> parseDispatchSwitchFrom: lines [
 	self fail: 'Unterminated switch in dispatch:'
 ]
 
+{ #category : 'helpers' }
+LLVMPass1WasmCompilerTest >> runPrimitive: aPrimitive sentBy: bytecode stack: anArray address32: aBoolean prepare: aBlock [
+	"Run the blocks of the interpreter that do at: and at:put: for a send whose callee is aPrimitive, one of #at, #stringAt,
+	 #atPut and #stringAtPut. anArray is the stack of the send, top first."
+
+	| compiler helpers lines machine |
+	compiler := LLVMPass1WasmCompiler new
+		            canonicalModule: (LLVMCanonicalModule fromString: '');
+		            address32: aBoolean;
+		            initializeCompilerState;
+		            yourself.
+	helpers := LLVMPass1WasmRuntimeHelpers new
+		           compiler: compiler;
+		           yourself.
+	lines := OrderedCollection new.
+	helpers
+		emitHotPrimAtWithPf: '%st_pf' into: lines;
+		emitHotPrimAtPutWithPf: '%st_pf' into: lines.
+	machine := LLVMIrMachine atBytecodeWithStack: anArray tosInRegister: false.
+	#( #( #at offPrimAt ) #( #stringAt offPrimSat ) #( #atPut offPrimAtput ) #( #stringAtPut offPrimSatput ) )
+		withIndexDo: [ :each :i |
+			machine vmFieldAt: (LLVMHotStateOffsets perform: each second) put: 500 + i.
+			each first = aPrimitive ifTrue: [ machine valueOf: '%st_pf' put: 500 + i ] ].
+	machine
+		integerAt: LLVMIrMachine ipAddress size: 1 put: bytecode;
+		vmFieldAt: LLVMHotStateOffsets offAc put: 16r9000;
+		valueOf: '%st_ip' put: LLVMIrMachine ipAddress;
+		valueOf: '%st_sp' put: (machine valueOf: '%sp');
+		valueOf: '%st_fpb' put: 16r5000;
+		valueOf: '%st_m' put: 16r6000;
+		valueOf: '%st_rcvr' put: anArray last;
+		valueOf: '%st_nargs' put: anArray size - 1;
+		valueOf: '%hp_isac1' put: (anArray size = 2
+				 ifTrue: [ 1 ]
+				 ifFalse: [ 0 ]);
+		valueOf: '%hp_r_ptr' put: 1.
+	aBlock value: machine.
+	^ machine run: lines from: 'hp_chk_at'
+]
+
 { #category : 'helpers - verification' }
 LLVMPass1WasmCompilerTest >> stripQuotesFrom: aLine [
 
@@ -599,6 +639,70 @@ LLVMPass1WasmCompilerTest >> stripQuotesFrom: aLine [
 							  s nextPut: $" ]
 						  ifFalse: [ inQuote ifFalse: [ s nextPut: ch ] ].
 					  i := i + 1 ] ] ]
+]
+
+{ #category : 'tests' }
+LLVMPass1WasmCompilerTest >> testAccessFillsTheAtCacheForTheNextOne [
+	"The entry of the receiver holds the receiver, its size, its format and no fixed fields, from the second word on. The
+	 format of a String is 32 more than that of its bytes. at:put: has the second half, 2048 bytes further. Only the
+	 bytecodes of at: and at:put: fill the cache."
+
+	#( false true ) do: [ :address32 |
+		#( #( #at 112 2 3 2 ) #( #at 112 19 5 19 ) #( #stringAt 112 19 5 51 ) #( #atPut 113 2 3 2 ) #( #atPut 113 19 5 19 )
+		   #( #stringAtPut 113 19 5 51 ) #( #at 128 2 3 nil ) #( #atPut 129 19 5 nil ) ) do: [ :spec |
+			| receiver isPut entry element address machine stack |
+			receiver := 16rA1F8.
+			isPut := spec first endsWith: 'Put'.
+			entry := 16r9000 + (((receiver bitShift: -1) bitAnd: 252) * 8) + (isPut
+				          ifTrue: [ 2048 ]
+				          ifFalse: [ 0 ]).
+			element := (spec first beginsWith: 'string')
+				           ifTrue: [ 65 * 8 + 2 ]
+				           ifFalse: [ 65 * 8 + 1 ].
+			address := receiver + 8 + (1 * (spec third = 2
+					            ifTrue: [ 8 ]
+					            ifFalse: [ 1 ])).
+			stack := {
+				         (2 * 8 + 1).
+				         receiver }.
+			isPut ifTrue: [ stack := { element } , stack ].
+			machine := self
+				           runPrimitive: spec first
+				           sentBy: spec second
+				           stack: stack
+				           address32: address32
+				           prepare: [ :m |
+					           m
+						           integerAt: receiver size: 4 put: 1000 + (spec third bitShift: 24);
+						           integerAt: receiver + 7 size: 1 put: (spec third = 2
+								            ifTrue: [ 3 ]
+								            ifFalse: [ 1 ]).
+					           0 to: 4 do: [ :i | m wordAt: entry + (i * 8) put: 0 ].
+					           m wordAt: receiver + 16 put: 0.
+					           isPut ifFalse: [
+						           spec third = 2
+							           ifTrue: [ m wordAt: address put: element ]
+							           ifFalse: [ m integerAt: address size: 1 put: 65 ] ] ].
+			self assert: machine target equals: 'dispatch'.
+			self
+				assert: spec printString , ((0 to: 4) collect: [ :i | machine wordAt: entry + (i * 8) ]) asArray printString
+				equals: spec printString , (spec last
+						 ifNil: [ #( 0 0 0 0 0 ) ]
+						 ifNotNil: [ :format |
+							 {
+								 0.
+								 receiver.
+								 spec fourth.
+								 format.
+								 0 } ]) printString.
+			isPut ifTrue: [
+				self
+					assert: (spec third = 2
+							 ifTrue: [ machine wordAt: address ]
+							 ifFalse: [ machine integerAt: address size: 1 ])
+					equals: (spec third = 2
+							 ifTrue: [ element ]
+							 ifFalse: [ 65 ]) ] ] ]
 ]
 
 { #category : 'tests' }
