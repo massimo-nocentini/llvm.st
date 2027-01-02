@@ -942,6 +942,26 @@ LLVMVMGenericDispatchTest >> testMovingGCStressAndZeroStubFrameWhenVMPrimitivePr
 ]
 
 { #category : 'tests - regressions' }
+LLVMVMGenericDispatchTest >> testStaleNativeDispatcherIsNotInstalled [
+	"When the rules change before the install, the code for the old rules must not reach the VM"
+
+	| stubEngine entry installs |
+	stubEngine := self newStubDispatchEngineClass new.
+	entry := self newStaleDispatchEntry.
+	installs := 0.
+	stubEngine
+		whileBuilding: [ entry rebuildDescriptorAndBumpEpoch: false ];
+		whileInstalling: [ installs := installs + 1 ].
+	entry engine: stubEngine.
+	self deny: (entry compileNativeDispatcherOptLevel: 2 async: false).
+	self assert: installs equals: 0.
+
+	stubEngine whileBuilding: nil.
+	self assert: (entry compileNativeDispatcherOptLevel: 2 async: false).
+	self assert: installs equals: 1
+]
+
+{ #category : 'tests - regressions' }
 LLVMVMGenericDispatchTest >> testStaleNativeDispatcherRetiresOnlyItsOwnUnit [
 	"When the rules change while a dispatcher is compiled, its code is useless. Retire that code, but do not uninstall the dispatcher id, which can have newer code by then."
 
@@ -1975,24 +1995,4 @@ LLVMVMGenericDispatchTest >> testTraitUserWithoutTheTraitIsNotInTheBitset [
 	self assert: (hasBit value: user).
 	self assert: (hasBit value: sub).
 	self deny: (hasBit value: other)
-]
-
-{ #category : 'tests - regressions' }
-LLVMVMGenericDispatchTest >> testStaleNativeDispatcherIsNotInstalled [
-	"When the rules change before the install, the code for the old rules must not reach the VM"
-
-	| stubEngine entry installs |
-	stubEngine := self newStubDispatchEngineClass new.
-	entry := self newStaleDispatchEntry.
-	installs := 0.
-	stubEngine
-		whileBuilding: [ entry rebuildDescriptorAndBumpEpoch: false ];
-		whileInstalling: [ installs := installs + 1 ].
-	entry engine: stubEngine.
-	self deny: (entry compileNativeDispatcherOptLevel: 2 async: false).
-	self assert: installs equals: 0.
-
-	stubEngine whileBuilding: nil.
-	self assert: (entry compileNativeDispatcherOptLevel: 2 async: false).
-	self assert: installs equals: 1
 ]
