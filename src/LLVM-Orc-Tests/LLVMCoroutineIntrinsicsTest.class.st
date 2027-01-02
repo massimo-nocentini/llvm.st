@@ -287,6 +287,23 @@ LLVMCoroutineIntrinsicsTest >> testCoroEnd [
 	self should: [ builder coroEnd: id unwind: true ] refuseWith: 'llvm.coro.end needs a ptr, got token %id.0'
 ]
 
+{ #category : 'tests - async' }
+LLVMCoroutineIntrinsicsTest >> testCoroEndAsync [
+
+	self should: [ builder coroEndAsync: nil unwind: false ] refuseWith: 'llvm.coro.end.async needs a llvm.coro.id.async'.
+	self beginAsyncCoroutine.
+	self assert: (builder coroEndAsync: handle unwind: false tailCall: 'go' args: function arguments) isNil.
+	self assertLast: 'call void (ptr, i1, ...) @llvm.coro.end.async(ptr %hdl.1, i1 false, ptr @go, i32 %n, ptr %context)'.
+	self assertDeclared: 'declare void @llvm.coro.end.async(ptr, i1, ...)'.
+	builder coroEndAsync: nil unwind: false.
+	self assertLast: 'call void (ptr, i1, ...) @llvm.coro.end.async(ptr null, i1 false)'.
+	self should: [ builder coroEndAsync: handle unwind: nil ] refuseWith: 'must be true or false, got nil'.
+	self should: [ builder coroEndAsync: id unwind: false ] refuseWith: 'llvm.coro.end.async needs a ptr, got token %id.0'.
+	self
+		should: [ builder coroEndAsync: handle unwind: false tailCall: 'go' args: {  } ]
+		refuseWith: 'llvm.coro.end.async cannot call @go, a void (i32, ptr), with ()'
+]
+
 { #category : 'tests - returned continuation' }
 LLVMCoroutineIntrinsicsTest >> testCoroEndResults [
 

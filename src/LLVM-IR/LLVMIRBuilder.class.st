@@ -438,6 +438,43 @@ LLVMIRBuilder >> coroEnd: handleOrNil unwind: aBoolean resultsToken: aToken [
 		  name: ''
 ]
 
+{ #category : 'coroutines - async' }
+LLVMIRBuilder >> coroEndAsync: handleOrNil unwind: aBoolean [
+	"Emit `@llvm.coro.end.async`: the end of an async coroutine, which returns here. What follows is unreachable."
+
+	^ self coroEndAsync: handleOrNil unwind: aBoolean extraArgs: {  }
+]
+
+{ #category : 'private - coroutines' }
+LLVMIRBuilder >> coroEndAsync: handleOrNil unwind: aBoolean extraArgs: args [
+
+	| name |
+	name := 'llvm.coro.end.async'.
+	self
+		coroCheckIn: #( 'llvm.coro.id.async' ) for: name;
+		coroCheckBoolean: aBoolean for: name.
+	handleOrNil ifNotNil: [ self coroCheckPointer: handleOrNil for: name ].
+	^ self
+		  callVariadicIntrinsic: name
+		  fixedParamTypes: { LLVMType ptr. LLVMType i1 }
+		  returnType: LLVMType void
+		  args: {
+				  (handleOrNil ifNil: [ LLVMValue nullPtr ]).
+				  (LLVMValue i1: aBoolean) } , args
+		  name: ''
+]
+
+{ #category : 'coroutines - async' }
+LLVMIRBuilder >> coroEndAsync: handleOrNil unwind: aBoolean tailCall: functionNameOrValue args: args [
+	"Emit `@llvm.coro.end.async` which ends the coroutine with a tail call of a void function, usually the one that
+	continues the caller. What follows is unreachable."
+
+	| function |
+	function := self coroFunction: functionNameOrValue for: 'llvm.coro.end.async'.
+	self coroCheckTailCall: function args: args resumedWith: nil for: 'llvm.coro.end.async'.
+	^ self coroEndAsync: handleOrNil unwind: aBoolean extraArgs: { function } , args
+]
+
 { #category : 'coroutines - returned continuation' }
 LLVMIRBuilder >> coroEndResults: valuesArray [
 	"Emit `@llvm.coro.end.results` and answer its token for coroEnd:results:. The values are what the prototype returns,
