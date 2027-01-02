@@ -61,6 +61,48 @@ LLVMCoroutinePatterns class >> defineStage: aName in: module do: aBlock [
 					printLine: aName , ': close' ] ]
 ]
 
+{ #category : 'private' }
+LLVMCoroutinePatterns class >> defineWalk: aName in: module [
+	"Emit the coroutine ptr (ptr node, i32 level), which yields the values of a tree from left to right. It calls itself for
+	the two subtrees. The variable child holds the coroutine of the subtree where the walk is, or null, for the cleanup:
+	who destroys a walk in the middle destroys all levels below it too."
+
+	module defineFunction: aName returnType: LLVMType ptr paramTypes: { LLVMType ptr. LLVMType i32 } do: [ :b :function |
+		| node level coroutine child walkSubtree value |
+		node := function argumentAt: 1.
+		level := function argumentAt: 2.
+		coroutine := LLVMCoroutine on: b.
+		coroutine promise: LLVMType i32 align: 4.
+		child := b alloca: LLVMType ptr name: 'child' align: 8.
+		coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
+		b store: LLVMValue nullPtr to: child align: 8.
+		walkSubtree := [ :index |
+		               | subtree |
+		               subtree := b load: LLVMType ptr from: (self field: index ofNode: node on: b) align: 4.
+		               b if: (b icmp: #ne lhs: subtree rhs: LLVMValue nullPtr) then: [
+			               | walk |
+			               walk := b call: aName returnType: LLVMType ptr args: { subtree. b add: level and: (LLVMValue i32: 1) }.
+			               b store: walk to: child align: 8.
+			               self valuesOf: walk on: b do: [ :each |
+				               b printLine: aName , ' %d: pass %d' with: { level. each }.
+				               coroutine yield: each ].
+			               b
+				               coroDestroy: walk;
+				               store: LLVMValue nullPtr to: child align: 8 ] ].
+		walkSubtree value: 0.
+		value := b load: LLVMType i32 from: (self field: 1 ofNode: node on: b) align: 4.
+		b printLine: aName , ' %d: visit %d' with: { level. value }.
+		coroutine yield: value.
+		walkSubtree value: 2.
+		coroutine
+			finalSuspend;
+			endFreeingWith: 'free' after: [
+				| walk |
+				walk := b load: LLVMType ptr from: child align: 8.
+				b if: (b icmp: #ne lhs: walk rhs: LLVMValue nullPtr) then: [ b coroDestroy: walk ].
+				b printLine: aName , ' %d: close' with: { level } ] ]
+]
+
 { #category : 'patterns' }
 LLVMCoroutinePatterns class >> earlyCancel [
 	"A coroutine can be stopped for good in the middle of its work, and still gives back what it holds. Use it when the
@@ -116,6 +158,13 @@ LLVMCoroutinePatterns class >> earlyCancel [
 			printLine: 'main: cancel';
 			coroDestroy: parser ].
 	^ module
+]
+
+{ #category : 'private' }
+LLVMCoroutinePatterns class >> field: index ofNode: nodeValue on: b [
+	"The address of 0, the left subtree, 1, the value, or 2, the right subtree."
+
+	^ b gepStruct: self nodeType ptr: nodeValue indices: { 0. index }
 ]
 
 { #category : 'patterns' }
@@ -216,10 +265,61 @@ LLVMCoroutinePatterns class >> mainIn: module do: aBlock [
 ]
 
 { #category : 'private' }
+LLVMCoroutinePatterns class >> nodeType [
+
+	^ LLVMType struct: { LLVMType ptr. LLVMType i32. LLVMType ptr }
+]
+
+{ #category : 'private' }
 LLVMCoroutinePatterns class >> printValueOf: handle on: b [
 	"Main takes one value."
 
 	b printLine: 'main: got %d' with: { b load: LLVMType i32 fromPromiseOf: handle align: 4 }
+]
+
+{ #category : 'private' }
+LLVMCoroutinePatterns class >> tree: aLiteral on: b [
+	"Build the tree in the stack frame of the function and answer the address of its root. aLiteral is #( left value right ),
+	just the value for a leaf, or nil where there is no subtree."
+
+	| node |
+	aLiteral ifNil: [ ^ LLVMValue nullPtr ].
+	aLiteral isInteger ifTrue: [ ^ self tree: { nil. aLiteral. nil } on: b ].
+	node := b alloca: self nodeType name: 'node' align: 8.
+	b
+		store: (self tree: aLiteral first on: b) to: (self field: 0 ofNode: node on: b) align: 4;
+		store: (LLVMValue i32: aLiteral second) to: (self field: 1 ofNode: node on: b) align: 4;
+		store: (self tree: aLiteral third on: b) to: (self field: 2 ofNode: node on: b) align: 4.
+	^ node
+]
+
+{ #category : 'patterns' }
+LLVMCoroutinePatterns class >> treeWalk [
+	"A recursive coroutine. Use it to go through a tree, or anything that is nested, with a plain recursive function, while
+	the one who takes the values sees just a sequence. Without coroutines one of both has to keep a stack by hand.
+
+	Each node has a coroutine of its own. It yields the values of its left subtree, its own value, and those of its right
+	subtree. For a subtree it calls itself and passes on what that coroutine yields. So a value climbs from its node to
+	main, one level at a time, and a resume goes down again to the place where the walk stopped.
+
+	The tree is     3
+	              2   4
+	            1
+	and I print how 1, 2, 3 and 4 get to main: 'level 2: visit 1', 'level 1: pass 1', 'level 0: pass 1', 'main: got 1'.
+	Level 0 is the root. A level closes when its subtree has no more values."
+
+	<script: 'self treeWalk inspect'>
+	| module |
+	module := LLVMModule named: 'treeWalk'.
+	self defineWalk: 'level' in: module.
+	self mainIn: module do: [ :b |
+		| root |
+		root := b call: 'level' returnType: LLVMType ptr args: {
+				        (self tree: #( #( 1 2 nil ) 3 4 ) on: b).
+				        (LLVMValue i32: 0) }.
+		self valuesOf: root on: b do: [ :value | b printLine: 'main: got %d' with: { value } ].
+		b coroDestroy: root ].
+	^ module
 ]
 
 { #category : 'private' }

@@ -788,6 +788,28 @@ LLVMCoroutineLoweringTest >> testPatternLazyPipeline [
 ]
 
 { #category : 'tests - patterns' }
+LLVMCoroutineLoweringTest >> testPatternTreeWalk [
+
+	self assertProgram: LLVMCoroutinePatterns treeWalk prints: #(
+		'level 2: visit 1'
+		'level 1: pass 1'
+		'level 0: pass 1'
+		'main: got 1'
+		'level 2: close'
+		'level 1: visit 2'
+		'level 0: pass 2'
+		'main: got 2'
+		'level 1: close'
+		'level 0: visit 3'
+		'main: got 3'
+		'level 1: visit 4'
+		'level 0: pass 4'
+		'main: got 4'
+		'level 1: close'
+		'level 0: close' )
+]
+
+{ #category : 'tests - patterns' }
 LLVMCoroutineLoweringTest >> testPatternsAnswerValidModules [
 	"The browser evaluates the script when the icon of the method is clicked."
 
