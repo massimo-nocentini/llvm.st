@@ -336,6 +336,29 @@ LLVMCoroutineLoweringTest >> testAwaitSuspendVoidAndBool [
 ]
 
 { #category : 'tests - switched-resume' }
+LLVMCoroutineLoweringTest >> testCustomAbiIsAcceptedUntilCoroSplit [
+
+	| lowered |
+	self defineFunction: 'f' returning: LLVMType ptr parameters: { LLVMType ptr } do: [ :b :function |
+		| id handle suspend cleanup |
+		id := b coroIdAlign: 0 promise: nil.
+		handle := b coroBegin: id memory: (function argumentAt: 1) customAbi: 0.
+		suspend := function appendBlock: 'suspend'.
+		cleanup := function appendBlock: 'cleanup'.
+		b
+			switch: (b coroSuspend: nil final: false) default: suspend cases: { 0 -> cleanup. 1 -> cleanup };
+			positionAtEnd: cleanup;
+			coroFree: id frame: b coroFrame;
+			br: suspend;
+			positionAtEnd: suspend;
+			coroEnd: nil unwind: false;
+			ret: handle ].
+	self run: 'opt' with: '-passes=coro-early,verify -S ' , (self write: module printIR to: 'input.ll') , ' -o lowered.ll'.
+	lowered := (directory / 'lowered.ll') contents.
+	self assert: (lowered includesSubstring: '@llvm.coro.begin.custom.abi(token %id.0, ptr %p1, i32 0)')
+]
+
+{ #category : 'tests - switched-resume' }
 LLVMCoroutineLoweringTest >> testDestroyBeforeTheEnd [
 
 	self defineTracingAllocator.
