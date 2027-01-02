@@ -106,6 +106,19 @@ LLVMGeneratedIrTest >> testPass2StencilsAreWellFormed [
 			description: target ]
 ]
 
+{ #category : 'tests' }
+LLVMGeneratedIrTest >> testWasmPass1IsWellFormed [
+
+	#( true false ) do: [ :address32 |
+		#( true false ) do: [ :aot |
+			self
+				assertWellFormed: (LLVMPass1WasmCompiler
+						 compileCanonicalString: LLVMPass1WasmCompilerTest new miniCanonicalIr
+						 address32: address32
+						 withAOT: aot)
+				description: 'wasm address32: ' , address32 printString ] ]
+]
+
 { #category : 'helpers' }
 LLVMGeneratedIrTest >> withoutStrings: line [
 

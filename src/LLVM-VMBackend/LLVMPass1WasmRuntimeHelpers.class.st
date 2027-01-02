@@ -90,6 +90,43 @@ LLVMPass1WasmRuntimeHelpers >> compiler: anLLVMPass1WasmCompiler [
 	compiler := anLLVMPass1WasmCompiler
 ]
 
+{ #category : 'private' }
+LLVMPass1WasmRuntimeHelpers >> emitAtCacheInstall: n forPut: isPut size: size format: format computedBy: formatLines tg: tg into: sharedBlocks [
+	"Fill the entry of the receiver in the at cache, or in its at:put: half, which is 2048 bytes further.
+	 n keeps the names of the four installs apart; formatLines compute the format."
+
+	| suffix cache entry |
+	suffix := n printString.
+	cache := compiler
+		         emitLoadVmAddrOffset: LLVMHotStateOffsets offAc
+		         tg: tg
+		         into: sharedBlocks.
+	sharedBlocks
+		add: '  %hp_r32_' , suffix , ' = trunc i64 %st_rcvr to i32';
+		add: '  %hp_sh' , suffix , ' = lshr i32 %hp_r32_' , suffix , ', 1';
+		add: '  %hp_ix' , suffix , ' = and i32 %hp_sh' , suffix , ', 252';
+		add: '  %hp_bo' , suffix , ' = shl nuw nsw i32 %hp_ix' , suffix , ', 3'.
+	isPut ifTrue: [
+		sharedBlocks add: '  %hp_bo' , suffix , 'p = add nuw nsw i32 %hp_bo' , suffix , ', 2048' ].
+	sharedBlocks addAll: formatLines.
+	entry := compiler
+		         addrAddI32: cache
+		         delta: '%hp_bo' , suffix , (isPut
+				          ifTrue: [ 'p' ]
+				          ifFalse: [ '' ])
+		         tg: tg
+		         into: sharedBlocks.
+	{ '%st_rcvr'. size. format. '0' } doWithIndex: [ :value :index |
+		compiler
+			addrStType: 'i64'
+			value: value
+			to: entry
+			offset: index * 8
+			align: 8
+			tg: tg
+			into: sharedBlocks ]
+]
+
 { #category : 'shared helpers' }
 LLVMPass1WasmRuntimeHelpers >> emitColdArithInto: sharedBlocks [
 
@@ -492,6 +529,35 @@ LLVMPass1WasmRuntimeHelpers >> emitEntryLinesInto: entryLines [
 		from: 'entry'
 		values: { ip0A. sp0A. fpb0A. '0'. '%method0'. '%bc0_k' }.
 	entryLines add: '  br label %dispatch'
+]
+
+{ #category : 'private' }
+LLVMPass1WasmRuntimeHelpers >> emitFormatAndSlotCount: p blocks: block of: address header: header slotByte: slotByte tg: tg into: sharedBlocks [
+	"Compute the format %hp_<p>fmt and the number of slots %hp_<p>ns of the object at address; ends in the block hp_<block>_ns."
+
+	| overflow raw |
+	sharedBlocks
+		add: '  %hp_' , p , 'fmt0 = lshr i32 ' , header , ', 24';
+		add: '  %hp_' , p , 'fmt = and i32 %hp_' , p , 'fmt0, 31';
+		add: '  %hp_' , p , 'nsovf = icmp eq i8 ' , slotByte , ', -1';
+		add: '  br i1 %hp_' , p , 'nsovf, label %hp_' , block , '_ovf, label %hp_' , block , '_sm, !prof !1';
+		add: 'hp_' , block , '_ovf:'.
+	overflow := compiler addrAddConst: address delta: -8 tg: tg into: sharedBlocks.
+	raw := compiler
+		       addrLdType: 'i64'
+		       from: overflow
+		       offset: 0
+		       align: 8
+		       tg: tg
+		       into: sharedBlocks.
+	sharedBlocks
+		add: '  %hp_' , p , 'nsbig = and i64 ' , raw , ', 72057594037927935';
+		add: '  br label %hp_' , block , '_ns';
+		add: 'hp_' , block , '_sm:';
+		add: '  %hp_' , p , 'nssm = zext i8 ' , slotByte , ' to i64';
+		add: '  br label %hp_' , block , '_ns';
+		add: 'hp_' , block , '_ns:';
+		add: '  %hp_' , p , 'ns = phi i64 [ %hp_' , p , 'nsbig, %hp_' , block , '_ovf ], [ %hp_' , p , 'nssm, %hp_' , block , '_sm ]'
 ]
 
 { #category : 'shared helpers' }
@@ -996,281 +1062,10 @@ LLVMPass1WasmRuntimeHelpers >> emitHotCmpFusionInto: sharedBlocks [
 ]
 
 { #category : 'shared helpers - prims' }
-LLVMPass1WasmRuntimeHelpers >> emitHotPrimAtAndAtPutWithPf: stPf into: sharedBlocks [
+LLVMPass1WasmRuntimeHelpers >> emitHotPrimAtPutWithPf: stPf into: sharedBlocks [
 
-	| tg hpAtix hpAra hpAhdr hpAns8 hpAraM8 hpAnsraw hpOp1 hpAc1 hpCe1 hpAel0 hpAv hpAsp hpAip hpOp2 hpAc2 hpCe2 hpBel0 hpB8 hpBsp hpBip hpOp3 hpApix hpApv hpPra hpPhdr hpPns8 hpPraM8 hpPnsraw hpOp4 hpAc3 hpCe3 hpPel0 hpPsp1 hpPip1 hpOp5 hpAc4 hpCe4 hpPbel0 hpPsp2 hpPip2 hpOp6 |
+	| tg hpApix hpApv hpPra hpPhdr hpPns8 hpPel0 hpPsp1 hpPip1 hpPbel0 hpPsp2 hpPip2 |
 	tg := compiler tgTop.
-
-	"5. primitiveAt / primitiveStringAt (1 arg, installs atCache on opcode 112)"
-	sharedBlocks
-		add: 'hp_chk_at:';
-		add: '  %hp_atp = getelementptr inbounds i8, ptr %vm, i64 '
-			, LLVMHotStateOffsets offPrimAt printString;
-		add: '  %hp_atfn = load i64, ptr %hp_atp, align 8';
-		add: '  %hp_satp = getelementptr inbounds i8, ptr %vm, i64 '
-			, LLVMHotStateOffsets offPrimSat printString;
-		add: '  %hp_satfn = load i64, ptr %hp_satp, align 8';
-		add: '  %hp_isat = icmp eq i64 ' , stPf , ', %hp_atfn';
-		add: '  %hp_issat = icmp eq i64 ' , stPf , ', %hp_satfn';
-		add: '  %hp_anyat = or i1 %hp_isat, %hp_issat';
-		add: '  %hp_at0 = and i1 %hp_anyat, %hp_isac1';
-		add: '  %hp_at1 = and i1 %hp_at0, %hp_r_ptr';
-		add: '  br i1 %hp_at1, label %hp_try_at, label %hp_chk_ap';
-		add: 'hp_try_at:'.
-	hpAtix := compiler
-		          addrLdType: 'i64'
-		          from: '%st_sp'
-		          offset: 0
-		          align: 8
-		          tg: tg
-		          into: sharedBlocks.
-	sharedBlocks
-		add: '  %hp_atixt = and i64 ' , hpAtix , ', 7';
-		add: '  %hp_atsmi = icmp eq i64 %hp_atixt, 1';
-		add: '  br i1 %hp_atsmi, label %hp_try_at2, label %st_call_prim_f, !prof !0';
-		add: 'hp_try_at2:'.
-	hpAra := compiler oopToAddr: '%st_rcvr' tg: tg into: sharedBlocks.
-	hpAhdr := compiler
-		          addrLdType: 'i32'
-		          from: hpAra
-		          offset: 0
-		          align: 4
-		          tg: tg
-		          into: sharedBlocks.
-	hpAns8 := compiler
-		          addrLdType: 'i8'
-		          from: hpAra
-		          offset: 7
-		          align: 1
-		          tg: tg
-		          into: sharedBlocks.
-	sharedBlocks
-		add: '  %hp_afmt0 = lshr i32 ' , hpAhdr , ', 24';
-		add: '  %hp_afmt = and i32 %hp_afmt0, 31';
-		add: '  %hp_ansovf = icmp eq i8 ' , hpAns8 , ', -1';
-		add: '  br i1 %hp_ansovf, label %hp_at_ovf, label %hp_at_sm, !prof !1';
-		add: 'hp_at_ovf:'.
-	hpAraM8 := compiler addrAddConst: hpAra delta: -8 tg: tg into: sharedBlocks.
-	hpAnsraw := compiler
-		            addrLdType: 'i64'
-		            from: hpAraM8
-		            offset: 0
-		            align: 8
-		            tg: tg
-		            into: sharedBlocks.
-	sharedBlocks
-		add: '  %hp_ansbig = and i64 ' , hpAnsraw , ', 72057594037927935';
-		add: '  br label %hp_at_ns';
-		add: 'hp_at_sm:';
-		add: '  %hp_anssm = zext i8 ' , hpAns8 , ' to i64';
-		add: '  br label %hp_at_ns';
-		add: 'hp_at_ns:';
-		add: '  %hp_ans = phi i64 [ %hp_ansbig, %hp_at_ovf ], [ %hp_anssm, %hp_at_sm ]';
-		add: '  %hp_ai0 = ashr i64 ' , hpAtix , ', 3';
-		add: '  %hp_ai = sub i64 %hp_ai0, 1';
-		add: '  %hp_isarr = icmp eq i32 %hp_afmt, 2';
-		add: '  %hp_arrat = and i1 %hp_isarr, %hp_isat';
-		add: '  %hp_arrinb = icmp ult i64 %hp_ai, %hp_ans';
-		add: '  %hp_arrgo = and i1 %hp_arrat, %hp_arrinb';
-		add: '  br i1 %hp_arrgo, label %hp_at_arr, label %hp_try_at_b';
-		add: 'hp_at_arr:'.
-	hpOp1 := compiler
-		         addrLdType: 'i8'
-		         from: '%st_ip'
-		         offset: 0
-		         align: 1
-		         tg: tg
-		         into: sharedBlocks.
-	sharedBlocks
-		add: '  %hp_112a = icmp eq i8 ' , hpOp1 , ', 112';
-		add: '  br i1 %hp_112a, label %hp_inst_ata, label %hp_ld_ata';
-		add: 'hp_inst_ata:'.
-	hpAc1 := compiler
-		         emitLoadVmAddrOffset: LLVMHotStateOffsets offAc
-		         tg: tg
-		         into: sharedBlocks.
-	sharedBlocks
-		add: '  %hp_r32_1 = trunc i64 %st_rcvr to i32';
-		add: '  %hp_sh1 = lshr i32 %hp_r32_1, 1';
-		add: '  %hp_ix1 = and i32 %hp_sh1, 252';
-		add: '  %hp_bo1 = shl nuw nsw i32 %hp_ix1, 3'.
-	hpCe1 := compiler addrAddI32: hpAc1 delta: '%hp_bo1' tg: tg into: sharedBlocks.
-	compiler
-		addrStType: 'i64'
-		value: '%st_rcvr'
-		to: hpCe1
-		offset: 8
-		align: 8
-		tg: tg
-		into: sharedBlocks.
-	compiler
-		addrStType: 'i64'
-		value: '%hp_ans'
-		to: hpCe1
-		offset: 16
-		align: 8
-		tg: tg
-		into: sharedBlocks.
-	compiler
-		addrStType: 'i64'
-		value: '2'
-		to: hpCe1
-		offset: 24
-		align: 8
-		tg: tg
-		into: sharedBlocks.
-	compiler
-		addrStType: 'i64'
-		value: '0'
-		to: hpCe1
-		offset: 32
-		align: 8
-		tg: tg
-		into: sharedBlocks.
-	sharedBlocks
-		add: '  br label %hp_ld_ata';
-		add: 'hp_ld_ata:'.
-	compiler address32
-		ifTrue: [
-			sharedBlocks
-				add: '  %hp_ai32 = trunc i64 %hp_ai to i32';
-				add: '  %hp_ai8 = shl i32 %hp_ai32, 3'.
-			hpAel0 := compiler addrAddI32: hpAra delta: '%hp_ai8' tg: tg into: sharedBlocks ]
-		ifFalse: [
-			sharedBlocks add: '  %hp_ai8 = shl i64 %hp_ai, 3'.
-			hpAel0 := compiler addrAddI64: hpAra delta: '%hp_ai8' tg: tg into: sharedBlocks ].
-	hpAv := compiler
-		        addrLdType: 'i64'
-		        from: hpAel0
-		        offset: 8
-		        align: 8
-		        tg: tg
-		        into: sharedBlocks.
-	hpAsp := compiler addrAddConst: '%st_sp' delta: 16 tg: tg into: sharedBlocks.
-	hpAip := compiler addrAddConst: '%st_ip' delta: 1 tg: tg into: sharedBlocks.
-	compiler
-		emitFetchDispatchFrom: 'hp_ld_ata'
-		ip: hpAip
-		sp: hpAsp
-		fpb: '%st_fpb'
-		tos: hpAv
-		method: '%st_m'
-		outTos: 1
-		tg: tg
-		into: sharedBlocks.
-	sharedBlocks
-		add: 'hp_try_at_b:';
-		add: '  %hp_afhi = and i32 %hp_afmt, -8';
-		add: '  %hp_isbf = icmp eq i32 %hp_afhi, 16';
-		add: '  br i1 %hp_isbf, label %hp_at_binb, label %hp_at_fb';
-		add: 'hp_at_binb:';
-		add: '  %hp_ans8x = shl i64 %hp_ans, 3';
-		add: '  %hp_aflo = and i32 %hp_afmt, 7';
-		add: '  %hp_aflo64 = zext i32 %hp_aflo to i64';
-		add: '  %hp_blen = sub i64 %hp_ans8x, %hp_aflo64';
-		add: '  %hp_binb = icmp ult i64 %hp_ai, %hp_blen';
-		add: '  br i1 %hp_binb, label %hp_at_byte, label %hp_at_fb';
-		add: 'hp_at_byte:'.
-	hpOp2 := compiler
-		         addrLdType: 'i8'
-		         from: '%st_ip'
-		         offset: 0
-		         align: 1
-		         tg: tg
-		         into: sharedBlocks.
-	sharedBlocks
-		add: '  %hp_112b = icmp eq i8 ' , hpOp2 , ', 112';
-		add: '  br i1 %hp_112b, label %hp_inst_atb, label %hp_ld_atb';
-		add: 'hp_inst_atb:'.
-	hpAc2 := compiler
-		         emitLoadVmAddrOffset: LLVMHotStateOffsets offAc
-		         tg: tg
-		         into: sharedBlocks.
-	sharedBlocks
-		add: '  %hp_r32_2 = trunc i64 %st_rcvr to i32';
-		add: '  %hp_sh2 = lshr i32 %hp_r32_2, 1';
-		add: '  %hp_ix2 = and i32 %hp_sh2, 252';
-		add: '  %hp_bo2 = shl nuw nsw i32 %hp_ix2, 3';
-		add: '  %hp_afmt64 = zext i32 %hp_afmt to i64';
-		add: '  %hp_afmtc = add nuw nsw i64 %hp_afmt64, 32';
-		add: '  %hp_cfmt = select i1 %hp_isat, i64 %hp_afmt64, i64 %hp_afmtc'.
-	hpCe2 := compiler addrAddI32: hpAc2 delta: '%hp_bo2' tg: tg into: sharedBlocks.
-	compiler
-		addrStType: 'i64'
-		value: '%st_rcvr'
-		to: hpCe2
-		offset: 8
-		align: 8
-		tg: tg
-		into: sharedBlocks.
-	compiler
-		addrStType: 'i64'
-		value: '%hp_blen'
-		to: hpCe2
-		offset: 16
-		align: 8
-		tg: tg
-		into: sharedBlocks.
-	compiler
-		addrStType: 'i64'
-		value: '%hp_cfmt'
-		to: hpCe2
-		offset: 24
-		align: 8
-		tg: tg
-		into: sharedBlocks.
-	compiler
-		addrStType: 'i64'
-		value: '0'
-		to: hpCe2
-		offset: 32
-		align: 8
-		tg: tg
-		into: sharedBlocks.
-	sharedBlocks
-		add: '  br label %hp_ld_atb';
-		add: 'hp_ld_atb:'.
-	compiler address32
-		ifTrue: [
-			sharedBlocks add: '  %hp_aib32 = trunc i64 %hp_ai to i32'.
-			hpBel0 := compiler addrAddI32: hpAra delta: '%hp_aib32' tg: tg into: sharedBlocks ]
-		ifFalse: [
-			hpBel0 := compiler addrAddI64: hpAra delta: '%hp_ai' tg: tg into: sharedBlocks ].
-	hpB8 := compiler
-		        addrLdType: 'i8'
-		        from: hpBel0
-		        offset: 8
-		        align: 1
-		        tg: tg
-		        into: sharedBlocks.
-	sharedBlocks
-		add: '  %hp_b64 = zext i8 ' , hpB8 , ' to i64';
-		add: '  %hp_bsh = shl nuw nsw i64 %hp_b64, 3';
-		add: '  %hp_btag = select i1 %hp_isat, i64 1, i64 2';
-		add: '  %hp_bv2 = or i64 %hp_bsh, %hp_btag'.
-	hpBsp := compiler addrAddConst: '%st_sp' delta: 16 tg: tg into: sharedBlocks.
-	hpBip := compiler addrAddConst: '%st_ip' delta: 1 tg: tg into: sharedBlocks.
-	compiler
-		emitFetchDispatchFrom: 'hp_ld_atb'
-		ip: hpBip
-		sp: hpBsp
-		fpb: '%st_fpb'
-		tos: '%hp_bv2'
-		method: '%st_m'
-		outTos: 1
-		tg: tg
-		into: sharedBlocks.
-	sharedBlocks add: 'hp_at_fb:'.
-	hpOp3 := compiler
-		         addrLdType: 'i8'
-		         from: '%st_ip'
-		         offset: 0
-		         align: 1
-		         tg: tg
-		         into: sharedBlocks.
-	sharedBlocks
-		add: '  %hp_112f = icmp eq i8 ' , hpOp3 , ', 112';
-		add: '  br i1 %hp_112f, label %hp_to_gen, label %st_call_prim_f'.
 
 	"6. primitiveAtPut / primitiveStringAtPut (2 args, installs atCache on opcode 113)"
 	sharedBlocks
@@ -1326,28 +1121,15 @@ LLVMPass1WasmRuntimeHelpers >> emitHotPrimAtAndAtPutWithPf: stPf into: sharedBlo
 		          align: 1
 		          tg: tg
 		          into: sharedBlocks.
+	self
+		emitFormatAndSlotCount: 'p'
+		blocks: 'ap'
+		of: hpPra
+		header: hpPhdr
+		slotByte: hpPns8
+		tg: tg
+		into: sharedBlocks.
 	sharedBlocks
-		add: '  %hp_pfmt0 = lshr i32 ' , hpPhdr , ', 24';
-		add: '  %hp_pfmt = and i32 %hp_pfmt0, 31';
-		add: '  %hp_pnsovf = icmp eq i8 ' , hpPns8 , ', -1';
-		add: '  br i1 %hp_pnsovf, label %hp_ap_ovf, label %hp_ap_sm, !prof !1';
-		add: 'hp_ap_ovf:'.
-	hpPraM8 := compiler addrAddConst: hpPra delta: -8 tg: tg into: sharedBlocks.
-	hpPnsraw := compiler
-		            addrLdType: 'i64'
-		            from: hpPraM8
-		            offset: 0
-		            align: 8
-		            tg: tg
-		            into: sharedBlocks.
-	sharedBlocks
-		add: '  %hp_pnsbig = and i64 ' , hpPnsraw , ', 72057594037927935';
-		add: '  br label %hp_ap_ns';
-		add: 'hp_ap_sm:';
-		add: '  %hp_pnssm = zext i8 ' , hpPns8 , ' to i64';
-		add: '  br label %hp_ap_ns';
-		add: 'hp_ap_ns:';
-		add: '  %hp_pns = phi i64 [ %hp_pnsbig, %hp_ap_ovf ], [ %hp_pnssm, %hp_ap_sm ]';
 		add: '  %hp_pi0 = ashr i64 ' , hpApix , ', 3';
 		add: '  %hp_pi = sub i64 %hp_pi0, 1';
 		add: '  %hp_pisarr = icmp eq i32 %hp_pfmt, 2';
@@ -1393,58 +1175,20 @@ LLVMPass1WasmRuntimeHelpers >> emitHotPrimAtAndAtPutWithPf: stPf into: sharedBlo
 		add: '  %hp_nwb = and i1 %hp_ca, %hp_cb';
 		add: '  br i1 %hp_nwb, label %hp_ap_fb, label %hp_do_apa, !prof !1';
 		add: 'hp_do_apa:'.
-	hpOp4 := compiler
-		         addrLdType: 'i8'
-		         from: '%st_ip'
-		         offset: 0
-		         align: 1
-		         tg: tg
-		         into: sharedBlocks.
-	sharedBlocks
-		add: '  %hp_113a = icmp eq i8 ' , hpOp4 , ', 113';
-		add: '  br i1 %hp_113a, label %hp_inst_apa, label %hp_st_apa';
-		add: 'hp_inst_apa:'.
-	hpAc3 := compiler
-		         emitLoadVmAddrOffset: LLVMHotStateOffsets offAc
-		         tg: tg
-		         into: sharedBlocks.
-	sharedBlocks
-		add: '  %hp_r32_3 = trunc i64 %st_rcvr to i32';
-		add: '  %hp_sh3 = lshr i32 %hp_r32_3, 1';
-		add: '  %hp_ix3 = and i32 %hp_sh3, 252';
-		add: '  %hp_bo3 = shl nuw nsw i32 %hp_ix3, 3';
-		add: '  %hp_bo3p = add nuw nsw i32 %hp_bo3, 2048'.
-	hpCe3 := compiler addrAddI32: hpAc3 delta: '%hp_bo3p' tg: tg into: sharedBlocks.
-	compiler
-		addrStType: 'i64'
-		value: '%st_rcvr'
-		to: hpCe3
-		offset: 8
-		align: 8
+	self
+		emitIfSentBy: 113
+		as: '%hp_113a'
+		then: 'hp_inst_apa'
+		else: 'hp_st_apa'
 		tg: tg
 		into: sharedBlocks.
-	compiler
-		addrStType: 'i64'
-		value: '%hp_pns'
-		to: hpCe3
-		offset: 16
-		align: 8
-		tg: tg
-		into: sharedBlocks.
-	compiler
-		addrStType: 'i64'
-		value: '2'
-		to: hpCe3
-		offset: 24
-		align: 8
-		tg: tg
-		into: sharedBlocks.
-	compiler
-		addrStType: 'i64'
-		value: '0'
-		to: hpCe3
-		offset: 32
-		align: 8
+	sharedBlocks add: 'hp_inst_apa:'.
+	self
+		emitAtCacheInstall: 3
+		forPut: true
+		size: '%hp_pns'
+		format: '2'
+		computedBy: #(  )
 		tg: tg
 		into: sharedBlocks.
 	sharedBlocks
@@ -1499,61 +1243,23 @@ LLVMPass1WasmRuntimeHelpers >> emitHotPrimAtAndAtPutWithPf: stPf into: sharedBlo
 		add: '  %hp_pbok = and i1 %hp_pbok0, %hp_bvok';
 		add: '  br i1 %hp_pbok, label %hp_do_apb, label %hp_ap_fb';
 		add: 'hp_do_apb:'.
-	hpOp5 := compiler
-		         addrLdType: 'i8'
-		         from: '%st_ip'
-		         offset: 0
-		         align: 1
-		         tg: tg
-		         into: sharedBlocks.
-	sharedBlocks
-		add: '  %hp_113b = icmp eq i8 ' , hpOp5 , ', 113';
-		add: '  br i1 %hp_113b, label %hp_inst_apb, label %hp_st_apb';
-		add: 'hp_inst_apb:'.
-	hpAc4 := compiler
-		         emitLoadVmAddrOffset: LLVMHotStateOffsets offAc
-		         tg: tg
-		         into: sharedBlocks.
-	sharedBlocks
-		add: '  %hp_r32_4 = trunc i64 %st_rcvr to i32';
-		add: '  %hp_sh4 = lshr i32 %hp_r32_4, 1';
-		add: '  %hp_ix4 = and i32 %hp_sh4, 252';
-		add: '  %hp_bo4 = shl nuw nsw i32 %hp_ix4, 3';
-		add: '  %hp_bo4p = add nuw nsw i32 %hp_bo4, 2048';
-		add: '  %hp_pfmt64 = zext i32 %hp_pfmt to i64';
-		add: '  %hp_pfmtc = add nuw nsw i64 %hp_pfmt64, 32';
-		add: '  %hp_pcfmt = select i1 %hp_isap, i64 %hp_pfmt64, i64 %hp_pfmtc'.
-	hpCe4 := compiler addrAddI32: hpAc4 delta: '%hp_bo4p' tg: tg into: sharedBlocks.
-	compiler
-		addrStType: 'i64'
-		value: '%st_rcvr'
-		to: hpCe4
-		offset: 8
-		align: 8
+	self
+		emitIfSentBy: 113
+		as: '%hp_113b'
+		then: 'hp_inst_apb'
+		else: 'hp_st_apb'
 		tg: tg
 		into: sharedBlocks.
-	compiler
-		addrStType: 'i64'
-		value: '%hp_pblen'
-		to: hpCe4
-		offset: 16
-		align: 8
-		tg: tg
-		into: sharedBlocks.
-	compiler
-		addrStType: 'i64'
-		value: '%hp_pcfmt'
-		to: hpCe4
-		offset: 24
-		align: 8
-		tg: tg
-		into: sharedBlocks.
-	compiler
-		addrStType: 'i64'
-		value: '0'
-		to: hpCe4
-		offset: 32
-		align: 8
+	sharedBlocks add: 'hp_inst_apb:'.
+	self
+		emitAtCacheInstall: 4
+		forPut: true
+		size: '%hp_pblen'
+		format: '%hp_pcfmt'
+		computedBy: {
+				'  %hp_pfmt64 = zext i32 %hp_pfmt to i64'.
+				'  %hp_pfmtc = add nuw nsw i64 %hp_pfmt64, 32'.
+				'  %hp_pcfmt = select i1 %hp_isap, i64 %hp_pfmt64, i64 %hp_pfmtc' }
 		tg: tg
 		into: sharedBlocks.
 	sharedBlocks
@@ -1587,16 +1293,201 @@ LLVMPass1WasmRuntimeHelpers >> emitHotPrimAtAndAtPutWithPf: stPf into: sharedBlo
 		tg: tg
 		into: sharedBlocks.
 	sharedBlocks add: 'hp_ap_fb:'.
-	hpOp6 := compiler
-		         addrLdType: 'i8'
-		         from: '%st_ip'
-		         offset: 0
-		         align: 1
-		         tg: tg
-		         into: sharedBlocks.
+	self
+		emitIfSentBy: 113
+		as: '%hp_113f'
+		then: 'hp_to_gen'
+		else: 'st_call_prim_f'
+		tg: tg
+		into: sharedBlocks
+]
+
+{ #category : 'shared helpers - prims' }
+LLVMPass1WasmRuntimeHelpers >> emitHotPrimAtWithPf: stPf into: sharedBlocks [
+
+	| tg hpAtix hpAra hpAhdr hpAns8 hpAel0 hpAv hpAsp hpAip hpBel0 hpB8 hpBsp hpBip |
+	tg := compiler tgTop.
+
+	"5. primitiveAt / primitiveStringAt (1 arg, installs atCache on opcode 112)"
 	sharedBlocks
-		add: '  %hp_113f = icmp eq i8 ' , hpOp6 , ', 113';
-		add: '  br i1 %hp_113f, label %hp_to_gen, label %st_call_prim_f'
+		add: 'hp_chk_at:';
+		add: '  %hp_atp = getelementptr inbounds i8, ptr %vm, i64 '
+			, LLVMHotStateOffsets offPrimAt printString;
+		add: '  %hp_atfn = load i64, ptr %hp_atp, align 8';
+		add: '  %hp_satp = getelementptr inbounds i8, ptr %vm, i64 '
+			, LLVMHotStateOffsets offPrimSat printString;
+		add: '  %hp_satfn = load i64, ptr %hp_satp, align 8';
+		add: '  %hp_isat = icmp eq i64 ' , stPf , ', %hp_atfn';
+		add: '  %hp_issat = icmp eq i64 ' , stPf , ', %hp_satfn';
+		add: '  %hp_anyat = or i1 %hp_isat, %hp_issat';
+		add: '  %hp_at0 = and i1 %hp_anyat, %hp_isac1';
+		add: '  %hp_at1 = and i1 %hp_at0, %hp_r_ptr';
+		add: '  br i1 %hp_at1, label %hp_try_at, label %hp_chk_ap';
+		add: 'hp_try_at:'.
+	hpAtix := compiler
+		          addrLdType: 'i64'
+		          from: '%st_sp'
+		          offset: 0
+		          align: 8
+		          tg: tg
+		          into: sharedBlocks.
+	sharedBlocks
+		add: '  %hp_atixt = and i64 ' , hpAtix , ', 7';
+		add: '  %hp_atsmi = icmp eq i64 %hp_atixt, 1';
+		add: '  br i1 %hp_atsmi, label %hp_try_at2, label %st_call_prim_f, !prof !0';
+		add: 'hp_try_at2:'.
+	hpAra := compiler oopToAddr: '%st_rcvr' tg: tg into: sharedBlocks.
+	hpAhdr := compiler
+		          addrLdType: 'i32'
+		          from: hpAra
+		          offset: 0
+		          align: 4
+		          tg: tg
+		          into: sharedBlocks.
+	hpAns8 := compiler
+		          addrLdType: 'i8'
+		          from: hpAra
+		          offset: 7
+		          align: 1
+		          tg: tg
+		          into: sharedBlocks.
+	self
+		emitFormatAndSlotCount: 'a'
+		blocks: 'at'
+		of: hpAra
+		header: hpAhdr
+		slotByte: hpAns8
+		tg: tg
+		into: sharedBlocks.
+	sharedBlocks
+		add: '  %hp_ai0 = ashr i64 ' , hpAtix , ', 3';
+		add: '  %hp_ai = sub i64 %hp_ai0, 1';
+		add: '  %hp_isarr = icmp eq i32 %hp_afmt, 2';
+		add: '  %hp_arrat = and i1 %hp_isarr, %hp_isat';
+		add: '  %hp_arrinb = icmp ult i64 %hp_ai, %hp_ans';
+		add: '  %hp_arrgo = and i1 %hp_arrat, %hp_arrinb';
+		add: '  br i1 %hp_arrgo, label %hp_at_arr, label %hp_try_at_b';
+		add: 'hp_at_arr:'.
+	self
+		emitIfSentBy: 112
+		as: '%hp_112a'
+		then: 'hp_inst_ata'
+		else: 'hp_ld_ata'
+		tg: tg
+		into: sharedBlocks.
+	sharedBlocks add: 'hp_inst_ata:'.
+	self
+		emitAtCacheInstall: 1
+		forPut: false
+		size: '%hp_ans'
+		format: '2'
+		computedBy: #(  )
+		tg: tg
+		into: sharedBlocks.
+	sharedBlocks
+		add: '  br label %hp_ld_ata';
+		add: 'hp_ld_ata:'.
+	compiler address32
+		ifTrue: [
+			sharedBlocks
+				add: '  %hp_ai32 = trunc i64 %hp_ai to i32';
+				add: '  %hp_ai8 = shl i32 %hp_ai32, 3'.
+			hpAel0 := compiler addrAddI32: hpAra delta: '%hp_ai8' tg: tg into: sharedBlocks ]
+		ifFalse: [
+			sharedBlocks add: '  %hp_ai8 = shl i64 %hp_ai, 3'.
+			hpAel0 := compiler addrAddI64: hpAra delta: '%hp_ai8' tg: tg into: sharedBlocks ].
+	hpAv := compiler
+		        addrLdType: 'i64'
+		        from: hpAel0
+		        offset: 8
+		        align: 8
+		        tg: tg
+		        into: sharedBlocks.
+	hpAsp := compiler addrAddConst: '%st_sp' delta: 16 tg: tg into: sharedBlocks.
+	hpAip := compiler addrAddConst: '%st_ip' delta: 1 tg: tg into: sharedBlocks.
+	compiler
+		emitFetchDispatchFrom: 'hp_ld_ata'
+		ip: hpAip
+		sp: hpAsp
+		fpb: '%st_fpb'
+		tos: hpAv
+		method: '%st_m'
+		outTos: 1
+		tg: tg
+		into: sharedBlocks.
+	sharedBlocks
+		add: 'hp_try_at_b:';
+		add: '  %hp_afhi = and i32 %hp_afmt, -8';
+		add: '  %hp_isbf = icmp eq i32 %hp_afhi, 16';
+		add: '  br i1 %hp_isbf, label %hp_at_binb, label %hp_at_fb';
+		add: 'hp_at_binb:';
+		add: '  %hp_ans8x = shl i64 %hp_ans, 3';
+		add: '  %hp_aflo = and i32 %hp_afmt, 7';
+		add: '  %hp_aflo64 = zext i32 %hp_aflo to i64';
+		add: '  %hp_blen = sub i64 %hp_ans8x, %hp_aflo64';
+		add: '  %hp_binb = icmp ult i64 %hp_ai, %hp_blen';
+		add: '  br i1 %hp_binb, label %hp_at_byte, label %hp_at_fb';
+		add: 'hp_at_byte:'.
+	self
+		emitIfSentBy: 112
+		as: '%hp_112b'
+		then: 'hp_inst_atb'
+		else: 'hp_ld_atb'
+		tg: tg
+		into: sharedBlocks.
+	sharedBlocks add: 'hp_inst_atb:'.
+	self
+		emitAtCacheInstall: 2
+		forPut: false
+		size: '%hp_blen'
+		format: '%hp_cfmt'
+		computedBy: {
+				'  %hp_afmt64 = zext i32 %hp_afmt to i64'.
+				'  %hp_afmtc = add nuw nsw i64 %hp_afmt64, 32'.
+				'  %hp_cfmt = select i1 %hp_isat, i64 %hp_afmt64, i64 %hp_afmtc' }
+		tg: tg
+		into: sharedBlocks.
+	sharedBlocks
+		add: '  br label %hp_ld_atb';
+		add: 'hp_ld_atb:'.
+	compiler address32
+		ifTrue: [
+			sharedBlocks add: '  %hp_aib32 = trunc i64 %hp_ai to i32'.
+			hpBel0 := compiler addrAddI32: hpAra delta: '%hp_aib32' tg: tg into: sharedBlocks ]
+		ifFalse: [
+			hpBel0 := compiler addrAddI64: hpAra delta: '%hp_ai' tg: tg into: sharedBlocks ].
+	hpB8 := compiler
+		        addrLdType: 'i8'
+		        from: hpBel0
+		        offset: 8
+		        align: 1
+		        tg: tg
+		        into: sharedBlocks.
+	sharedBlocks
+		add: '  %hp_b64 = zext i8 ' , hpB8 , ' to i64';
+		add: '  %hp_bsh = shl nuw nsw i64 %hp_b64, 3';
+		add: '  %hp_btag = select i1 %hp_isat, i64 1, i64 2';
+		add: '  %hp_bv2 = or i64 %hp_bsh, %hp_btag'.
+	hpBsp := compiler addrAddConst: '%st_sp' delta: 16 tg: tg into: sharedBlocks.
+	hpBip := compiler addrAddConst: '%st_ip' delta: 1 tg: tg into: sharedBlocks.
+	compiler
+		emitFetchDispatchFrom: 'hp_ld_atb'
+		ip: hpBip
+		sp: hpBsp
+		fpb: '%st_fpb'
+		tos: '%hp_bv2'
+		method: '%st_m'
+		outTos: 1
+		tg: tg
+		into: sharedBlocks.
+	sharedBlocks add: 'hp_at_fb:'.
+	self
+		emitIfSentBy: 112
+		as: '%hp_112f'
+		then: 'hp_to_gen'
+		else: 'st_call_prim_f'
+		tg: tg
+		into: sharedBlocks
 ]
 
 { #category : 'shared helpers - prims' }
@@ -2254,7 +2145,8 @@ LLVMPass1WasmRuntimeHelpers >> emitHotPrimsWithPf: stPf into: sharedBlocks [
 		into: sharedBlocks.
 
 	self
-		emitHotPrimAtAndAtPutWithPf: stPf into: sharedBlocks;
+		emitHotPrimAtWithPf: stPf into: sharedBlocks;
+		emitHotPrimAtPutWithPf: stPf into: sharedBlocks;
 		emitHotPrimSizeIdHashNewArgWithPf: stPf into: sharedBlocks
 ]
 
@@ -2809,6 +2701,23 @@ LLVMPass1WasmRuntimeHelpers >> emitHotSendInto: sharedBlocks [
 		into: sharedBlocks.
 
 	self emitHotPrimsWithPf: stPf into: sharedBlocks
+]
+
+{ #category : 'private' }
+LLVMPass1WasmRuntimeHelpers >> emitIfSentBy: opcode as: condition then: yesLabel else: noLabel tg: tg into: sharedBlocks [
+	"Branch on whether the bytecode of the running send is opcode."
+
+	| byte |
+	byte := compiler
+		        addrLdType: 'i8'
+		        from: '%st_ip'
+		        offset: 0
+		        align: 1
+		        tg: tg
+		        into: sharedBlocks.
+	sharedBlocks
+		add: '  ' , condition , ' = icmp eq i8 ' , byte , ', ' , opcode printString;
+		add: '  br i1 ' , condition , ', label %' , yesLabel , ', label %' , noLabel
 ]
 
 { #category : 'shared helpers' }
