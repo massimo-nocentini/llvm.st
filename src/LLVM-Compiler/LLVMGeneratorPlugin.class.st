@@ -55,6 +55,17 @@ LLVMGeneratorPlugin class >> pragmaSelectors [
 	^ #( #llvmGenerator )
 ]
 
+{ #category : 'private - cfg' }
+LLVMGeneratorPlugin >> emitBranchFrom: stateId on: condExpr ifTrue: trueStateId ifFalse: falseStateId [
+
+	self emitToState: stateId statement: (self
+			 message: condExpr
+			 selector: #ifTrue:ifFalse:
+			 arguments: {
+					 self blockNode: (self sequenceNode: { self assign: stateVarName value: (self literalNode: trueStateId) }).
+					 self blockNode: (self sequenceNode: { self assign: stateVarName value: (self literalNode: falseStateId) }) })
+]
+
 { #category : 'transforming' }
 LLVMGeneratorPlugin >> transform [
 
@@ -290,12 +301,7 @@ LLVMGeneratorPlugin >> lowerConditionalMessage: msgNode inState: curState nextSt
 		thenBlk := msgNode arguments first.
 		thenBlk isBlock ifFalse: [ ^ self failUnsupportedYieldOn: msgNode ].
 		thenState := self allocateState.
-		self emitToState: curState statement: (self
-				 message: condExpr
-				 selector: #ifTrue:ifFalse:
-				 arguments: {
-						 self blockNode: (self sequenceNode: { self assign: stateVarName value: (self literalNode: thenState) }).
-						 self blockNode: (self sequenceNode: { self assign: stateVarName value: (self literalNode: afterState) }) }).
+		self emitBranchFrom: curState on: condExpr ifTrue: thenState ifFalse: afterState.
 		self lowerBlockBody: thenBlk startingIn: thenState fallthroughTo: afterState renames: renames.
 		^ afterState ].
 
@@ -303,12 +309,7 @@ LLVMGeneratorPlugin >> lowerConditionalMessage: msgNode inState: curState nextSt
 		elseBlk := msgNode arguments first.
 		elseBlk isBlock ifFalse: [ ^ self failUnsupportedYieldOn: msgNode ].
 		elseState := self allocateState.
-		self emitToState: curState statement: (self
-				 message: condExpr
-				 selector: #ifTrue:ifFalse:
-				 arguments: {
-						 self blockNode: (self sequenceNode: { self assign: stateVarName value: (self literalNode: afterState) }).
-						 self blockNode: (self sequenceNode: { self assign: stateVarName value: (self literalNode: elseState) }) }).
+		self emitBranchFrom: curState on: condExpr ifTrue: afterState ifFalse: elseState.
 		self lowerBlockBody: elseBlk startingIn: elseState fallthroughTo: afterState renames: renames.
 		^ afterState ].
 
@@ -322,12 +323,7 @@ LLVMGeneratorPlugin >> lowerConditionalMessage: msgNode inState: curState nextSt
 		(thenBlk isBlock and: [ elseBlk isBlock ]) ifFalse: [ ^ self failUnsupportedYieldOn: msgNode ].
 		thenState := self allocateState.
 		elseState := self allocateState.
-		self emitToState: curState statement: (self
-				 message: condExpr
-				 selector: #ifTrue:ifFalse:
-				 arguments: {
-						 self blockNode: (self sequenceNode: { self assign: stateVarName value: (self literalNode: thenState) }).
-						 self blockNode: (self sequenceNode: { self assign: stateVarName value: (self literalNode: elseState) }) }).
+		self emitBranchFrom: curState on: condExpr ifTrue: thenState ifFalse: elseState.
 		self lowerBlockBody: thenBlk startingIn: thenState fallthroughTo: afterState renames: renames.
 		self lowerBlockBody: elseBlk startingIn: elseState fallthroughTo: afterState renames: renames.
 		^ afterState ].
@@ -476,12 +472,7 @@ LLVMGeneratorPlugin >> lowerToDoMessage: msgNode inState: curState nextState: af
 		            ifFalse: [
 			            self message: (self varNode: freshIdx) selector: #<= arguments: { self varNode: limVar } ].
 
-	self emitToState: condState statement: (self
-			 message: condExpr
-			 selector: #ifTrue:ifFalse:
-			 arguments: {
-					 self blockNode: (self sequenceNode: { self assign: stateVarName value: (self literalNode: bodyState) }).
-					 self blockNode: (self sequenceNode: { self assign: stateVarName value: (self literalNode: afterState) }) }).
+	self emitBranchFrom: condState on: condExpr ifTrue: bodyState ifFalse: afterState.
 
 	subRenames := renames copy.
 	subRenames
@@ -527,12 +518,7 @@ LLVMGeneratorPlugin >> lowerWhileMessage: msgNode inState: curState nextState: a
 	wantTrue := msgNode selector == #whileTrue:.
 	trueTarget := wantTrue ifTrue: [ bodyState ] ifFalse: [ afterState ].
 	falseTarget := wantTrue ifTrue: [ afterState ] ifFalse: [ bodyState ].
-	self emitToState: condState statement: (self
-			 message: condExpr
-			 selector: #ifTrue:ifFalse:
-			 arguments: {
-					 self blockNode: (self sequenceNode: { self assign: stateVarName value: (self literalNode: trueTarget) }).
-					 self blockNode: (self sequenceNode: { self assign: stateVarName value: (self literalNode: falseTarget) }) }).
+	self emitBranchFrom: condState on: condExpr ifTrue: trueTarget ifFalse: falseTarget.
 
 	self lowerBlockBody: bodyBlk startingIn: bodyState fallthroughTo: condState renames: renames.
 	^ afterState

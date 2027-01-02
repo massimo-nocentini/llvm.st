@@ -33,6 +33,36 @@ LLVMGeneratorPluginTest >> setUp [
 ]
 
 { #category : 'tests' }
+LLVMGeneratorPluginTest >> testBranchesAndLoopsYieldWhatThePlainMethodYields [
+	"The same source without the plugin, with a yield: that collects, tells what the generator must answer"
+
+	| body plain |
+	body := '
+	| i |
+	a > 0 ifTrue: [ self yield: 1 ].
+	a > 0 ifFalse: [ self yield: 2 ].
+	a > 1 ifTrue: [ self yield: 3 ] ifFalse: [ self yield: 4 ].
+	a > 1 ifFalse: [ self yield: 5 ] ifTrue: [ self yield: 6 ].
+	i := a.
+	[ i < 2 ] whileTrue: [ self yield: i. i := i + 1 ].
+	[ i < 0 ] whileFalse: [ self yield: i. i := i - 1 ].
+	a to: 2 do: [ :k | self yield: k * 10 ].
+	2 to: a by: -1 do: [ :k | self yield: k * 100 ].
+	self yield: 7'.
+	plain := Object newAnonymousSubclass.
+	plain addInstVarNamed: #yielded.
+	plain compile: 'yield: x ^ yielded add: x'.
+	plain compile: 'yieldedFor: a yielded := OrderedCollection new. self run: a. ^ yielded asArray'.
+	plain compile: 'run: a' , body.
+	self compileGenerator: 'run: a
+	<llvmGenerator>' , body.
+	-2 to: 4 do: [ :a |
+		self
+			assert: (testClass new run: a) asArray
+			equals: (plain new yieldedFor: a) ]
+]
+
+{ #category : 'tests' }
 LLVMGeneratorPluginTest >> testBuiltInConstructorsDoNotNeedThePlugin [
 	"The image compiles LLVMGenerator before anyone can install LLVMCompiler: a <llvmGenerator> method there would send yield: to the class"
 
