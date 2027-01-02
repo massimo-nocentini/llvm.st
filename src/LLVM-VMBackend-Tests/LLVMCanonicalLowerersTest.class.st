@@ -68,6 +68,18 @@ LLVMCanonicalLowerersTest >> exitOf: machine compiler: aWasmCompilerOrNil [
 ]
 
 { #category : 'helpers' }
+LLVMCanonicalLowerersTest >> exitValuesOf: machine compiler: aWasmCompiler [
+	"What the exit through a shared block of the WebAssembly interpreter passes to the phis of that block."
+
+	| mergeTarget |
+	mergeTarget := #( mDispatch mSend mSendTag mColdGenS0 mColdGenS1 mColdArithS0 mColdArithS1 mColdEvents ) collect: [ :each |
+		               aWasmCompiler perform: each ].
+	mergeTarget := mergeTarget detect: [ :each | each first = machine target ].
+	^ (mergeTarget third detect: [ :each | each first = machine block ]) second collect: [ :each |
+		  machine valueOf: each ]
+]
+
+{ #category : 'helpers' }
 LLVMCanonicalLowerersTest >> exitsOf: irText function: fnName stack: anArray do: aBlock [
 	"Run what each lowerer makes of fnName, a bytecode of two bytes, on a stack that holds anArray, top first. Evaluate
 	 aBlock with the exit, the machine and the name of the lowerer."
@@ -243,15 +255,9 @@ LLVMCanonicalLowerersTest >> stateOf: machine compiler: aWasmCompilerOrNil [
 	| values |
 	aWasmCompilerOrNil ifNil: [
 		^ { machine arguments second. machine arguments third. machine arguments fifth } ].
-	values := #( mDispatch mColdGenS0 mColdGenS1 mColdArithS0 mColdArithS1 )
-		          collect: [ :each | aWasmCompilerOrNil perform: each ].
-	values := values detect: [ :each | each first = machine target ].
-	values := (values third detect: [ :each | each first = machine block ]) second collect: [ :each |
-		          machine valueOf: each ].
-	values size < 5 ifTrue: [ ^ values first: 2 ].
-	^ values size = 5
-		  ifTrue: [ { values first. values second. values fifth } ]
-		  ifFalse: [ { values first. values second. values fourth. values sixth } ]
+	values := self exitValuesOf: machine compiler: aWasmCompilerOrNil.
+	machine target = 'dispatch' ifTrue: [ ^ { values first. values second. values fourth. values sixth } ].
+	^ { values first. values second. (values at: 5 ifAbsent: [ nil ]) }
 ]
 
 { #category : 'tests' }
@@ -338,6 +344,26 @@ entry:
 									 (jumps
 										  ifTrue: [ #jump ]
 										  ifFalse: [ #next ]) -> #( 1001 1002 ) ]) printString ] ] ]
+]
+
+{ #category : 'tests' }
+LLVMCanonicalLowerersTest >> testPeekReadsTheSlotAtItsDepth [
+
+	#( 1001 1002 1003 ) withIndexDo: [ :expected :i |
+		self
+			exitsOf: 'define dso_local i64 @bc_peek() {
+entry:
+  %v = tail call i64 @vm_stack_peek(i32 ' , (i - 1) printString , ')
+  tail call void @vm_stack_push(i64 %v)
+  %r = tail call i64 @vm_dispatch_next(i32 2)
+  ret i64 %r
+}'
+			function: 'bc_peek'
+			stack: #( 1001 1002 1003 )
+			do: [ :exit :machine :description |
+				self
+					assert: description , ' ' , exit printString
+					equals: description , ' ' , (#next -> { expected. 1001. 1002. 1003 }) printString ] ]
 ]
 
 { #category : 'tests' }
