@@ -644,32 +644,15 @@ LLVMInterpPreparer class >> joinLines: anArrayOfLines [
 LLVMInterpPreparer class >> prepareInterpFile: interpPath to: outPath bridgeDir: bridgeDirString withJIT: jitBool withAOT: aotBool [
 	"Read generated Slang `interp.c` at interpPath, apply all LLVM-IR Pass 1/2/3 & SIMD transformations, and write outPath in UTF-8 LF only when its content changed (preserving mtimes for incremental builds)."
 
-	| inRef outRef src outText outBytes existingBytes tmpRef |
-	inRef := interpPath asFileReference.
-	outRef := outPath asFileReference.
-	src := inRef readStreamEncoded: 'utf8' do: [ :s | s contents ].
-	outText := self
-		           prepareInterpSource: src
-		           bridgeDir: bridgeDirString
-		           withJIT: jitBool
-		           withAOT: aotBool.
-	outBytes := outText utf8Encoded.
-	existingBytes := outRef exists
-		                 ifTrue: [
-			                 [ outRef binaryReadStreamDo: [ :s | s contents ] ]
-				                 on: Error
-				                 do: [ :ex | nil ] ]
-		                 ifFalse: [ nil ].
-	existingBytes = outBytes ifTrue: [ ^ outRef ].
-	outRef parent ensureCreateDirectory.
-	tmpRef := outRef parent / (outRef basename , '.tmp.' , UUID new asString36).
-	[
-		tmpRef ensureDelete.
-		tmpRef binaryWriteStreamDo: [ :s | s nextPutAll: outBytes ].
-		outRef ensureDelete.
-		tmpRef moveTo: outRef ]
-		ifCurtailed: [ tmpRef ensureDelete ].
-	^ outRef
+	| src |
+	src := interpPath asFileReference readStreamEncoded: 'utf8' do: [ :s | s contents ].
+	^ LLVMGeneratedFile
+		  write: (self
+				   prepareInterpSource: src
+				   bridgeDir: bridgeDirString
+				   withJIT: jitBool
+				   withAOT: aotBool)
+		  to: outPath
 ]
 
 { #category : 'preparing' }

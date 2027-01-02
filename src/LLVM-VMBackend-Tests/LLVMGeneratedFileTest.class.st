@@ -1,0 +1,47 @@
+"
+How the generators of the VM build write their output files.
+"
+Class {
+	#name : 'LLVMGeneratedFileTest',
+	#superclass : 'TestCase',
+	#category : 'LLVM-VMBackend-Tests',
+	#package : 'LLVM-VMBackend-Tests'
+}
+
+{ #category : 'tests' }
+LLVMGeneratedFileTest >> testAnUnreadableOldOutputIsReplaced [
+	"A file left by a crash or a full disk need not be UTF-8. It must not stop the next build."
+
+	| directory canonical output |
+	directory := FileLocator temp / ('llvm_generated_' , UUID new asString).
+	directory ensureCreateDirectory.
+	[
+		canonical := directory / 'canonical.ll'.
+		output := directory / 'out.ll'.
+		{
+			LLVMPass1NativeCompilerTest -> [
+			LLVMPass1NativeCompiler
+				compileCanonicalFile: canonical
+				arch: 'x86_64'
+				os: 'linux'
+				withJIT: false
+				withAOT: false
+				to: output ].
+			LLVMPass1WasmCompilerTest -> [
+			LLVMPass1WasmCompiler
+				compileCanonicalFile: canonical
+				address32: false
+				withAOT: false
+				to: output ].
+			LLVMPass2StencilCompilerTest -> [ LLVMPass2StencilCompiler compileCanonicalFile: canonical target: 'x86_64' to: output ] } do: [ :each |
+			| text |
+			canonical ensureDelete.
+			canonical writeStreamEncoded: 'utf8' do: [ :stream |
+				stream nextPutAll: each key new miniCanonicalIr ].
+			output binaryWriteStreamDo: [ :stream | stream nextPutAll: #[ 59 255 254 200 10 ] ].
+			text := [ each value value ]
+				        on: Error
+				        do: [ :error | self fail: error description ].
+			self assert: (output binaryReadStreamDo: [ :stream | stream contents ]) equals: text utf8Encoded ] ]
+		ensure: [ directory ensureDeleteAll ]
+]

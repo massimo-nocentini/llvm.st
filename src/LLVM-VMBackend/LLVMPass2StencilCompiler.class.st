@@ -226,16 +226,9 @@ LLVMPass2StencilCompiler class >> compileCanonicalFile: canonicalPath target: ta
 LLVMPass2StencilCompiler class >> compileCanonicalFile: canonicalPath target: targetString to: outputPath [
 	"Compile canonicalPath to Pass-2 stencil LLVM IR for targetString and write UTF-8 LF to outputPath only when new or changed."
 
-	| irText outRef prev |
+	| irText |
 	irText := self compileCanonicalFile: canonicalPath target: targetString.
-	outRef := outputPath asFileReference.
-	prev := outRef exists
-		        ifTrue: [ outRef readStreamEncoded: 'utf8' do: [ :rs | rs contents ] ]
-		        ifFalse: [ nil ].
-	prev = irText ifFalse: [
-		outRef parent ensureCreateDirectory.
-		outRef exists ifTrue: [ outRef ensureDelete ].
-		outRef writeStreamEncoded: 'utf8' do: [ :ws | ws nextPutAll: irText ] ].
+	LLVMGeneratedFile write: irText to: outputPath.
 	^ irText
 ]
 

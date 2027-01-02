@@ -424,23 +424,12 @@ LLVMElf64StencilExtractor class >> extractFromObjectFile: elfObjectPath toHeader
 { #category : 'extracting' }
 LLVMElf64StencilExtractor class >> extractFromObjectFile: elfObjectPath toHeaderFile: headerOutPath expectedArch: archOrNil annotateMachineCode: aBoolean [
 
-	| headerText headerBytes outRef existingBytes |
+	| headerText |
 	headerText := self
 		              extractFromObjectFile: elfObjectPath
 		              expectedArch: archOrNil
 		              annotateMachineCode: aBoolean.
-	headerBytes := headerText utf8Encoded.
-	outRef := headerOutPath asFileReference.
-	existingBytes := outRef exists
-		                 ifTrue: [
-		                 outRef binaryReadStreamDo: [ :s | s contents ] ]
-		                 ifFalse: [ nil ].
-	existingBytes = headerBytes ifFalse: [
-		outRef parent ensureCreateDirectory.
-		outRef binaryWriteStreamDo: [ :s |
-			s
-				truncate;
-				nextPutAll: headerBytes ] ].
+	LLVMGeneratedFile write: headerText to: headerOutPath.
 	^ headerText
 ]
 
