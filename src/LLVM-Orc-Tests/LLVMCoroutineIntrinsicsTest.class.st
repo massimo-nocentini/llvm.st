@@ -137,6 +137,20 @@ LLVMCoroutineIntrinsicsTest >> testCoroEnd [
 ]
 
 { #category : 'tests - switched-resume' }
+LLVMCoroutineIntrinsicsTest >> testCoroFrameNoopAndIsInRamp [
+
+	self assert: builder coroFrame type equals: LLVMType ptr.
+	self assertLast: '%frame.0 = call ptr @llvm.coro.frame()'.
+	self assertDeclared: 'declare ptr @llvm.coro.frame()'.
+	self assert: builder coroNoop type equals: LLVMType ptr.
+	self assertLast: '%noop.1 = call ptr @llvm.coro.noop()'.
+	self assertDeclared: 'declare ptr @llvm.coro.noop()'.
+	self assert: builder coroIsInRamp type equals: LLVMType i1.
+	self assertLast: '%ramp.2 = call i1 @llvm.coro.is_in_ramp()'.
+	self assertDeclared: 'declare i1 @llvm.coro.is_in_ramp()'
+]
+
+{ #category : 'tests - switched-resume' }
 LLVMCoroutineIntrinsicsTest >> testCoroFreeAndDead [
 
 	id := builder coroIdAlign: 0 promise: nil.

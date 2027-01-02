@@ -218,6 +218,18 @@ LLVMIRBuilder >> coroEnd: handleOrNil unwind: aBoolean resultsToken: aToken [
 		  name: ''
 ]
 
+{ #category : 'coroutines - switched-resume' }
+LLVMIRBuilder >> coroFrame [
+	"Emit `@llvm.coro.frame`: the handle of the enclosing coroutine, where the value of coroBegin:memory: is not at hand."
+
+	^ self
+		  callIntrinsic: 'llvm.coro.frame'
+		  returnType: LLVMType ptr
+		  paramTypes: {  }
+		  args: {  }
+		  name: 'frame'
+]
+
 { #category : 'private - coroutines' }
 LLVMIRBuilder >> coroFrameConstant: aName type: anIntegerType [
 
@@ -304,6 +316,30 @@ LLVMIRBuilder >> coroIdAlign: alignInteger promise: allocaOrNil function: functi
 				  (functionOrNil ifNil: [ LLVMValue nullPtr ]).
 				  (globalOrNil ifNil: [ LLVMValue nullPtr ]) }
 		  name: 'id'
+]
+
+{ #category : 'coroutines - switched-resume' }
+LLVMIRBuilder >> coroIsInRamp [
+	"Emit `@llvm.coro.is_in_ramp`: an i1, true in the first call of the coroutine and false once it was resumed or destroyed."
+
+	^ self
+		  callIntrinsic: 'llvm.coro.is_in_ramp'
+		  returnType: LLVMType i1
+		  paramTypes: {  }
+		  args: {  }
+		  name: 'ramp'
+]
+
+{ #category : 'coroutines - handles' }
+LLVMIRBuilder >> coroNoop [
+	"Emit `@llvm.coro.noop`: the handle of a coroutine that does nothing when it is resumed or destroyed."
+
+	^ self
+		  callIntrinsic: 'llvm.coro.noop'
+		  returnType: LLVMType ptr
+		  paramTypes: {  }
+		  args: {  }
+		  name: 'noop'
 ]
 
 { #category : 'coroutines - handles' }
