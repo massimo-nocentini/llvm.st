@@ -169,6 +169,35 @@ LLVMIRBuilder >> coroDefinitionOf: aValue [
 	^ ''
 ]
 
+{ #category : 'coroutines - switched-resume' }
+LLVMIRBuilder >> coroEnd: handleOrNil unwind: aBoolean [
+	"Emit `@llvm.coro.end`, where the coroutine returns to the one who resumed it. What follows runs only in the first call
+	of a switched-resume coroutine. CoroEarly replaces a missing handle. aBoolean is true in a block that unwinds."
+
+	^ self coroEnd: handleOrNil unwind: aBoolean resultsToken: LLVMValue noneToken
+]
+
+{ #category : 'private - coroutines' }
+LLVMIRBuilder >> coroEnd: handleOrNil unwind: aBoolean resultsToken: aToken [
+
+	self coroCheckBoolean: aBoolean for: 'llvm.coro.end'.
+	handleOrNil ifNotNil: [ self coroCheckPointer: handleOrNil for: 'llvm.coro.end' ].
+	(aBoolean not and: [ self coroHasCall: 'llvm.coro.end(' with: ', i1 false, ' ]) ifTrue: [
+		self error: 'Function ' , self currentFunction name , ' already has a llvm.coro.end without unwind' ].
+	^ self
+		  callIntrinsic: 'llvm.coro.end'
+		  returnType: LLVMType void
+		  paramTypes: {
+				  LLVMType ptr.
+				  LLVMType i1.
+				  LLVMType token }
+		  args: {
+				  (handleOrNil ifNil: [ LLVMValue nullPtr ]).
+				  (LLVMValue i1: aBoolean).
+				  aToken }
+		  name: ''
+]
+
 { #category : 'private - coroutines' }
 LLVMIRBuilder >> coroFrameConstant: aName type: anIntegerType [
 

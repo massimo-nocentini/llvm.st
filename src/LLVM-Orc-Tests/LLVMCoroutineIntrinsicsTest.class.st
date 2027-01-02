@@ -104,6 +104,20 @@ LLVMCoroutineIntrinsicsTest >> testCoroBeginIsTheOnlyOne [
 ]
 
 { #category : 'tests - switched-resume' }
+LLVMCoroutineIntrinsicsTest >> testCoroEnd [
+
+	self should: [ builder coroEnd: nil unwind: 0 ] refuseWith: 'must be true or false, got 0'.
+	self beginSwitchedCoroutine.
+	self assert: (builder coroEnd: handle unwind: false) isNil.
+	self assertLast: 'call void @llvm.coro.end(ptr %hdl.1, i1 false, token none)'.
+	self assertDeclared: 'declare void @llvm.coro.end(ptr, i1, token)'.
+	builder coroEnd: nil unwind: true.
+	self assertLast: 'call void @llvm.coro.end(ptr null, i1 true, token none)'.
+	self should: [ builder coroEnd: handle unwind: false ] refuseWith: 'already has a llvm.coro.end without unwind'.
+	self should: [ builder coroEnd: id unwind: true ] refuseWith: 'llvm.coro.end needs a ptr, got token %id.0'
+]
+
+{ #category : 'tests - switched-resume' }
 LLVMCoroutineIntrinsicsTest >> testCoroFreeAndDead [
 
 	id := builder coroIdAlign: 0 promise: nil.
