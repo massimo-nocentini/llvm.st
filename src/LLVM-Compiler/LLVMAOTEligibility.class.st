@@ -1,5 +1,5 @@
 "
-I inspect a `CompiledMethod` and report whether it is eligible for Pass 3 Offline Whole-Method AOT compilation in `pharo-vm` (`src/llvmir/tools/lower_pass3_aot.py`).
+I inspect a `CompiledMethod` and report whether it is eligible for Pass 3 Offline Whole-Method AOT compilation (`LLVMAOTSliceLowering`).
 
 ```smalltalk
 LLVMCompiler aotEligibilityFor: Integer >> #gcd:.
@@ -50,7 +50,7 @@ LLVMAOTEligibility class >> checkBytecodes: aByteArray [
 
 { #category : 'constants' }
 LLVMAOTEligibility class >> fnv1a64ForHeaderOop: headerOop bytecodes: aByteArray [
-	"Exact 64-bit FNV-1a key used by pharo-vm Pass 3 AOT (lower_pass3_aot.py>>fnv1a_64)"
+	"Exact 64-bit FNV-1a key used by pharo-vm Pass 3 AOT"
 
 	| h prime mask bcLen |
 	h := 16rCBF29CE484222325.
@@ -103,21 +103,21 @@ LLVMAOTEligibility class >> specialSelectorArgCounts [
 
 { #category : 'constants' }
 LLVMAOTEligibility class >> supportedExtAOpcodes [
-	"Opcodes that accept extA in lower_pass3_aot.py"
+	"Opcodes that accept extA"
 
 	^ #( 226 227 228 234 240 243 )
 ]
 
 { #category : 'constants' }
 LLVMAOTEligibility class >> supportedExtBOpcodes [
-	"Opcodes that accept extB in lower_pass3_aot.py (op 234 requires extB in 0..31)"
+	"Opcodes that accept extB (op 234 requires extB in 0..31)"
 
 	^ #( 232 233 234 237 238 239 )
 ]
 
 { #category : 'constants' }
 LLVMAOTEligibility class >> supportedOpcodes [
-	"SistaV1 opcodes supported natively by lower_pass3_aot.py (matching the former Python reference SUPPORTED_SIMPLE_OPS)"
+	"SistaV1 opcodes that LLVMAOTSliceLowering supports"
 
 	| set |
 	set := Set new.
@@ -220,7 +220,7 @@ LLVMAOTEligibility >> bytecodeSize [
 
 { #category : 'private' }
 LLVMAOTEligibility >> computeFNV1a64ForHeaderOop: headerOop bytecodes: aByteArray [
-	"Exact 64-bit FNV-1a key used by pharo-vm Pass 3 AOT (lower_pass3_aot.py>>fnv1a_64)"
+	"Exact 64-bit FNV-1a key used by pharo-vm Pass 3 AOT"
 
 	^ self class fnv1a64ForHeaderOop: headerOop bytecodes: aByteArray
 ]

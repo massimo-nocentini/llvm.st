@@ -1,7 +1,7 @@
 "
 Pure-Smalltalk targeted Spur64 SistaV1 cross-tier differential fuzzing corpus,
 porting the 74 high-bug-yield edge-case tests and the Smalltalk batch setup
-prelude from `src/llvmir/tools/diff_fuzz.py`, plus mixed SmallInteger / Float
+prelude from the former Python tool `diff_fuzz.py`, plus mixed SmallInteger / Float
 comparisons, sends with 7 to 15 arguments and the 16/32/64-bit indexable formats
 (`bits_formats`).
 

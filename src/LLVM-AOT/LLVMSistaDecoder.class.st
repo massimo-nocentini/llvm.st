@@ -388,7 +388,7 @@ LLVMSistaDecoder >> maxStackDepth [
 
 { #category : 'accessing' }
 LLVMSistaDecoder >> osrPCs [
-	"Loop-header OSR target PCs, including PC 0 whenever the method contains loops (matches lower_pass3_aot.py)."
+	"Loop-header OSR target PCs, including PC 0 whenever the method contains loops."
 
 	backEdgeTargets isEmpty ifTrue: [ ^ #(  ) ].
 	((depthAt includesKey: 0) and: [ (backEdgeTargets includes: 0) not ]) ifTrue: [

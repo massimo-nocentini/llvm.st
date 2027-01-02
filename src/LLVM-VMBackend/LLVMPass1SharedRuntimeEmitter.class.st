@@ -4,7 +4,7 @@ bridge thunks (`SHARED_RUNTIME_IR`), 3-probe `methodCache` send helpers
 (`emitSendHelperNamed:fixedNargs:isSuper:jit:aot:`), `JIT_EXPORTED_SHARED_FNS`
 (`jitExportedSharedFunctionNames`), and Pass 2 hybrid JIT transformations
 (`sharedRuntimeIrWithJIT:` / `transformSharedRuntimeForJIT:`), ported 1-to-1 from
-`src/llvmir/tools/lower_pass1.py` (lines 1216-3224).
+the former Python tool `lower_pass1.py` (lines 1216-3224).
 "
 Class {
 	#name : 'LLVMPass1SharedRuntimeEmitter',
@@ -770,7 +770,7 @@ LLVMPass1SharedRuntimeEmitter class >> emitSendHelperNamed: nameString fixedNarg
 	"Emit a specialized 3-probe methodCache send helper (`llvmir_send_0`,
 	 `llvmir_send_1`, `llvmir_send_2`, `llvmir_send_dyn`, or `llvmir_send_super`),
 	 matching `emit_send_helper(name, fixed_nargs, is_super=..., jit=..., aot=...)`
-	 in `src/llvmir/tools/lower_pass1.py`."
+	 in the former Python tool `lower_pass1.py`."
 
 	| linkage out |
 	linkage := jitBoolean
@@ -1603,7 +1603,7 @@ LLVMPass1SharedRuntimeEmitter class >> jitExportedSharedFunctionNames [
 
 { #category : 'emitting' }
 LLVMPass1SharedRuntimeEmitter class >> sharedRuntimeIr [
-	"Answer the exact `SHARED_RUNTIME_IR` string from `src/llvmir/tools/lower_pass1.py`."
+	"Answer the exact `SHARED_RUNTIME_IR` string from the former Python tool `lower_pass1.py`."
 
 	| lines |
 	lines := OrderedCollection new: 1220.
@@ -1636,7 +1636,7 @@ LLVMPass1SharedRuntimeEmitter class >> sharedRuntimeIrWithJIT: jitBoolean [
 
 { #category : 'transforming' }
 LLVMPass1SharedRuntimeEmitter class >> transformSharedRuntimeForJIT: irString [
-	"Pure-Smalltalk port of `transform_shared_runtime_for_jit(ir)` from `lower_pass1.py`."
+	"Pure-Smalltalk port of `transform_shared_runtime_for_jit(ir)` from the former lower_pass1.py."
 
 	^ LLVMPass1JitBridgeRuntimeEmitter transformSharedRuntimeForJIT: irString
 ]

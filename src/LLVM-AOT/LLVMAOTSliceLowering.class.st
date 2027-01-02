@@ -793,7 +793,7 @@ LLVMAOTSliceLowering >> emitSpillTemps [
 
 { #category : 'private' }
 LLVMAOTSliceLowering >> isStaticBatchFastLoopPinned [
-	"Match lower_pass3_aot.py:11400 has_fast_loop_pin = fast_entry_lbl in ('fl_inj_chk', 'fl_ado_chk', 'fl_kvd_chk')."
+	"Answer true for the fast loops of inject:into:, associationsDo: and keysAndValuesDo:, which stay native in the JIT too."
 
 	(fastLoopEmitter notNil and: [ fastLoopEmitter hasFastLoop ]) ifFalse: [ ^ false ].
 	(fastLoopEmitter respondsTo: #hasFastLoopPin) ifTrue: [
@@ -803,7 +803,7 @@ LLVMAOTSliceLowering >> isStaticBatchFastLoopPinned [
 
 { #category : 'private' }
 LLVMAOTSliceLowering >> isStaticBatchRootExtra [
-	"Match lower_pass3_aot.py:11714-11718 is_root_extra for static Pass-3 batch modules."
+	"Answer true for the methods whose static entry has flag 4: Point bytecodes, benchFib, gcd: and Rectangle."
 
 	| clsName isClassSide selName |
 	(decoder instructions anySatisfy: [ :ins | #( 107 126 127 ) includes: ins opcode ]) ifTrue: [
@@ -830,11 +830,11 @@ LLVMAOTSliceLowering >> isStaticBatchRootExtra [
 LLVMAOTSliceLowering >> computeEntryFlags [
 	"Entry flag word for runtime_bridge.inc:
 	 - Bit 0 (1): method has OSR entry targets;
-	 - Bit 1 (2): static batch uses (hasFastLoop or hasM4bHints) matching lower_pass3_aot.py;
+	 - Bit 1 (2): static batch uses (hasFastLoop or hasM4bHints);
 	   live ORC sets bit 1 on backward jumps too so looping ORC methods stay pinned under m6;
 	 - Bit 2 (4): static batch uses isStaticBatchRootExtra (opcodes 107/126/127, benchFib/gcd:, Rectangle);
 	   live ORC sets bit 2 unconditionally so dynamically installed helpers intercept on call 1 with -4 hysteresis;
-	 - Bit 3 (8): selective Hybrid pin=auto policy matching M8 lower_pass3_aot.py (including matched fast-loop methods)."
+	 - Bit 3 (8): selective Hybrid pin=auto policy (including matched fast-loop methods)."
 
 	| flags hasFast |
 	hasFast := self staticBatchMode

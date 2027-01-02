@@ -1,7 +1,7 @@
 "
 Adversarial runtime hardening stress suite for Pharo's Unified LLVM-IR VM
 (Pass 1 Interpreter + Pass 2 Copy-and-Patch JIT + Pass 3 Offline AOT +
-Stage 3 SIMD primitives), replacing `src/llvmir/tools/stress_runtime.py`
+Stage 3 SIMD primitives), replacing the former Python tool `stress_runtime.py`
 with zero Python dependency.
 
 Covers all 16 release-VM adversarial stress cases (`s1`..`s16`):

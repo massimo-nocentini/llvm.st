@@ -1,5 +1,5 @@
 "
-I encapsulate the exact Spur64 `StackInterpreter` `StackPage` frame layout, method header decoding, and object slot offsets shared with `pharo-vm/src/llvmir/tools/lower_pass3_aot.py`.
+I encapsulate the exact Spur64 `StackInterpreter` `StackPage` frame layout, method header decoding, and object slot offsets shared by all Pass 3 emitters.
 
 Frame layout relative to `%fp`:
 - `fp + 8 + (numArgs - i) * 8` : argument `i` (`0 <= i < numArgs`)
@@ -163,7 +163,7 @@ LLVMAOTFrameModel class >> stackSlotOffsetFromSpBase: zeroBasedSlotIndex [
 
 { #category : 'frame layout' }
 LLVMAOTFrameModel class >> tempFpOffset: zeroBasedTempIndex numArgs: numArgs [
-	"Exact StackInterpreter StackPage frame byte offset for temp/arg index (matches lower_pass3_aot.py>>temp_fp_offset)."
+	"Exact StackInterpreter StackPage frame byte offset for temp/arg index."
 
 	zeroBasedTempIndex < numArgs ifTrue: [
 		^ 8 + ((numArgs - zeroBasedTempIndex) * 8) ].

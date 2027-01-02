@@ -897,7 +897,7 @@ LLVMAOTRuntimeABI class >> knownSendKindForSelector: aSymbol [
 
 { #category : 'constants' }
 LLVMAOTRuntimeABI class >> knownSendKinds [
-	"Ordered 11-entry array of `#selector -> (kindId -> expectedNArgs)` matching KNOWN_SEND_KINDS (ids 0..10) in pharo-vm/src/llvmir/src/runtime_bridge.inc and lower_pass3_aot.py."
+	"Ordered 11-entry array of `#selector -> (kindId -> expectedNArgs)` matching KNOWN_SEND_KINDS (ids 0..10) in pharo-vm/src/llvmir/src/runtime_bridge.inc."
 
 	^ {
 		  (#byteAt: -> (0 -> 1)).
@@ -915,7 +915,7 @@ LLVMAOTRuntimeABI class >> knownSendKinds [
 
 { #category : 'lowering helpers' }
 LLVMAOTRuntimeABI class >> emitDecodeSmallFloat64On: builder value: oopVal [
-	"Decode a tagged Spur64 SmallFloat64 i64 Oop into an IEEE-754 double LLVMValue (matches lower_pass3_aot.py>>emit_sfloat_decode_ir)."
+	"Decode a tagged Spur64 SmallFloat64 i64 Oop into an IEEE-754 double LLVMValue."
 
 	| rot0 gt1 addv rot1 shl63 shr1 bits |
 	rot0 := builder lshr: oopVal by: (LLVMValue i64: 3).

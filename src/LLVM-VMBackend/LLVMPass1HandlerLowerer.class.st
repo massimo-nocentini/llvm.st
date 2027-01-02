@@ -4,7 +4,7 @@ CFG-aware Pass 1 native threaded-interpreter bytecode handler lowerer for Pharo 
 Lowers a single canonical LLVM IR bytecode function (`LLVMCanonicalFunction`) from
 `canonical.ll` into a specialized State-0 (`s0`) or State-1 (`s1`) `ghccc` + `musttail`
 handler (`@vm_h_<opcode>_<bc_name>_s{0,1}`), porting `emit_dispatch`, `emit_tail_call`,
-and `lower_handler` from `src/llvmir/tools/lower_pass1.py`.
+and `lower_handler` from the former Python tool `lower_pass1.py`.
 "
 Class {
 	#name : 'LLVMPass1HandlerLowerer',

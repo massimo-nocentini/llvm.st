@@ -3,7 +3,7 @@ Milestone M6/M7/M8 real-world benchmark, deterministic SHA-256 output-parity
 gate, bailout/guard edge verification, and Pass 2 JIT / Pass 3 AOT dispatch
 telemetry suite for Native (`stack-llvm-jit-aot`) and WebAssembly
 (`WASM_LLVM_IR_AOT=ON`) Pharo VMs, replacing
-`src/llvmir/tools/m6_real_world_bench.py` with zero Python dependency.
+the former Python tool `m6_real_world_bench.py` with zero Python dependency.
 
 Covers all 25 specs (`4 + 17 + 4`):
   - 4 End-to-End Real-World App Workloads (`app_fzf`, `app_modern_morphic`,

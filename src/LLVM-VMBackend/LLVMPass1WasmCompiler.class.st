@@ -1,7 +1,7 @@
 "
 Pure-Smalltalk Pass 1 WebAssembly Backend (`LLVMPass1WasmCompiler`) of the Unified
 LLVM IR Instruction Representation for Pharo's Emscripten StackVM, porting
-`src/llvmir/tools/lower_pass1_wasm.py`.
+the former Python tool `lower_pass1_wasm.py`.
 
 Lowers `canonical.ll` (`LLVMCanonicalModule`) into a single-loop reducible WebAssembly
 `br_table` interpreter (`@llvmir_trampoline_run`) with:

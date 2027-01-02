@@ -1,5 +1,5 @@
 "
-I am an image-independent offline Pass-3 AOT method descriptor parsed and strictly validated from a serialized profile JSON Dictionary record (`fromProfileRecord:`), matching `validate_profile_entry_schema` and `parse_known_send_literals` in `pharo-vm/src/llvmir/tools/lower_pass3_aot.py`.
+I am an image-independent offline Pass-3 AOT method descriptor parsed and strictly validated from a serialized profile JSON Dictionary record (`fromProfileRecord:`), matching `validate_profile_entry_schema` and `parse_known_send_literals` in the former Python tool `lower_pass3_aot.py`.
 
 I allow `LLVMAOTProfileCompiler` and `LLVMAOTSliceLowering` to compile curated and domain profiles (`aot_core_profile.json`, `aot_batteries_m6.json`) even when target classes are not loaded in the host Pharo image.
 "
@@ -359,7 +359,7 @@ LLVMAOTMethodSpec >> parseCanonicalArgIndex: aString numArgs: maxArgs label: lab
 
 { #category : 'private - validation' }
 LLVMAOTMethodSpec >> parseKnownSendLiteralsFrom: aDictionary label: label warningStream: aStreamOrNil [
-	"All-or-nothing validation matching parse_known_send_literals in lower_pass3_aot.py:189-228."
+	"All-or-nothing validation."
 
 	| rawKsels parsed kselOk |
 	rawKsels := aDictionary at: 'known_send_literals' ifAbsent: [ nil ].

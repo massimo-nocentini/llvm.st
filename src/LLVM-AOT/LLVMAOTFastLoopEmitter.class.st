@@ -96,7 +96,7 @@ LLVMAOTFastLoopEmitter >> hasFastLoop [
 
 { #category : 'accessing' }
 LLVMAOTFastLoopEmitter >> hasFastLoopPin [
-	"Match lower_pass3_aot.py:11400 has_fast_loop_pin = fast_entry_lbl in ('fl_inj_chk', 'fl_ado_chk', 'fl_kvd_chk')."
+	"Answer true for the fast loops of inject:into:, associationsDo: and keysAndValuesDo:."
 
 	^ self hasFastLoop and: [
 		  #( #injectInto #dictionaryAssociationsDo #dictionaryKeysAndValuesDo )

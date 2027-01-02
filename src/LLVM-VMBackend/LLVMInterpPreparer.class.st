@@ -1,5 +1,5 @@
 "
-Pure-Smalltalk port of `src/llvmir/tools/prepare_interp.py`.
+Pure-Smalltalk port of the former Python tool `prepare_interp.py`.
 
 Transforms Slang-generated StackInterpreter `interp.c` into `interp_llvmir.c`:
 1. Renames `interpret()` -> `static __attribute__((noinline)) sqInt interpretGeneric(sqInt hotEntry, sqInt hotArg)` executing one bytecode (including any `extA`/`extB` prefix) or finishing one slow send/return before returning to the LLVM-IR Pass 1 threaded interpreter.

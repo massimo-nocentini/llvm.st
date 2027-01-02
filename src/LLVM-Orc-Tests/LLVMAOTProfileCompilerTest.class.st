@@ -407,7 +407,7 @@ LLVMAOTProfileCompilerTest >> testExactBloomFilterAndSigned64Literals [
 		              ifFalse: [ rec at: #fnv1a64 ].
 	self assert: (ir includesSubstring: 'i64 ' , hashSigned asString , ', i64 ' , hdSigned asString).
 
-	"Exact 1024-bit Bloom filter matching lower_pass3_aot.py:11760-11777"
+	"Exact 1024-bit Bloom filter matching the former lower_pass3_aot.py"
 	u64Mask := 16rFFFFFFFFFFFFFFFF.
 	b0 := bc at: 1.
 	bk := ((hd bitXor: (bc size bitShift: 32)) bitXor: (b0 bitShift: 48)) bitAnd: u64Mask.

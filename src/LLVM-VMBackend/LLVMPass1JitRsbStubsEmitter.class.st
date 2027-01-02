@@ -6,7 +6,7 @@ send + miss `_impl` stubs across `x86_64` (`ghccc`) and `aarch64`
 (`preserve_nonecc`).
 
 Ported 100% faithfully from `emit_jit_rsb_stubs(arch, cc)` in
-`src/llvmir/tools/lower_pass1.py`.
+the former Python tool `lower_pass1.py`.
 "
 Class {
 	#name : 'LLVMPass1JitRsbStubsEmitter',

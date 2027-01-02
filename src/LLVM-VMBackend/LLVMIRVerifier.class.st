@@ -1,7 +1,7 @@
 "
 Pure-Smalltalk build-time LLVM IR, Copy-and-Patch JIT stencil header, Pass 3
 Offline Whole-Method AOT, and Stage 3 SIMD primitive invariant verifier,
-porting `src/llvmir/tools/verify_ir.py` with zero external runtime or Python
+porting the former Python tool `verify_ir.py` with zero external runtime or Python
 dependencies.
 
 Supports all 5 verification modes (`pass1-native`, `pass1-wasm`,

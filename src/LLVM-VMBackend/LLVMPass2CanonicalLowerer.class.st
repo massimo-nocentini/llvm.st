@@ -4,7 +4,7 @@ into a position-independent Pass 2 Copy-and-Patch JIT stencil (`@stencil_<name>`
 either `x86_64` (`ghccc`, inline `@__vm_imm_*` holes) or `aarch64` (`preserve_nonecc`,
 `@__vm_hole_*` RW pool loads).
 
-Ports `lower_stencil` from `src/llvmir/tools/lower_pass2.py` with 100% SSA, CFG, TOS
+Ports `lower_stencil` from the former Python tool `lower_pass2.py` with 100% SSA, CFG, TOS
 register state (`s0`/`s1`), `phi` insertion, and hole-symbol fidelity.
 "
 Class {

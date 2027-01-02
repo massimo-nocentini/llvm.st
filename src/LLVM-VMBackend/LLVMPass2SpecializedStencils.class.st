@@ -36,7 +36,7 @@ LLVMPass2SpecializedStencils class >> emitAllForTarget: targetString [
 
 { #category : 'emitting' }
 LLVMPass2SpecializedStencils class >> emitAllForTarget: targetString callingConvention: ccStr into: partsOrderedCollection [
-	"Append all specialized Pass 2 stencils in the exact emission order of lower_pass2.py."
+	"Append all specialized Pass 2 stencils in the exact emission order of the former lower_pass2.py."
 
 	"1. Specialized Entry-1 callee fast prologues (na in {0, 1, 2, n} x nn in {0..4, any}) + cold tail"
 	{

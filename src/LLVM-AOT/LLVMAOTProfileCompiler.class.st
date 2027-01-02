@@ -142,7 +142,7 @@ LLVMAOTProfileCompiler >> appendEntry: rec toModuleStream: s separator: sepStrin
 
 { #category : 'private - metadata' }
 LLVMAOTProfileCompiler >> annotateMethodDebugInfo: mIr fnName: fnName displayName: displayName methodLine: methodLine intoMetadataNodes: mdNodes [
-	"Attach LLVM DWARF !DISubprogram + per-bytecode-PC !DILocation metadata to @fnName (matching _annotate_method_debug_info in lower_pass3_aot.py)."
+	"Attach LLVM DWARF !DISubprogram + per-bytecode-PC !DILocation metadata to @fnName."
 
 	| spId escDisp escLink locCache getLoc lines out inFn inSwitch curLine fnHdrNeedle lf |
 	spId := mdNodes size.
@@ -487,7 +487,7 @@ LLVMAOTProfileCompiler >> compiledEntries [
 
 { #category : 'private - bloom' }
 LLVMAOTProfileCompiler >> computeBloomWordsForEntries: entryRecords [
-	"Exact 1024-bit Bloom filter formula matching lower_pass3_aot.py:11760-11777."
+	"Exact 1024-bit Bloom filter formula of runtime_bridge.inc."
 
 	| words u64Mask maxBcLen |
 	words := Array new: 16 withAll: 0.

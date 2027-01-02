@@ -1,7 +1,7 @@
 "
 Deterministic, platform-independent seeded random Smalltalk SistaV1 expression
 and block-AST generator for cross-tier differential fuzzing, porting
-`RandomASTGenerator` from `src/llvmir/tools/diff_fuzz.py`.
+`RandomASTGenerator` from the former Python tool `diff_fuzz.py`.
 
 Uses a self-contained 64-bit SplitMix64 PRNG so identical `--seed` and `--cases`
 values emit bit-identical test corpora across Pharo 12-15, x86-64, AArch64, and

@@ -2742,7 +2742,7 @@ LLVMAOTOfflineParityTest >> testM7AutoPinPolicySelectivePinning [
 		self assert: pair second = 0 description: 'Expected pin=0 for ' , nm.
 		self assert: (pair first bitAnd: 8) equals: 0 ].
 
-	"Live fast-loop methods: inject:into:, associationsDo:, and keysAndValuesDo: are pinned under static batch #auto (matching lower_pass3_aot.py fl_inj_chk/fl_ado_chk/fl_kvd_chk), while do: and to:do: are unpinned"
+	"Live fast-loop methods: inject:into:, associationsDo:, and keysAndValuesDo: are pinned under static batch #auto (matching the former lower_pass3_aot.py fl_inj_chk/fl_ado_chk/fl_kvd_chk), while do: and to:do: are unpinned"
 	fastIr := LLVMAOTProfileCompiler
 		          compileMethods: {
 				          (Collection >> #inject:into:).

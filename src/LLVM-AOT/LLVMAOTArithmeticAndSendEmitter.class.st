@@ -120,13 +120,8 @@ LLVMAOTArithmeticAndSendEmitter >> isFastMathEnabled [
 
 { #category : 'private - branchless' }
 LLVMAOTArithmeticAndSendEmitter >> isLoopExitJumpInstruction: jmpIns [
-	"Answer true when forward conditional jump `jmpIns` exits a natural loop (jumps past a backward jump spanning `jmpIns`)."
 
-	^ self decoder reachableInstructions anySatisfy: [ :bIns |
-		  bIns isBackwardJump
-			  and: [ bIns jumpTarget <= jmpIns pc
-			  and: [ bIns pc >= jmpIns nextPc
-			  and: [ jmpIns jumpTarget > bIns pc ] ] ] ]
+	^ lowering isLoopExitJumpInstruction: jmpIns
 ]
 
 { #category : 'private - branchless' }
@@ -301,6 +296,7 @@ LLVMAOTArithmeticAndSendEmitter >> lowerSpecialSend: ins inDepth: inDepth fastNe
 			  rcvrType: rType
 			  argType: aType ].
 	op = 119 ifTrue: [
+		"class. Opal compiles `x class` to a literal send, so this bytecode only comes from other compilers."
 		^ self builder br: (self bailBlockForPc: ins pc depth: inDepth) ].
 
 	((op between: 96 and: 104) or: [ op = 110 or: [ op = 111 ] ]) ifTrue: [

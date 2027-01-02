@@ -4,7 +4,7 @@ I emit the shared Pass-3 module-internal closure execution and leaf-block evalua
 - `@llvmir_aot_scan_leaf`: verifies pure/atomic-store forward leaf closures (`<= 44` bytes, `<= 4` temps, rejecting `(253, 94)`);
 - `@llvmir_aot_eval_leaf`: zero-frame leaf block evaluator with Pattern-1 (`acc + x`) and Pattern-2 (`s := s + i/v`) fast paths.
 
-All three helpers satisfy `pharo-vm/src/llvmir/tools/verify_ir.py --mode pass3-aot` (including `--mutate-real`), support `hasJit` / non-JIT / `wasm64` (`address32` true/false), and emit zero `nounwind` attributes on WebAssembly.
+All three helpers satisfy `LLVMIRVerifier` in mode pass3-aot (including its mutation check), support `hasJit` / non-JIT / `wasm64` (`address32` true/false), and emit zero `nounwind` attributes on WebAssembly.
 "
 Class {
 	#name : 'LLVMAOTSharedClosureHelpers',
@@ -1649,7 +1649,7 @@ LLVMAOTSharedClosureHelpers >> emitExecClosurePushesAndReturnsWithCbPtr: cbA bcP
 	self beginBlock: 'op_ret_nil'.
 	self term: 'br label %do_blk_ret'.
 
-	"CRITICAL verify_ir.py + --mutate-real anchor: %rt_empty == 0 -> br label %bail_generic BEFORE any %estk GEP!"
+	"LLVMIRVerifier and its mutation check look for this: %rt_empty == 0 -> br label %bail_generic BEFORE any %estk GEP!"
 	self beginBlock: 'op_ret_top'.
 	self ins: '%rt_empty = icmp eq i32 %d, 0'.
 	self term: 'br i1 %rt_empty, label %bail_generic, label %op_ret_top_ok' , self unlikelySuffix.
@@ -2037,7 +2037,7 @@ LLVMAOTSharedClosureHelpers >> emitScanLeafFunction [
 	self ins: '%st_ok0 = and i1 %allow_st, %st_inb'.
 	self term: 'br i1 %st_ok0, label %ok_3_st_chk, label %fail'.
 
-	"CRITICAL verify_ir.py + --mutate-real anchor: reject (253, 94)!"
+	"LLVMIRVerifier and its mutation check look for this: reject (253, 94)!"
 	self beginBlock: 'ok_3_st_chk'.
 	stNb := self load: 'i8' from: spA offset: 3 align: 1.
 	self ins: '%st_nbz = zext i8 ' , stNb , ' to i32'.

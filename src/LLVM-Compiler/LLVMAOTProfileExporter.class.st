@@ -1,5 +1,5 @@
 "
-I discover curated Pharo VM hot methods (`curatedMethodSpecs`) and `<llvmAot>` / `<llvmAot: #native|#wasm|#all>` pragma methods, validate them with `LLVMAOTEligibility`, extract M7 `known_send_literals`, deduplicate by `(header_oop, bytecodes)`, merge multiple profile JSONs order-independently, and export a deterministic Pass 3 Offline Whole-Method AOT profile JSON directly consumable by `pharo-vm/src/llvmir/tools/lower_pass3_aot.py`.
+I discover curated Pharo VM hot methods (`curatedMethodSpecs`) and `<llvmAot>` / `<llvmAot: #native|#wasm|#all>` pragma methods, validate them with `LLVMAOTEligibility`, extract M7 `known_send_literals`, deduplicate by `(header_oop, bytecodes)`, merge multiple profile JSONs order-independently, and export a deterministic Pass 3 Offline Whole-Method AOT profile JSON directly consumable by the former Python tool `lower_pass3_aot.py`.
 
 ```smalltalk
 exporter := LLVMCompiler exportAOTProfileForTarget: #all sourceTag: 'my-app'.
@@ -1425,7 +1425,7 @@ LLVMAOTProfileExporter >> typeMap: aTypes sortsBefore: bTypes [
 
 { #category : 'validation' }
 LLVMAOTProfileExporter >> validateAndNormalizeProfileEntry: rawEntry ifInvalid: invalidBlock [
-	"Validate and normalize a parsed profile JSON method entry against its header_oop and bytecodes (matching lower_pass3_aot.py>>validate_profile_entry_schema and the former Python reference). Answer a normalized Dictionary, or the value of invalidBlock with a diagnostic string."
+	"Validate and normalize a parsed profile JSON method entry against its header_oop and bytecodes (matching the former lower_pass3_aot.py>>validate_profile_entry_schema and the former Python reference). Answer a normalized Dictionary, or the value of invalidBlock with a diagnostic string."
 
 	| rawHeader headerOop rawBC bc expArgs expTemps expLits expBcStart expBcLen expHashInt expHashHex expHeaderHex aotTarget aotUnroll aotVec aotFastMath aotBranchless normSpecs normKsels eligReport norm name rawSources rawAliases |
 	rawEntry isDictionary ifFalse: [ ^ invalidBlock value: 'profile entry must be an object' ].

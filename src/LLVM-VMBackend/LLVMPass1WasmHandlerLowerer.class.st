@@ -3,7 +3,7 @@ CFG-aware lowerer of a single canonical LLVM IR bytecode handler (`LLVMCanonical
 or grouped opcode family into basic blocks inside `@llvmir_trampoline_run` for Pass 1
 WebAssembly (`LLVMPass1WasmCompiler`).
 
-Ports `lower_case_handler` from `src/llvmir/tools/lower_pass1_wasm.py` with 100% SSA,
+Ports `lower_case_handler` from the former Python tool `lower_pass1_wasm.py` with 100% SSA,
 CFG reachability, TOS `s0`/`s1` abstract stack simulation, `%fpb` (`%fp - 128`) positive
 offset folding, `--address32` (`i32` vs `ptr`) address lowering, `pushOne+add` (`op81+96`)
 State-1 superinstruction, and `phi` predecessor label remapping.

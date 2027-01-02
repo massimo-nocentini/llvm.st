@@ -4,7 +4,7 @@ Emits `JIT_BRIDGE_IR` (Pass 2 Copy-and-Patch JIT runtime bridge thunks, x86-64
 ReturnMap State-1 resume helpers, compile thunks, PIC-miss / primitive-fallback
 slow dispatchers, and `llvmir_jit_callee_tierup_stub`) and implements
 `transformSharedRuntimeForJIT:` (`transform_shared_runtime_for_jit` from
-`src/llvmir/tools/lower_pass1.py`).
+the former Python tool `lower_pass1.py`).
 "
 Class {
 	#name : 'LLVMPass1JitBridgeRuntimeEmitter',
@@ -428,7 +428,7 @@ LLVMPass1JitBridgeRuntimeEmitter class >> emitResumeAndReturnMissThunksInto: lin
 
 { #category : 'emitting' }
 LLVMPass1JitBridgeRuntimeEmitter class >> jitBridgeIr [
-	"Answer the exact `JIT_BRIDGE_IR` string from `src/llvmir/tools/lower_pass1.py`."
+	"Answer the exact `JIT_BRIDGE_IR` string from the former Python tool `lower_pass1.py`."
 
 	| lines |
 	lines := OrderedCollection new: 340.
@@ -445,7 +445,7 @@ LLVMPass1JitBridgeRuntimeEmitter class >> jitBridgeIr [
 
 { #category : 'accessing' }
 LLVMPass1JitBridgeRuntimeEmitter class >> jitExportedSharedFunctionNames [
-	"Answer `JIT_EXPORTED_SHARED_FNS` in the exact tuple order of `lower_pass1.py`."
+	"Answer `JIT_EXPORTED_SHARED_FNS` in the exact tuple order of the former lower_pass1.py."
 
 	^ #(
 		  'llvmir_thunk_generic_s0'
@@ -744,7 +744,7 @@ LLVMPass1JitBridgeRuntimeEmitter class >> transformFunctionMarkedBy: markerStrin
 
 { #category : 'transforming' }
 LLVMPass1JitBridgeRuntimeEmitter class >> transformSharedRuntimeForJIT: irString [
-	"Pure-Smalltalk port of `transform_shared_runtime_for_jit(ir)` from `lower_pass1.py`:
+	"Pure-Smalltalk port of `transform_shared_runtime_for_jit(ir)` from the former lower_pass1.py:
 	 1. Export thunks/closure helpers referenced by Pass 2 stencils (`dso_local`).
 	 2. Allow overflow/events/generic_s0/return/caller_return thunks to resume in JIT.
 	 2b. Allow `llvmir_thunk_arith_mixed_s0` to enter or resume in the JIT.

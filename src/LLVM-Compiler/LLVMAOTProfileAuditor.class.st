@@ -1,5 +1,5 @@
 "
-I audit Pass 3 Offline Whole-Method AOT profile JSON files (exported by `LLVMAOTProfileExporter` for `pharo-vm/src/llvmir/tools/lower_pass3_aot.py`) against live curated and `<llvmAot>` methods in a Pharo image.
+I audit Pass 3 Offline Whole-Method AOT profile JSON files (exported by `LLVMAOTProfileExporter` for `LLVMAOTProfileCompiler`) against live curated and `<llvmAot>` methods in a Pharo image.
 
 I have zero external JSON library dependencies (embedding a strict RFC 8259 recursive-descent JSON parser for AOT profile JSON) and detect:
 - bytecode or method-header drift (including after `<llvmInlineSelf:>` helper edits trigger automatic recompilation);

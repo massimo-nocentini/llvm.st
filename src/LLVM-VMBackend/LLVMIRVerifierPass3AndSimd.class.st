@@ -1875,7 +1875,7 @@ LLVMIRVerifierPass3AndSimd class >> verifySimdPrimsObjectFile: objPathOrNil targ
 		^ self verifySimdPrimsDisasm: disasmOrNil target: target ].
 	(objPathOrNil isNil or: [ objPathOrNil isEmpty ]) ifTrue: [
 		^ { #(  ). Dictionary new } ].
-	"Match Python verify_ir.py when --obj is passed without --objdump for non-ELF64 wasm64 objects."
+	"A wasm64 object is not ELF64: without disassembly text there is nothing to check."
 	target = 'wasm64' ifTrue: [ ^ { #(  ). Dictionary new } ].
 	elfBytes := objPathOrNil asFileReference binaryReadStreamDo: [ :s |
 		            s contents ].
