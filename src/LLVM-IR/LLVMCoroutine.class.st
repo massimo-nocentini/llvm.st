@@ -134,6 +134,17 @@ LLVMCoroutine >> suspend [
 	self switch: (builder coroSuspend: nil final: false) resume: (self append: 'coro.resume')
 ]
 
+{ #category : 'building' }
+LLVMCoroutine >> suspendAfterSave: aBlock [
+	"Emit a save, the code of aBlock and the suspend. That code can already hand the coroutine to someone who resumes it,
+	with one of the coroAwaitSuspend...:awaiter:handle: of the builder."
+
+	| save |
+	save := builder coroSave: handle.
+	aBlock value.
+	self switch: (builder coroSuspend: save final: false) resume: (self append: 'coro.resume')
+]
+
 { #category : 'private' }
 LLVMCoroutine >> switch: stateValue resume: aBlock [
 

@@ -249,6 +249,59 @@ LLVMCoroutineLoweringTest >> testGeneratorRuns [
 	self assertOutput: 'alloc 0 1 2 0 1 free end' optimized: '0 1 2 0 1 end'
 ]
 
+{ #category : 'tests - switched-resume' }
+LLVMCoroutineLoweringTest >> testSymmetricTransferDoesNotGrowTheStack [
+
+	"The cell holds the coroutine that waits. swap puts the current one there and answers the other."
+	self defineFunction: 'swap' returning: LLVMType ptr parameters: { LLVMType ptr. LLVMType ptr } do: [ :b :function |
+		| cell next |
+		cell := function argumentAt: 1.
+		next := b load: LLVMType ptr from: cell align: 8.
+		b
+			store: (function argumentAt: 2) to: cell align: 8;
+			ret: next ].
+	self defineFunction: 'player' returning: LLVMType ptr parameters: { LLVMType ptr } do: [ :b :function |
+		| coroutine counter loop body done count |
+		coroutine := LLVMCoroutine on: b.
+		counter := b alloca: LLVMType i32 name: 'counter' align: 4.
+		coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
+		b store: (LLVMValue i32: 0) to: counter align: 4.
+		coroutine suspend.
+		loop := function appendBlock: 'loop'.
+		body := function appendBlock: 'body'.
+		done := function appendBlock: 'done'.
+		b
+			br: loop;
+			positionAtEnd: loop.
+		count := b load: LLVMType i32 from: counter align: 4.
+		b
+			condBr: (b icmp: #slt lhs: count rhs: (LLVMValue i32: 500000)) then: body else: done;
+			positionAtEnd: body;
+			store: (b add: count and: (LLVMValue i32: 1)) to: counter align: 4.
+		coroutine suspendAfterSave: [
+			b coroAwaitSuspendHandle: 'swap' awaiter: (function argumentAt: 1) handle: coroutine handle ].
+		b
+			br: loop;
+			positionAtEnd: done.
+		self print: count on: b.
+		coroutine
+			finalSuspend;
+			endFreeingWith: 'free' ].
+	self defineMain: [ :b |
+		| cell first second |
+		cell := b alloca: LLVMType ptr name: 'cell' align: 8.
+		first := b call: 'player' returnType: LLVMType ptr args: { cell }.
+		second := b call: 'player' returnType: LLVMType ptr args: { cell }.
+		b
+			store: second to: cell align: 8;
+			coroResume: first;
+			coroResume: second;
+			coroDestroy: first;
+			coroDestroy: second.
+		self print: 'end' on: b ].
+	self assertOutput: '500000 500000 end'
+]
+
 { #category : 'helpers - tools' }
 LLVMCoroutineLoweringTest >> toolNamed: aToolName [
 	"A path, or the environment variable LLVMIR_<TOOL>, then the PATH, then the LLVM in the home directory."
