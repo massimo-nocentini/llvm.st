@@ -277,6 +277,47 @@ LLVMCoroutinePatterns class >> printValueOf: handle on: b [
 	b printLine: 'main: got %d' with: { b load: LLVMType i32 fromPromiseOf: handle align: 4 }
 ]
 
+{ #category : 'patterns' }
+LLVMCoroutinePatterns class >> sameFringe [
+	"Do two trees of different shape have the same values in the same order? This is the classic question that coroutines
+	answer well: both walks run side by side, one value of each at a time, and stop at the first difference. Without them one
+	makes two complete lists first. Use it to compare or merge any two sequences.
+
+	Left and right are walks as in treeWalk, each with its own levels. main takes a value from both, compares them, and
+	resumes both as long as they are equal.
+
+	The trees are   2           9
+	              1   3       2   4
+	                    4   1
+	and I print how both walks find 1, then 2, and then 'main: 3 is not 9'. main destroys them in the middle, so nobody
+	visits the 4. These trees do differ; for any two trees main would have to ask coroDone: as well."
+
+	<script: 'self sameFringe inspect'>
+	| module |
+	module := LLVMModule named: 'sameFringe'.
+	self
+		defineWalk: 'left' in: module;
+		defineWalk: 'right' in: module.
+	self mainIn: module do: [ :b |
+		| left right values |
+		left := self walk: 'left' tree: #( 1 2 #( nil 3 4 ) ) on: b.
+		right := self walk: 'right' tree: #( #( 1 2 nil ) 9 4 ) on: b.
+		b
+			while: [
+				values := { left. right } collect: [ :each | b load: LLVMType i32 fromPromiseOf: each align: 4 ].
+				b icmp: #eq lhs: values first rhs: values second ]
+			do: [
+				b
+					printLine: 'main: both have %d' with: { values first };
+					coroResume: left;
+					coroResume: right ].
+		b
+			printLine: 'main: %d is not %d' with: values;
+			coroDestroy: left;
+			coroDestroy: right ].
+	^ module
+]
+
 { #category : 'private' }
 LLVMCoroutinePatterns class >> tree: aLiteral on: b [
 	"Build the tree in the stack frame of the function and answer the address of its root. aLiteral is #( left value right ),
@@ -314,9 +355,7 @@ LLVMCoroutinePatterns class >> treeWalk [
 	self defineWalk: 'level' in: module.
 	self mainIn: module do: [ :b |
 		| root |
-		root := b call: 'level' returnType: LLVMType ptr args: {
-				        (self tree: #( #( 1 2 nil ) 3 4 ) on: b).
-				        (LLVMValue i32: 0) }.
+		root := self walk: 'level' tree: #( #( 1 2 nil ) 3 4 ) on: b.
 		self valuesOf: root on: b do: [ :value | b printLine: 'main: got %d' with: { value } ].
 		b coroDestroy: root ].
 	^ module
@@ -332,4 +371,13 @@ LLVMCoroutinePatterns class >> valuesOf: handle on: b do: aBlock [
 		do: [
 			aBlock value: (b load: LLVMType i32 fromPromiseOf: handle align: 4).
 			b coroResume: handle ]
+]
+
+{ #category : 'private' }
+LLVMCoroutinePatterns class >> walk: aName tree: aLiteral on: b [
+	"Build the tree and call the coroutine of defineWalk:in: for its root, which is level 0."
+
+	^ b call: aName returnType: LLVMType ptr args: {
+			  (self tree: aLiteral on: b).
+			  (LLVMValue i32: 0) }
 ]

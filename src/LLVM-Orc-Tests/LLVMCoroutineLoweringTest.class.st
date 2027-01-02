@@ -788,6 +788,32 @@ LLVMCoroutineLoweringTest >> testPatternLazyPipeline [
 ]
 
 { #category : 'tests - patterns' }
+LLVMCoroutineLoweringTest >> testPatternSameFringe [
+
+	self assertProgram: LLVMCoroutinePatterns sameFringe prints: #(
+		'left 1: visit 1'
+		'left 0: pass 1'
+		'right 2: visit 1'
+		'right 1: pass 1'
+		'right 0: pass 1'
+		'main: both have 1'
+		'left 1: close'
+		'left 0: visit 2'
+		'right 2: close'
+		'right 1: visit 2'
+		'right 0: pass 2'
+		'main: both have 2'
+		'left 1: visit 3'
+		'left 0: pass 3'
+		'right 1: close'
+		'right 0: visit 9'
+		'main: 3 is not 9'
+		'left 1: close'
+		'left 0: close'
+		'right 0: close' )
+]
+
+{ #category : 'tests - patterns' }
 LLVMCoroutineLoweringTest >> testPatternTreeWalk [
 
 	self assertProgram: LLVMCoroutinePatterns treeWalk prints: #(
