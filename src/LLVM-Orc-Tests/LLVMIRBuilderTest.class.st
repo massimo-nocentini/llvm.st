@@ -383,6 +383,21 @@ LLVMIRBuilderTest >> testFrameModelOffsets [
 ]
 
 { #category : 'tests' }
+LLVMIRBuilderTest >> testFunctionFindsTheDefinitionOfAValue [
+	"In any block, and not that of a value whose name only starts the same."
+
+	| fn builder slot |
+	fn := (LLVMModule named: 'm') defineFunction: 'f' returnType: LLVMType void paramTypes: { LLVMType i32 } paramNames: #( 'n' ).
+	builder := LLVMIRBuilder new.
+	builder positionAtEnd: (fn appendBlock: 'entry').
+	builder alloca: LLVMType i64 name: 'slot2' align: 8.
+	builder positionAtEnd: (fn appendBlock: 'next').
+	slot := builder alloca: LLVMType i32 name: 'slot' align: 4.
+	self assert: (fn definitionOf: slot) equals: 'alloca i32, align 4'.
+	self assert: (fn definitionOf: (fn argumentAt: 1)) equals: ''
+]
+
+{ #category : 'tests' }
 LLVMIRBuilderTest >> testFunctionHasCallWithAText [
 	"The name is a prefix, and both must be in the same instruction of any block."
 

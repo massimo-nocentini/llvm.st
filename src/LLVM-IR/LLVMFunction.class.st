@@ -133,6 +133,17 @@ LLVMFunction >> debugSubprogramId: anIntegerOrNil [
 	debugSubprogramId := anIntegerOrNil
 ]
 
+{ #category : 'blocks' }
+LLVMFunction >> definitionOf: aValue [
+	"The instruction that defines aValue, without the name and the equals sign, or an empty string."
+
+	| prefix |
+	prefix := aValue irOperand , ' = '.
+	blocks do: [ :block |
+		block instructions do: [ :each | (each beginsWith: prefix) ifTrue: [ ^ each allButFirst: prefix size ] ] ].
+	^ ''
+]
+
 { #category : 'accessing' }
 LLVMFunction >> functionType [
 

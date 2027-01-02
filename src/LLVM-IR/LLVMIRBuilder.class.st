@@ -424,7 +424,7 @@ LLVMIRBuilder >> coroCheckToken: aValue from: intrinsicNames for: aName [
 
 	(aValue isNotNil and: [
 		 | definition |
-		 definition := self coroDefinitionOf: aValue.
+		 definition := self currentFunction definitionOf: aValue.
 		 intrinsicNames anySatisfy: [ :each |
 			 (definition beginsWith: 'call token @' , each , '(') or: [ definition beginsWith: 'call token (...) @' , each , '(' ] ] ]) ifFalse: [
 		self error: aName , ' needs the token of ' , (' or ' join: intrinsicNames) , ', got '
@@ -446,17 +446,6 @@ LLVMIRBuilder >> coroDead: frameValue [
 	coroutine that runs to its end and is never destroyed explicitly."
 
 	^ self coroVoidIntrinsic: 'llvm.coro.dead' pointer: frameValue
-]
-
-{ #category : 'private - coroutines' }
-LLVMIRBuilder >> coroDefinitionOf: aValue [
-	"The instruction of the current function that defines aValue, without the name and the equals sign, or an empty string."
-
-	| prefix |
-	prefix := aValue irOperand , ' = '.
-	self currentFunction blocks do: [ :block |
-		block instructions do: [ :each | (each beginsWith: prefix) ifTrue: [ ^ each allButFirst: prefix size ] ] ].
-	^ ''
 ]
 
 { #category : 'coroutines - handles' }
@@ -672,7 +661,7 @@ LLVMIRBuilder >> coroIdAlign: alignInteger promise: allocaOrNil function: functi
 	array of the resume, destroy and cleanup functions. A frontend leaves them nil, see coroIdAlign:promise:."
 
 	self coroCheckAlign: alignInteger orZero: true.
-	(allocaOrNil isNil or: [ (self coroDefinitionOf: allocaOrNil) beginsWith: 'alloca ' ]) ifFalse: [
+	(allocaOrNil isNil or: [ (self currentFunction definitionOf: allocaOrNil) beginsWith: 'alloca ' ]) ifFalse: [
 		self error: 'The promise must be an alloca of the coroutine, got ' , allocaOrNil typedOperand ].
 	self coroCheckNoOther: 'llvm.coro.id'.
 	^ self
@@ -965,7 +954,7 @@ LLVMIRBuilder >> coroSuspendAsync: resumeValue projection: projectionNameOrValue
 	| name projection function type |
 	name := 'llvm.coro.suspend.async'.
 	self coroCheckIn: #( 'llvm.coro.id.async' ) for: name.
-	((self coroDefinitionOf: resumeValue) beginsWith: 'call ptr @llvm.coro.async.resume()') ifFalse: [
+	((self currentFunction definitionOf: resumeValue) beginsWith: 'call ptr @llvm.coro.async.resume()') ifFalse: [
 		self error: name , ' needs the value of llvm.coro.async.resume, got ' , resumeValue typedOperand ].
 	projection := self
 		              coroFunction: projectionNameOrValue
