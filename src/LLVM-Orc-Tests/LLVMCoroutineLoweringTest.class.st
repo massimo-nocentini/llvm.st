@@ -721,6 +721,23 @@ LLVMCoroutineLoweringTest >> testOnlyDestroyWhenComplete [
 ]
 
 { #category : 'tests - patterns' }
+LLVMCoroutineLoweringTest >> testPatternCooperativeScheduler [
+
+	self assertProgram: LLVMCoroutinePatterns cooperativeScheduler prints: #(
+		'main: run the queue'
+		'task 1: step 0'
+		'task 2: step 0'
+		'task 3: step 0'
+		'task 1: done'
+		'task 2: step 1'
+		'task 3: step 1'
+		'task 2: step 2'
+		'task 3: done'
+		'task 2: done'
+		'main: the queue is empty' )
+]
+
+{ #category : 'tests - patterns' }
 LLVMCoroutineLoweringTest >> testPatternEarlyCancel [
 
 	self assertProgram: LLVMCoroutinePatterns earlyCancel prints: #(

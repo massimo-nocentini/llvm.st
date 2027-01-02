@@ -24,6 +24,69 @@ Class {
 }
 
 { #category : 'private' }
+LLVMCoroutinePatterns class >> advance: index inQueue: queueValue on: b [
+	"Add 1 to how many were taken, 0, or put, 1. Answer the address of the place for that handle."
+
+	| count number |
+	count := b gepStruct: self queueType ptr: queueValue indices: { 0. index }.
+	number := b load: LLVMType i32 from: count align: 4.
+	b store: (b add: number and: (LLVMValue i32: 1)) to: count align: 4.
+	^ b gepStruct: self queueType ptr: queueValue indices: { 0. 2. (b and: number and: (LLVMValue i32: 3)) }
+]
+
+{ #category : 'patterns' }
+LLVMCoroutinePatterns class >> cooperativeScheduler [
+	"Many tasks on one thread, which take turns by themselves. Use it for work that consists of many small steps, such as a
+	server with thousands of connections: a suspended task costs only its frame, and as a task is never interrupted between
+	two suspends, the tasks need no locks.
+
+	A task works for a step, puts its own handle at the end of a queue and suspends. main is the scheduler: it takes the
+	first handle from the queue and resumes it, until the queue is empty. A task that is done does not come back to the
+	queue, and main destroys it.
+
+	I print the steps of three tasks of 1, 3 and 2 steps: 'task 1: step 0', 'task 2: step 0', 'task 3: step 0', and then
+	'task 1: done', while the other two go on in turns."
+
+	<script: 'self cooperativeScheduler inspect'>
+	| module |
+	module := LLVMModule named: 'cooperativeScheduler'.
+	self defineQueueIn: module.
+	module defineFunction: 'task' returnType: LLVMType ptr paramTypes: { LLVMType ptr. LLVMType i32. LLVMType i32 } do: [ :b :function |
+		| name coroutine counter enqueue |
+		name := function argumentAt: 2.
+		coroutine := LLVMCoroutine on: b.
+		enqueue := [ b coroAwaitSuspendVoid: 'enqueue' awaiter: (function argumentAt: 1) handle: coroutine handle ].
+		counter := b alloca: LLVMType i32 name: 'counter' align: 4.
+		coroutine
+			beginAllocatingWith: 'malloc' sizeType: LLVMType i64;
+			suspendAfterSave: enqueue.
+		self count: counter on: b below: (function argumentAt: 3) do: [ :step |
+			b printLine: 'task %d: step %d' with: { name. step }.
+			coroutine suspendAfterSave: enqueue ].
+		b printLine: 'task %d: done' with: { name }.
+		coroutine
+			finalSuspend;
+			endFreeingWith: 'free' ].
+	self mainIn: module do: [ :b |
+		| queue |
+		queue := b alloca: self queueType name: 'queue' align: 8.
+		b store: (LLVMValue zeroInitializer: self queueType) to: queue align: 8.
+		#( 1 3 2 ) doWithIndex: [ :steps :name |
+			b call: 'task' returnType: LLVMType ptr args: { queue. LLVMValue i32: name. LLVMValue i32: steps } ].
+		b printLine: 'main: run the queue'.
+		b
+			while: [ self isFilled: queue on: b ]
+			do: [
+				| task |
+				task := b call: 'dequeue' returnType: LLVMType ptr args: { queue }.
+				b
+					coroResume: task;
+					if: (b coroDone: task) then: [ b coroDestroy: task ] ].
+		b printLine: 'main: the queue is empty' ].
+	^ module
+]
+
+{ #category : 'private' }
 LLVMCoroutinePatterns class >> count: counter on: b below: limitValue do: aBlock [
 	"Emit a loop over the i32 from 0 up to the limit, which is not reached. The counter is an alloca made before the
 	coroutine begins, and aBlock emits what to do with a value."
@@ -37,6 +100,18 @@ LLVMCoroutinePatterns class >> count: counter on: b below: limitValue do: aBlock
 		do: [
 			aBlock value: value.
 			b store: (b add: value and: (LLVMValue i32: 1)) to: counter align: 4 ]
+]
+
+{ #category : 'private' }
+LLVMCoroutinePatterns class >> defineQueueIn: module [
+	"Emit void enqueue(ptr queue, ptr handle) and ptr dequeue(ptr queue)."
+
+	module defineFunction: 'enqueue' returnType: LLVMType void paramTypes: { LLVMType ptr. LLVMType ptr } do: [ :b :function |
+		b
+			store: (function argumentAt: 2) to: (self advance: 1 inQueue: (function argumentAt: 1) on: b) align: 4;
+			retVoid ].
+	module defineFunction: 'dequeue' returnType: LLVMType ptr paramTypes: { LLVMType ptr } do: [ :b :function |
+		b ret: (b load: LLVMType ptr from: (self advance: 0 inQueue: (function argumentAt: 1) on: b) align: 4) ]
 ]
 
 { #category : 'private' }
@@ -207,6 +282,16 @@ LLVMCoroutinePatterns class >> generator [
 	^ module
 ]
 
+{ #category : 'private' }
+LLVMCoroutinePatterns class >> isFilled: queueValue on: b [
+	"An i1: more handles were put than taken."
+
+	| counts |
+	counts := #( 0 1 ) collect: [ :index |
+		          b load: LLVMType i32 from: (b gepStruct: self queueType ptr: queueValue indices: { 0. index }) align: 4 ].
+	^ b icmp: #ne lhs: counts first rhs: counts second
+]
+
 { #category : 'patterns' }
 LLVMCoroutinePatterns class >> lazyPipeline [
 	"A pipeline of stages, each a coroutine that takes values from the one before it: here a source, a filter and a map. Use
@@ -299,7 +384,7 @@ LLVMCoroutinePatterns class >> producerAndConsumer [
 	They share a channel, which holds a number and the one who waits. The producer puts a number there, suspends, and at the
 	same moment the consumer goes on. This is a symmetric transfer: the function swap leaves the coroutine that suspends in
 	the channel and answers the one that waited, and LLVM jumps there. That is a jump and not a call, so the stack does not
-	grow, however many numbers there are.
+	grow, however many numbers there are. WebAssembly needs the feature tail-call for it.
 
 	I print 'producer: put 0', 'consumer: got 0' and so on. main only starts the producer, and is back when the consumer
 	ends. The producer ends with a transfer too, after it put -1, which tells the consumer that there is no more."
@@ -365,6 +450,13 @@ LLVMCoroutinePatterns class >> producerAndConsumer [
 			coroDestroy: producer;
 			coroDestroy: consumer ].
 	^ module
+]
+
+{ #category : 'private' }
+LLVMCoroutinePatterns class >> queueType [
+	"How many handles were taken, how many were put, and places for 4 of them, which are used again and again."
+
+	^ LLVMType struct: { LLVMType i32. LLVMType i32. (LLVMType array: 4 of: LLVMType ptr) }
 ]
 
 { #category : 'patterns' }
