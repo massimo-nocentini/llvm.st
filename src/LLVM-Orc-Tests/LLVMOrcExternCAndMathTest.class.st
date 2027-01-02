@@ -4395,3 +4395,42 @@ attributes #0 = { mustprogress noinline nounwind willreturn uwtable "frame-point
 	createdUnits add: fine.
 	self assert: engine isEnabled
 ]
+
+{ #category : 'tests' }
+LLVMOrcExternCAndMathTest >> testDwarfBuildersClampLinesAbove32Bits [
+
+	| mod fileId cuId dblId subTyId ids huge |
+	huge := 16r100000000.
+	mod := LLVMModule named: 'dwarf_line_clamp_test'.
+	fileId := mod addDwarfFileNamed: 'a.ks' directory: '/tmp'.
+	cuId := mod enableDwarfCompileUnitFileId: fileId producer: 'llvm.st' isOptimized: false.
+	dblId := mod ensureDwarfDoubleType.
+	subTyId := mod addDwarfSubroutineTypeIds: { dblId }.
+	ids := OrderedCollection new.
+	ids add: (mod
+			 addDwarfSubprogramNamed: 'line_fn'
+			 linkageName: 'line_fn'
+			 fileId: fileId
+			 line: huge
+			 typeId: subTyId
+			 unitId: cuId
+			 isLocal: false
+			 isOptimized: false).
+	ids add: (mod
+			 addDwarfLocalVariableNamed: 'v'
+			 argIndex: nil
+			 scopeId: ids first
+			 fileId: fileId
+			 line: huge
+			 typeId: dblId).
+	ids add: (mod addDwarfLexicalBlockScopeId: ids first fileId: fileId line: huge column: 1).
+	ids add: (mod ensureDwarfLocationLine: huge column: 1 scopeId: ids first).
+	ids do: [ :id |
+		self assert: ((mod metadataNodes at: id + 1) includesSubstring: 'ine: 4294967295') ].
+
+	engine isAvailable ifFalse: [ ^ self skip ].
+	self
+		assert: (engine
+				 compileObjectIR: mod printIR , String lf , 'define double @line_fn() { ret double 1.0 }'
+				 optLevel: 0) size > 64
+]

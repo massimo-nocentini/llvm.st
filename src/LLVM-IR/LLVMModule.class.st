@@ -243,7 +243,7 @@ LLVMModule >> addDwarfSubprogramNamed: nameString linkageName: linkageNameOrNil 
 	"Register a `distinct !DISubprogram(...)` node for a function definition and return its 0-based id."
 
 	| safeLine spFlags |
-	safeLine := (lineInt ifNil: [ 1 ]) max: 1.
+	safeLine := self normalizeDwarfLine: lineInt.
 	spFlags := String streamContents: [ :fs |
 		           fs nextPutAll: 'DISPFlagDefinition'.
 		           isLocalBool == true ifTrue: [ fs nextPutAll: ' | DISPFlagLocalToUnit' ].
@@ -281,7 +281,7 @@ LLVMModule >> addDwarfLocalVariableNamed: varName argIndex: oneBasedArgOrNil sco
 	"Register a `!DILocalVariable(...)` node (with `arg: k` when `oneBasedArgOrNil` > 0, omitted for local variables) and return its 0-based id."
 
 	| safeLine |
-	safeLine := (lineInt ifNil: [ 1 ]) max: 1.
+	safeLine := self normalizeDwarfLine: lineInt.
 	^ self addMetadataNode: (String streamContents: [ :s |
 		   s
 			   nextPutAll: '!DILocalVariable(name: "';
@@ -315,11 +315,18 @@ LLVMModule >> normalizeDwarfColumn: colIntOrNil [
 ]
 
 { #category : 'metadata - dwarf' }
+LLVMModule >> normalizeDwarfLine: lineIntOrNil [
+	"Normalize a 1-based DWARF line number: nil/<= 0 clamps to 1, and LLVM refuses more than 32 bits."
+
+	^ ((lineIntOrNil ifNil: [ 1 ]) max: 1) min: 16rFFFFFFFF
+]
+
+{ #category : 'metadata - dwarf' }
 LLVMModule >> addDwarfLexicalBlockScopeId: parentScopeId fileId: fileId line: lineInt column: colInt [
 	"Register a `distinct !DILexicalBlock(...)` node for a nested lexical scope and return its 0-based id."
 
 	| safeLine safeCol |
-	safeLine := ((lineInt ifNil: [ 1 ]) max: 1) min: 16rFFFFFFFF.
+	safeLine := self normalizeDwarfLine: lineInt.
 	safeCol := self normalizeDwarfColumn: colInt.
 	^ self addMetadataNode: (String streamContents: [ :s |
 		   s
@@ -339,7 +346,7 @@ LLVMModule >> ensureDwarfLocationLine: lineInt column: colInt scopeId: scopeId [
 	"Register (deduplicated) a `!DILocation(line: L, column: C, scope: !S)` node (nil/<= 0 clamped to 1, column > 65535 emitted as 0) and return its 0-based id."
 
 	| safeLine safeCol |
-	safeLine := ((lineInt ifNil: [ 1 ]) max: 1) min: 16rFFFFFFFF.
+	safeLine := self normalizeDwarfLine: lineInt.
 	safeCol := self normalizeDwarfColumn: colInt.
 	^ self ensureMetadataNode: (String streamContents: [ :s |
 		   s
