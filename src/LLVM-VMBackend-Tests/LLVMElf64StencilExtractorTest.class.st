@@ -1203,6 +1203,18 @@ LLVMElf64StencilExtractorTest >> testRelocationExtractionAndNegativeSignedAddend
 ]
 
 { #category : 'tests' }
+LLVMElf64StencilExtractorTest >> testX64PrefixesAreToldApart [
+	"The SIMD check and the decoder read the prefixes by position."
+
+	| extractor |
+	extractor := LLVMElf64StencilExtractor new.
+	self assert: (extractor scanX64PrefixesIn: #[ 16r58 ] at: 0) equals: { 0. false. false. false. 0 }.
+	self assert: (extractor scanX64PrefixesIn: #[ 16r66 16r58 ] at: 0) equals: { 1. true. false. false. 0 }.
+	self assert: (extractor scanX64PrefixesIn: #[ 16rF2 16r58 ] at: 0) equals: { 1. false. true. false. 0 }.
+	self assert: (extractor scanX64PrefixesIn: #[ 16r90 16rF3 16r48 16r58 ] at: 1) equals: { 3. false. false. true. 16r48 }
+]
+
+{ #category : 'tests' }
 LLVMElf64StencilExtractorTest >> testX64RexPrefixCountsOnlyNextToTheOpcode [
 	"A REX prefix before a legacy prefix has no effect. The stencil decoder and the scan of the SIMD object must agree."
 
