@@ -34,7 +34,7 @@ At compile time I attach an Opal error notice (`OCCodeError` on Pharo 14+, `Code
 - the method belongs to a trait or has no `methodClass`;
 - a listed selector is unknown in `methodClass`, or (in `#unchecked` mode) overridden by any subclass;
 - a listed selector is sent to `self` inside a cascade (`self a: 1; b: 2`);
-- a resolved helper method has a primitive, lacks source code, references `thisContext` or `super`, has `<llvmTailRecursive>` / `<llvmTailRecursive:>`, contains a non-local `^` in a non-inlined block or a `^` inside an inlined loop (`whileTrue:`, `whileFalse:`, `whileTrue`, `whileFalse`, `repeat`, `to:do:`, `to:by:do:`, `timesRepeat:`), has an unstructured mid-body return, forms a direct or indirect inlining cycle, or references a non-local variable whose binding differs between helper class and caller class (or is shadowed by a caller local).
+- a resolved helper method has a primitive, lacks source code, references `thisContext` or `super`, has `<llvmTailRecursive>` / `<llvmTailRecursive:>` or `<llvmGenerator>`, has `<llvmCallCC>` when the caller does not, contains a non-local `^` in a non-inlined block or a `^` inside an inlined loop (`whileTrue:`, `whileFalse:`, `whileTrue`, `whileFalse`, `repeat`, `to:do:`, `to:by:do:`, `timesRepeat:`), has an unstructured mid-body return, forms a direct or indirect inlining cycle, or references a non-local variable whose binding differs between helper class and caller class (or is shadowed by a caller local).
 
 ## Transitive inlining & dependency tracking
 
@@ -1374,6 +1374,14 @@ LLVMInlineSelfPlugin >> parseAndValidateHelper: helperMethod selector: sel mode:
 		^ nil ].
 	(self pragmasNamedAnyOf: LLVMTailRecursionPlugin pragmaSelectors in: helperAst) isEmpty ifFalse: [
 		self signalError: 'Cannot inline #' , sel , ': helper has <llvmTailRecursive>' on: errorNode.
+		^ nil ].
+	"The plugins that give these two pragmas their meaning transform the caller after me, and only if the caller has the pragma too"
+	(self pragmasNamedAnyOf: LLVMGeneratorPlugin pragmaSelectors in: helperAst) isEmpty ifFalse: [
+		self signalError: 'Cannot inline #' , sel , ': helper has <llvmGenerator>' on: errorNode.
+		^ nil ].
+	((self pragmasNamedAnyOf: LLVMCallCCPlugin pragmaSelectors in: helperAst) isEmpty not and: [
+		 (self pragmasNamedAnyOf: LLVMCallCCPlugin pragmaSelectors in: ast) isEmpty ]) ifTrue: [
+		self signalError: 'Cannot inline #' , sel , ': helper has <llvmCallCC> and the caller does not' on: errorNode.
 		^ nil ].
 
 	"Check direct or indirect cycle back to caller / ancestor selectors"

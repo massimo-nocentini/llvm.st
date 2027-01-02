@@ -1636,3 +1636,41 @@ LLVMInlineSelfPluginTest >> testTraitHelperChangesRecompileCallers [
 	inner compile: 'helper: x ^ x + 7'.
 	check value: 8
 ]
+
+{ #category : 'tests' }
+LLVMInlineSelfPluginTest >> testRefusalGeneratorAndCallCCHelpers [
+	"The body of such a helper means nothing without the plugin of its own pragma"
+
+	| cls source |
+	cls := self newAnonymousSubclassOf: Object.
+	{ 'numbers: n
+	<llvmGenerator>
+	1 to: n do: [ :i | self yield: i ]'.
+	'sign: n
+	<llvmCallCC>
+	^ [ :k | n > 0 ifTrue: [ k value: #positive ]. #other ] callcc' } do: [ :each |
+		| cm |
+		cm := LLVMCompiler compile: each in: cls.
+		cls addSelectorSilently: cm selector withMethod: cm ].
+
+	source := [ :pragmas :selector |
+	          'caller: n
+	' , pragmas , '
+	^ self ' , selector , ' n' ].
+	{ '<llvmInlineSelf: #(numbers:)>' -> 'numbers:'.
+	'<llvmInlineSelf: #(numbers:)> <llvmGenerator>' -> 'numbers:'.
+	'<llvmInlineSelf: #(sign:) mode: #unchecked>' -> 'sign:' } do: [ :each |
+		self
+			should: [ LLVMCompiler compile: (source value: each key value: each value) in: cls ]
+			raise: LLVMPragmaPlugin compileErrorClass ].
+
+	"With the pragma in the caller too, call/cc is lowered after inlining"
+	#( '<llvmInlineSelf: #(sign:)> <llvmCallCC>'
+	   '<llvmCallCC> <llvmInlineSelf: #(sign:) mode: #unchecked>' ) do: [ :pragmas |
+		| cm |
+		cm := LLVMCompiler compile: (source value: pragmas value: 'sign:') in: cls.
+		cls addSelectorSilently: cm selector withMethod: cm.
+		self deny: (cm messages includes: #callcc).
+		self assert: (cls new caller: 1) equals: #positive.
+		self assert: (cls new caller: 0) equals: #other ]
+]
