@@ -175,7 +175,12 @@ LLVMCoroutineIntrinsicsTest >> testAsyncFunctionPointer [
 	self assert: module globals last equals:
 		'@f.pointer = global <{ i32, i32 }> <{ i32 trunc (i64 sub (i64 ptrtoint (ptr @f to i64), i64 ptrtoint (ptr @f.pointer to i64)) to i32), i32 16 }>'.
 	self assert: (module definesAsyncFunctionPointer: pointer).
-	self deny: (module definesAsyncFunctionPointer: (module declareExternalGlobal: 'g' type: LLVMType i64 align: nil))
+	self deny: (module definesAsyncFunctionPointer: (module declareExternalGlobal: 'g' type: LLVMType i64 align: nil)).
+	#( -5 'hello' nil ) do: [ :each |
+		self
+			should: [ module addAsyncFunctionPointerNamed: 'other.pointer' for: function contextSize: each ]
+			refuseWith: 'size of the async context must be 0 or more, got ' , each printString ].
+	self deny: (module definesAsyncFunctionPointer: (LLVMValue global: 'other.pointer' type: LLVMType ptr))
 ]
 
 { #category : 'tests - switched-resume' }

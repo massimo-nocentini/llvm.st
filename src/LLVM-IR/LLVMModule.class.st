@@ -135,6 +135,8 @@ LLVMModule >> addAsyncFunctionPointerNamed: aGlobalName for: aFunctionOrName con
 	It is no constant, or LLVM would fold such a load to the size from before the splitting."
 
 	| function pointer |
+	(bytesInteger isInteger and: [ bytesInteger >= 0 ]) ifFalse: [
+		self error: 'The size of the async context must be 0 or more, got ' , bytesInteger printString ].
 	function := LLVMValue
 		            global: (aFunctionOrName isString ifTrue: [ aFunctionOrName ] ifFalse: [ aFunctionOrName name ])
 		            type: LLVMType ptr.
