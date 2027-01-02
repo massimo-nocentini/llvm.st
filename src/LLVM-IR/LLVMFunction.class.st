@@ -15,6 +15,7 @@ Class {
 		'paramNames',
 		'attributes',
 		'debugSubprogramId',
+		'coroutinePrototype',
 		'arguments',
 		'blocks'
 	],
@@ -105,6 +106,19 @@ LLVMFunction >> callingConv: aCallingConvStringOrNil [
 LLVMFunction >> context [
 
 	^ context
+]
+
+{ #category : 'accessing' }
+LLVMFunction >> coroutinePrototype [
+	"The type of the continuation functions of a returned-continuation coroutine, or nil."
+
+	^ coroutinePrototype
+]
+
+{ #category : 'accessing' }
+LLVMFunction >> coroutinePrototype: anLLVMTypeOrNil [
+
+	coroutinePrototype := anLLVMTypeOrNil
 ]
 
 { #category : 'accessing' }

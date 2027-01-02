@@ -30,10 +30,41 @@ LLVMCoroutineIntrinsicsTest >> assertLast: aLine [
 ]
 
 { #category : 'helpers' }
+LLVMCoroutineIntrinsicsTest >> beginRetconFunctionReturning: aType prototype: prototypeType parameters: types [
+	"A new function aType @r(ptr %buffer, i32 %n), its continuation prototype, an allocator and a deallocator."
+
+	module
+		declareFunction: 'proto' returnType: prototypeType paramTypes: types;
+		declareFunction: 'malloc' returnType: LLVMType ptr paramTypes: { LLVMType i64 };
+		declareFunction: 'free' returnType: LLVMType void paramTypes: { LLVMType ptr }.
+	function := module
+		            defineFunction: 'r'
+		            returnType: aType
+		            paramTypes: { LLVMType ptr. LLVMType i32 }
+		            paramNames: #( 'buffer' 'n' ).
+	builder positionAtEnd: (function appendBlock: 'entry')
+]
+
+{ #category : 'helpers' }
 LLVMCoroutineIntrinsicsTest >> beginSwitchedCoroutine [
 
 	id := builder coroIdAlign: 0 promise: nil.
 	handle := builder coroBegin: id memory: nil
+]
+
+{ #category : 'helpers' }
+LLVMCoroutineIntrinsicsTest >> idRetconWith: aDictionary [
+	"coro.id.retcon with good arguments but for those in aDictionary."
+
+	| at |
+	at := [ :key :default | aDictionary at: key ifAbsent: [ default ] ].
+	^ builder
+		  coroIdRetcon: (at value: #buffer value: (function argumentAt: 1))
+		  align: (at value: #align value: 8)
+		  prototype: (at value: #prototype value: 'proto')
+		  allocator: (at value: #allocator value: 'malloc')
+		  deallocator: (at value: #deallocator value: 'free')
+		  size: (at value: #size value: 32)
 ]
 
 { #category : 'helpers' }
@@ -233,6 +264,57 @@ LLVMCoroutineIntrinsicsTest >> testCoroIdRefusesWrongArguments [
 	self should: [ builder coroIdAlign: 16 promise: (function argumentAt: 1) ] refuseWith: 'promise must be an alloca'.
 	builder coroIdAlign: 0 promise: nil.
 	self should: [ builder coroIdAlign: 0 promise: nil ] refuseWith: 'already has a llvm.coro.id'
+]
+
+{ #category : 'tests - returned continuation' }
+LLVMCoroutineIntrinsicsTest >> testCoroIdRetcon [
+
+	| pair |
+	pair := LLVMType struct: { LLVMType ptr. LLVMType i32 }.
+	module
+		declareFunction: 'returnsInt' returnType: LLVMType i32 paramTypes: { LLVMType ptr. LLVMType i1 };
+		declareFunction: 'takesDouble' returnType: pair paramTypes: { LLVMType ptr. LLVMType double };
+		declareFunction: 'takesInt' returnType: pair paramTypes: { LLVMType i32. LLVMType i1 }.
+	self beginRetconFunctionReturning: pair prototype: pair parameters: { LLVMType ptr. LLVMType i1 }.
+	self
+		should: [ self idRetconWith: { #size -> 0 } asDictionary ] refuseWith: 'buffer must have at least the size of a pointer, got 0';
+		should: [ self idRetconWith: { #align -> 3 } asDictionary ] refuseWith: 'alignment must be a power of two, got 3';
+		should: [ self idRetconWith: { #buffer -> (function argumentAt: 2) } asDictionary ] refuseWith: 'llvm.coro.id.retcon needs a ptr, got i32 %n';
+		should: [ self idRetconWith: { #prototype -> 'returnsInt' } asDictionary ]
+		refuseWith: '@returnsInt must return { ptr, i32 }, as the coroutine does, and not i32';
+		should: [ self idRetconWith: { #prototype -> 'takesDouble' } asDictionary ] refuseWith: '@takesDouble must take a ptr and an integer first';
+		should: [ self idRetconWith: { #prototype -> 'takesInt' } asDictionary ] refuseWith: '@takesInt must take a ptr and an integer first';
+		should: [ self idRetconWith: { #allocator -> 'free' } asDictionary ] refuseWith: 'allocator @free must be a function ptr (integer), and not void (ptr)';
+		should: [ self idRetconWith: { #deallocator -> 'malloc' } asDictionary ] refuseWith: 'llvm.coro.id.retcon needs a function void (ptr), and @malloc is ptr (i64)'.
+	self deny: (function hasAttribute: 'presplitcoroutine').
+	self assert: (self idRetconWith: Dictionary new) type equals: LLVMType token.
+	self assertLast: '%id.0 = call token @llvm.coro.id.retcon(i32 32, i32 8, ptr %buffer, ptr @proto, ptr @malloc, ptr @free)'.
+	self assertDeclared: 'declare token @llvm.coro.id.retcon(i32, i32, ptr, ptr, ptr, ptr)'.
+	self assert: (function hasAttribute: 'presplitcoroutine')
+]
+
+{ #category : 'tests - returned continuation' }
+LLVMCoroutineIntrinsicsTest >> testCoroIdRetconNeedsAPointerResult [
+
+	self beginRetconFunctionReturning: LLVMType i32 prototype: LLVMType i32 parameters: { LLVMType ptr. LLVMType i1 }.
+	self should: [ self idRetconWith: Dictionary new ] refuseWith: 'Function r must return a ptr, or a struct that starts with one'
+]
+
+{ #category : 'tests - returned continuation' }
+LLVMCoroutineIntrinsicsTest >> testCoroIdRetconOnce [
+	"Here the prototype returns what the continuation returns at its end, not what the coroutine returns."
+
+	self beginRetconFunctionReturning: LLVMType ptr prototype: LLVMType i32 parameters: { LLVMType ptr. LLVMType i1 }.
+	builder
+		coroIdRetconOnce: (function argumentAt: 1)
+		align: 8
+		prototype: 'proto'
+		allocator: 'malloc'
+		deallocator: 'free'
+		size: 32.
+	self assertLast: '%id.0 = call token @llvm.coro.id.retcon.once(i32 32, i32 8, ptr %buffer, ptr @proto, ptr @malloc, ptr @free)'.
+	self assertDeclared: 'declare token @llvm.coro.id.retcon.once(i32, i32, ptr, ptr, ptr, ptr)'.
+	self assert: (function hasAttribute: 'presplitcoroutine')
 ]
 
 { #category : 'tests - handles' }

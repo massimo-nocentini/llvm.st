@@ -433,6 +433,89 @@ LLVMIRBuilder >> coroIdAlign: alignInteger promise: allocaOrNil function: functi
 		  name: 'id'
 ]
 
+{ #category : 'coroutines - returned continuation' }
+LLVMIRBuilder >> coroIdRetcon: bufferValue align: alignInteger prototype: prototypeNameOrValue allocator: allocatorNameOrValue deallocator: deallocatorNameOrValue size: bytesInteger [
+	"Emit `@llvm.coro.id.retcon`, which makes the current function a returned-continuation coroutine, and answer its token.
+	Every suspend returns the function to call next and the yielded values, so the current function must return a ptr or a
+	struct that starts with one. The prototype is a declared function that returns the same and takes the buffer, an integer
+	that is not 0 to unwind, and the values that a resume brings in. A frame that is larger than the buffer is allocated."
+
+	^ self
+		  coroIdRetcon: 'llvm.coro.id.retcon'
+		  buffer: bufferValue
+		  align: alignInteger
+		  prototype: prototypeNameOrValue
+		  allocator: allocatorNameOrValue
+		  deallocator: deallocatorNameOrValue
+		  size: bytesInteger
+		  check: [ :function :type |
+			  type returnType = self currentFunction returnType ifFalse: [
+				  self error: 'The prototype ' , function irOperand , ' must return ' , self currentFunction returnType irString
+					  , ', as the coroutine does, and not ' , type returnType irString ] ]
+]
+
+{ #category : 'private - coroutines' }
+LLVMIRBuilder >> coroIdRetcon: aName buffer: bufferValue align: alignInteger prototype: prototypeNameOrValue allocator: allocatorNameOrValue deallocator: deallocatorNameOrValue size: bytesInteger check: aBlock [
+
+	| prototype prototypeType allocator allocatorType deallocator results id |
+	(bytesInteger isInteger and: [ bytesInteger >= 4 ]) ifFalse: [
+		self error: 'The buffer must have at least the size of a pointer, got ' , bytesInteger printString ].
+	self
+		coroCheckAlign: alignInteger orZero: false;
+		coroCheckPointer: bufferValue for: aName;
+		coroCheckNoOther: 'llvm.coro.id'.
+	results := self currentFunction returnType.
+	(results isPointer or: [ results isStruct and: [ results fieldTypes isNotEmpty and: [ results fieldTypes first isPointer ] ] ]) ifFalse: [
+		self error: 'Function ' , self currentFunction name , ' must return a ptr, or a struct that starts with one, and not ' , results irString ].
+	prototype := self coroFunction: prototypeNameOrValue for: aName.
+	prototypeType := self coroTypeOfFunction: prototype.
+	prototypeType ifNotNil: [
+		aBlock value: prototype value: prototypeType.
+		(prototypeType paramTypes size >= 2 and: [ prototypeType paramTypes first isPointer and: [ prototypeType paramTypes second isInteger ] ]) ifFalse: [
+			self error: 'The prototype ' , prototype irOperand , ' must take a ptr and an integer first' ] ].
+	allocator := self coroFunction: allocatorNameOrValue for: aName.
+	allocatorType := self coroTypeOfFunction: allocator.
+	(allocatorType isNil or: [
+		 allocatorType returnType isPointer and: [ allocatorType paramTypes size = 1 and: [ allocatorType paramTypes first isInteger ] ] ]) ifFalse: [
+		self error: 'The allocator ' , allocator irOperand , ' must be a function ptr (integer), and not ' , allocatorType irString ].
+	deallocator := self
+		               coroFunction: deallocatorNameOrValue
+		               type: (LLVMType functionReturning: LLVMType void params: { LLVMType ptr })
+		               for: aName.
+	id := self
+		      callIntrinsic: aName
+		      returnType: LLVMType token
+		      paramTypes: { LLVMType i32. LLVMType i32. LLVMType ptr. LLVMType ptr. LLVMType ptr. LLVMType ptr }
+		      args: {
+				      (LLVMValue i32: bytesInteger).
+				      (LLVMValue i32: alignInteger).
+				      bufferValue.
+				      prototype.
+				      allocator.
+				      deallocator }
+		      name: 'id'.
+	self currentFunction
+		addAttribute: 'presplitcoroutine';
+		coroutinePrototype: prototypeType.
+	^ id
+]
+
+{ #category : 'coroutines - returned continuation' }
+LLVMIRBuilder >> coroIdRetconOnce: bufferValue align: alignInteger prototype: prototypeNameOrValue allocator: allocatorNameOrValue deallocator: deallocatorNameOrValue size: bytesInteger [
+	"Emit `@llvm.coro.id.retcon.once`, as coroIdRetcon:align:prototype:allocator:deallocator:size: for a coroutine that
+	suspends exactly once. Its continuation runs to the end, so the prototype returns the final results, or void."
+
+	^ self
+		  coroIdRetcon: 'llvm.coro.id.retcon.once'
+		  buffer: bufferValue
+		  align: alignInteger
+		  prototype: prototypeNameOrValue
+		  allocator: allocatorNameOrValue
+		  deallocator: deallocatorNameOrValue
+		  size: bytesInteger
+		  check: [ :function :type |  ]
+]
+
 { #category : 'coroutines - switched-resume' }
 LLVMIRBuilder >> coroIsInRamp [
 	"Emit `@llvm.coro.is_in_ramp`: an i1, true in the first call of the coroutine and false once it was resumed or destroyed."
