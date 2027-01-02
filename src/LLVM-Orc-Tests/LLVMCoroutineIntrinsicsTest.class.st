@@ -11,6 +11,17 @@ Class {
 }
 
 { #category : 'tests - types' }
+LLVMCoroutineIntrinsicsTest >> testIntrinsicSuffixOfPointersAndAggregates [
+
+	self assert: LLVMType ptr intrinsicSuffix equals: 'p0'.
+	self assert: LLVMType void intrinsicSuffix equals: 'isVoid'.
+	self assert: (LLVMType struct: { LLVMType i1. LLVMType ptr. LLVMType double }) intrinsicSuffix equals: 'sl_i1p0f64s'.
+	self assert: (LLVMType struct: {  }) intrinsicSuffix equals: 'sl_s'.
+	self assert: (LLVMType array: 4 of: LLVMType i32) intrinsicSuffix equals: 'a4i32'.
+	self should: [ LLVMType token intrinsicSuffix ] raise: Error
+]
+
+{ #category : 'tests - types' }
 LLVMCoroutineIntrinsicsTest >> testTokenTypeAndNoneToken [
 
 	self assert: LLVMType token irString equals: 'token'.

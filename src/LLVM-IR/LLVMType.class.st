@@ -347,12 +347,19 @@ LLVMType >> initializeVector: aCount of: anElementType [
 
 { #category : 'printing' }
 LLVMType >> intrinsicSuffix [
+	"The mangled name of this type in the name of an overloaded intrinsic."
 
 	kind == #integer ifTrue: [ ^ irStringCache ].
 	kind == #float ifTrue: [ ^ 'f32' ].
 	kind == #double ifTrue: [ ^ 'f64' ].
 	kind == #vector ifTrue: [
 		^ 'v' , elementCount asString , elementType intrinsicSuffix ].
+	kind == #ptr ifTrue: [ ^ 'p0' ].
+	kind == #void ifTrue: [ ^ 'isVoid' ].
+	kind == #array ifTrue: [
+		^ 'a' , elementCount asString , elementType intrinsicSuffix ].
+	kind == #struct ifTrue: [
+		^ 'sl_' , ('' join: (fieldTypes collect: [ :each | each intrinsicSuffix ])) , 's' ].
 	self error: 'No LLVM intrinsic type suffix for ' , self irString
 ]
 
