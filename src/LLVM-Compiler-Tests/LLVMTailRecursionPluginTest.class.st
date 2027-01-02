@@ -473,6 +473,30 @@ LLVMTailRecursionPluginTest >> testClassSideAndBlockTempsAndSideEffectIfNil [
 ]
 
 { #category : 'tests' }
+LLVMTailRecursionPluginTest >> testStatementsAfterTailCallsRunOnlyInTheLastIteration [
+	"Each statement after a conditional tail call, and each later conditional tail call, is skipped in an iteration that loops"
+
+	| cls log |
+	cls := self newAnonymousSubclassOf: Object.
+	self
+		compile: 'walk: n log: aLog
+	<llvmTailRecursive>
+	n > 4 ifTrue: [ ^ self walk: n - 2 log: aLog ].
+	aLog add: #a -> n.
+	n > 2 ifTrue: [ aLog add: #b -> n. ^ self walk: n - 1 log: aLog ].
+	aLog add: #c -> n.
+	^ n > 1
+		ifTrue: [ self walk: n - 1 log: aLog ]
+		ifFalse: [ aLog add: #d -> n. #done ]'
+		in: cls.
+	log := OrderedCollection new.
+	self assert: (cls new walk: 8 log: log) equals: #done.
+	self
+		assert: log asArray
+		equals: { #a -> 4. #b -> 4. #a -> 3. #b -> 3. #a -> 2. #c -> 2. #a -> 1. #c -> 1. #d -> 1 }
+]
+
+{ #category : 'tests' }
 LLVMTailRecursionPluginTest >> testToDoNonTailReturnPreserved [
 	"A ^ self ... inside a loop like to:do: must remain a real non-local return so the loop exits immediately"
 

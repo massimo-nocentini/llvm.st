@@ -525,70 +525,44 @@ LLVMTailRecursionPlugin >> rewriteTailSequence: aSequenceNode shadowed: shadowed
 ]
 
 { #category : 'transforming' }
-LLVMTailRecursionPlugin >> rewriteTailStatements: statements from: startIndex shadowed: shadowedNames [
+LLVMTailRecursionPlugin >> rewriteTailStatement: stmt shadowed: shadowedNames [
+	"Answer the statements that replace stmt"
 
-	| result index |
+	(stmt isReturn and: [ self isSelfRecursiveSend: stmt value ]) ifTrue: [
+		^ self buildTailCallStatementsFor: stmt value shadowed: shadowedNames ].
+	(stmt isReturn and: [
+		 (self isEligibleReturnConditionalMessage: stmt value) and: [
+			 self containsEligibleTailCallInTailExpr: stmt value ] ]) ifTrue: [
+		^ { (self
+			   rewriteConditionalStatement: (self pushReturnIntoConditional: stmt value)
+			   shadowed: shadowedNames) } ].
+	((self isEligibleConditionalMessage: stmt) and: [
+		 self containsEligibleTailCallInStatement: stmt ]) ifTrue: [
+		^ { (self rewriteConditionalStatement: stmt shadowed: shadowedNames) } ].
+	^ { (self rewriteNonTailExpression: stmt shadowed: shadowedNames) }
+]
+
+{ #category : 'transforming' }
+LLVMTailRecursionPlugin >> rewriteTailStatements: statements from: startIndex shadowed: shadowedNames [
+	"Rewrite the statements that may end with a tail call. The statements after one of them run only if it did not set the loop variable."
+
+	| result |
 	result := OrderedCollection new.
-	index := startIndex.
-	[ index <= statements size ] whileTrue: [
-		| stmt beforeCount rewritten hasMore |
-		stmt := statements at: index.
+	startIndex to: statements size do: [ :index |
+		| beforeCount |
 		beforeCount := transformedCount.
-		hasMore := index < statements size.
-		(stmt isReturn and: [ self isSelfRecursiveSend: stmt value ])
-			ifTrue: [
-				result addAll: (self buildTailCallStatementsFor: stmt value shadowed: shadowedNames).
-				hasMore ifTrue: [
-					| rest |
-					rest := self
-						        rewriteTailStatements: statements
-						        from: index + 1
-						        shadowed: shadowedNames.
-					result add: (self
-							 message: (self varNode: loopVarName)
-							 selector: #ifFalse:
-							 arguments: { self blockNode: (self sequenceNode: rest) }).
-					^ result ] ]
-			ifFalse: [
-				(stmt isReturn and: [
-					 (self isEligibleReturnConditionalMessage: stmt value) and: [
-						 self containsEligibleTailCallInTailExpr: stmt value ] ])
-					ifTrue: [
-						| pushed |
-						pushed := self pushReturnIntoConditional: stmt value.
-						rewritten := self rewriteConditionalStatement: pushed shadowed: shadowedNames.
-						result add: rewritten.
-						(transformedCount > beforeCount and: [ hasMore ]) ifTrue: [
-							| rest |
-							rest := self
-								        rewriteTailStatements: statements
-								        from: index + 1
-								        shadowed: shadowedNames.
-							result add: (self
-									 message: (self varNode: loopVarName)
-									 selector: #ifFalse:
-									 arguments: { self blockNode: (self sequenceNode: rest) }).
-							^ result ] ]
-					ifFalse: [
-						((self isEligibleConditionalMessage: stmt) and: [
-							 self containsEligibleTailCallInStatement: stmt ])
-							ifTrue: [
-								rewritten := self rewriteConditionalStatement: stmt shadowed: shadowedNames.
-								result add: rewritten.
-								(transformedCount > beforeCount and: [ hasMore ]) ifTrue: [
-									| rest |
-									rest := self
-										        rewriteTailStatements: statements
-										        from: index + 1
-										        shadowed: shadowedNames.
-									result add: (self
-											 message: (self varNode: loopVarName)
-											 selector: #ifFalse:
-											 arguments: { self blockNode: (self sequenceNode: rest) }).
-									^ result ] ]
-							ifFalse: [
-								result add: (self rewriteNonTailExpression: stmt shadowed: shadowedNames) ] ] ].
-		index := index + 1 ].
+		result addAll: (self rewriteTailStatement: (statements at: index) shadowed: shadowedNames).
+		(transformedCount > beforeCount and: [ index < statements size ]) ifTrue: [
+			| rest |
+			rest := self
+				        rewriteTailStatements: statements
+				        from: index + 1
+				        shadowed: shadowedNames.
+			result add: (self
+					 message: (self varNode: loopVarName)
+					 selector: #ifFalse:
+					 arguments: { self blockNode: (self sequenceNode: rest) }).
+			^ result ] ].
 	^ result
 ]
 
