@@ -1230,7 +1230,12 @@ LLVMIRVerifierPass1And2 class >> verifyPass1NativeOn: mod arch: arch canonicalPa
 		on: mod
 		expectedCc: expectedCc
 		errors: errors;
-		checkHybridJitOutEntryOn: mod arch: arch errors: errors.
+		checkHybridJitOutEntryOn: mod arch: arch errors: errors;
+		checkStackResetInAsmOf: mod arch: arch errors: errors.
+	mod funcOrder do: [ :fname |
+		self
+			checkHotStateIn: (mod funcs at: fname) errors: errors;
+			checkStoreGuardsIn: (mod funcs at: fname) errors: errors ].
 
 	stats
 		at: 'vm_h_handlers' put: vmHCount;
@@ -1819,4 +1824,108 @@ LLVMIRVerifierPass1And2 class >> x64RsbAsmMatches: asmStr [
 				(p <= n and: [ (asmStr at: p) == $* ]) ifTrue: [ ^ true ] ].
 		pos := hit + 1 ].
 	^ false
+]
+
+{ #category : 'private - pass1' }
+LLVMIRVerifierPass1And2 class >> checkStackResetInAsmOf: mod arch: arch errors: errors [
+	"Each wrapper `X: ... jmp X_impl` of Pass 1 (--jit) must first drop the frames of the JIT: load sp from st->jitBaseRsp"
+
+	| label reset resets offset |
+	offset := LLVMHotStateOffsets offJitBasersp printString.
+	resets := arch = 'x86_64'
+		          ifTrue: [ { ('movq ' , offset , '(%r13), %rsp') } ]
+		          ifFalse: [ { ('ldp x16, x30, [x20, #' , offset , ']'). 'mov sp, x16' } ].
+	label := nil.
+	reset := 0.
+	mod moduleAsmLines do: [ :line |
+		| text |
+		text := ((line copyAfter: $") copyUpTo: $") trimBoth.
+		(text endsWith: ':')
+			ifTrue: [
+				label := text allButLast.
+				reset := 0 ]
+			ifFalse: [
+				(reset < resets size and: [ text = (resets at: reset + 1) ]) ifTrue: [ reset := reset + 1 ].
+				(label notNil and: [
+					 (text = ('jmp ' , label , '_impl') or: [ text = ('b ' , label , '_impl') ]) and: [
+						 reset < resets size ] ]) ifTrue: [
+					errors add: 'module asm: ' , label , ' does not reset the stack pointer before its jump (`'
+						, (resets at: reset + 1) , '`)' ] ] ]
+]
+
+{ #category : 'private - pass1' }
+LLVMIRVerifierPass1And2 class >> checkHotStateIn: fn errors: errors [
+	"1. An ip, sp, fp or method that the C runtime leaves in st->out_* must go to the parameter of the same meaning in a tail call.
+	 2. Another thread changes stackLimit, so each load of it must be volatile."
+
+	| fieldOffsets loadedFrom positions |
+	fieldOffsets := Dictionary new.
+	loadedFrom := Dictionary new.
+	positions := Dictionary new
+		             at: LLVMHotStateOffsets offOutIp put: 2;
+		             at: LLVMHotStateOffsets offOutSp put: 3;
+		             at: LLVMHotStateOffsets offOutFp put: 4;
+		             at: LLVMHotStateOffsets offOutMethod put: 6;
+		             yourself.
+	(fn at: #blockOrder) do: [ :blk |
+		((fn at: #blocks) at: blk) do: [ :pair |
+			| ins assign |
+			ins := pair second.
+			assign := LLVMIRVerifier parseLhsAssignIn: ins.
+			assign ifNotNil: [
+				| toks source |
+				toks := assign second substrings: ' ,'.
+				((assign second beginsWith: 'getelementptr inbounds i8, ptr %vm, i64 ') and: [
+					 toks last isAllDigits ]) ifTrue: [
+					fieldOffsets at: assign first put: toks last asInteger ].
+				toks first = 'load' ifTrue: [
+					source := toks at: (toks indexOf: 'ptr' startingAt: (toks second = 'volatile'
+							              ifTrue: [ 4 ]
+							              ifFalse: [ 3 ])) + 1 ifAbsent: [ '' ].
+					fieldOffsets at: source ifPresent: [ :offset |
+						loadedFrom at: assign first put: offset ].
+					((loadedFrom at: source ifAbsent: [ nil ]) = LLVMHotStateOffsets offStackLimP
+						 and: [ toks second ~= 'volatile' ]) ifTrue: [
+						errors add: 'L' , pair first printString , ' (@' , (fn at: #name)
+							, '): load of stackLimit is not `volatile`: ' , ins ] ] ].
+			(ins includesSubstring: 'musttail call ') ifTrue: [
+				| args |
+				args := ((ins copyAfter: $() copyUpTo: $)) substrings: ','.
+				args size = 6 ifTrue: [
+					args withIndexDo: [ :arg :index |
+						| offset |
+						offset := loadedFrom at: arg substrings last ifAbsent: [ nil ].
+						(positions at: offset ifAbsent: [ index ]) = index ifFalse: [
+							errors add: 'L' , pair first printString , ' (@' , (fn at: #name)
+								, '): argument ' , index printString , ' comes from st->out_* field at offset '
+								, offset printString , ', which belongs to argument '
+								, (positions at: offset) printString , ': ' , ins ] ] ] ] ] ]
+]
+
+{ #category : 'private - pass1' }
+LLVMIRVerifierPass1And2 class >> checkStoreGuardsIn: fn errors: errors [
+	"No branch of a handler has a constant condition, because that switches a check off. A handler that stores into an object tests whether the object is immutable (instance variables only) and has a write barrier, which compares with the start of the permanent space.
+	 Other wrong operands or offsets are for scripts/run-diff-fuzz.sh to find."
+
+	| name immutable barrier report |
+	name := fn at: #name.
+	(name beginsWith: 'vm_h_') ifFalse: [ ^ self ].
+	immutable := barrier := false.
+	report := [ :lineNo :text |
+	          errors add: 'L' , lineNo printString , ' (@' , name , '): ' , text ].
+	(fn at: #blockOrder) do: [ :blk |
+		((fn at: #blocks) at: blk) do: [ :pair |
+			| ins |
+			ins := pair second.
+			((ins beginsWith: 'br i1 true,') or: [ ins beginsWith: 'br i1 false,' ]) ifTrue: [
+				report value: pair first value: 'branch with a constant condition: ' , ins ].
+			((ins includesSubstring: ' = and i32 %') and: [ ins endsWith: ', 8388608' ]) ifTrue: [
+				immutable := true ].
+			(ins endsWith: 'ptr %vm, i64 ' , LLVMHotStateOffsets offPermStart printString) ifTrue: [
+				barrier := true ] ] ].
+	((name includesSubstring: '_store_ivar_') and: [ immutable not ]) ifTrue: [
+		report value: (fn at: #lineNo) value: 'store without a test for an immutable receiver' ].
+	(((name includesSubstring: '_store_ivar_') or: [ name includesSubstring: '_store_remote_temp_' ])
+		 and: [ barrier not ]) ifTrue: [
+		report value: (fn at: #lineNo) value: 'store without a write barrier' ]
 ]

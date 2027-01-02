@@ -82,6 +82,39 @@ LLVMIRVerifierSelfTests class >> buildMutationsForMode: mode options: opts irTex
 					'll'.
 					(self injectOp224HandlerIn: text).
 					'forbidden inline Pass 1 handler @vm_h_224_' }.
+		"Each only where the module has something to change"
+		{
+			{ 'swap_hot_state_field'. '%p_sp = getelementptr inbounds i8, ptr %vm, i64 200'.
+			'%p_sp = getelementptr inbounds i8, ptr %vm, i64 208'. 'which belongs to argument 4' }.
+			{ 'nonvolatile_stack_limit'. 'load volatile ptr, ptr %limp'. 'load ptr, ptr %limp'.
+			'load of stackLimit is not `volatile`' }.
+			{ 'drop_x64_stack_reset'. 'module asm "  movq 344(%r13), %rsp"'. 'module asm "  nop"'.
+			'does not reset the stack pointer' }.
+			{ 'drop_a64_stack_reset'. 'module asm "  mov sp, x16"'. 'module asm "  nop"'.
+			'does not reset the stack pointer' } } do: [ :each |
+			(text includesSubstring: each second) ifTrue: [
+				mutations add: {
+						each first.
+						'll'.
+						(self replaceFirst: each second with: each third in: text).
+						each fourth } ] ].
+		(text includesSubstring: 'i64 @vm_h_200_bc_pop_store_ivar_s0(') ifTrue: [
+			{
+				{ 'drop_write_barrier'. 'ptr %vm, i64 120' , String lf. 'ptr %vm, i64 112' , String lf.
+				'store without a write barrier' }.
+				{ 'drop_immutability_test'. ', 8388608'. ', 0'.
+				'store without a test for an immutable receiver' }.
+				{ 'constant_branch'. 'br i1 %h_200_s0_6,'. 'br i1 true,'.
+				'branch with a constant condition' } } do: [ :each |
+				mutations add: {
+						each first.
+						'll'.
+						(self
+							 replaceFirst: each second
+							 with: each third
+							 in: text
+							 after: 'i64 @vm_h_200_bc_pop_store_ivar_s0(').
+						each fourth } ] ].
 		(text includesSubstring: 'store ptr null, ptr %p_cje') ifTrue: [
 			mutations add: {
 					'drop_aot_e0_jit_out_clear'.
@@ -1170,6 +1203,59 @@ LLVMIRVerifierSelfTests >> runPass1NativeTests [
 				 canonicalPath: nil) first
 		substring: 'forbidden `nsw`'.
 
+	"Small modules with the parts that these checks look at, good and bad"
+	{
+		{ 'hot_state_field'. '  %p_sp = getelementptr inbounds i8, ptr %vm, i64 200
+  %nsp = load ptr, ptr %p_sp, align 8
+  %r = musttail call ghccc i64 @vm_h_0_nop_s0(ptr %vm, ptr %ip, ptr %nsp, ptr %fp, i64 %tos, i64 %method)'.
+		'i64 200'. 'i64 208'. 'which belongs to argument 4' }.
+		{ 'stack_limit'. '  %p_limp = getelementptr inbounds i8, ptr %vm, i64 40
+  %limp = load ptr, ptr %p_limp, align 8
+  %lim = load volatile ptr, ptr %limp, align 8
+  %r = musttail call ghccc i64 @vm_h_0_nop_s0(ptr %vm, ptr %ip, ptr %sp, ptr %fp, i64 %tos, i64 %method)'.
+		'load volatile'. 'load'. 'not `volatile`' }.
+		{ 'barrier'. '  %h = and i32 %i, 8388608
+  %p = getelementptr inbounds i8, ptr %vm, i64 120
+  %r = musttail call ghccc i64 @vm_h_0_nop_s0(ptr %vm, ptr %ip, ptr %sp, ptr %fp, i64 %tos, i64 %method)'.
+		'i64 120'. 'i64 112'. 'without a write barrier' }.
+		{ 'immutable'. '  %h = and i32 %i, 8388608
+  %p = getelementptr inbounds i8, ptr %vm, i64 120
+  %r = musttail call ghccc i64 @vm_h_0_nop_s0(ptr %vm, ptr %ip, ptr %sp, ptr %fp, i64 %tos, i64 %method)'.
+		', 8388608'. ', 0'. 'immutable receiver' } } do: [ :each |
+		| good |
+		good := p1X64 , String lf
+		        , 'define internal ghccc i64 @vm_h_200_bc_pop_store_ivar_s0(ptr %vm, ptr %ip, ptr %sp, ptr %fp, i64 %tos, i64 %method) nounwind {'
+		        , String lf , 'entry:' , String lf.
+		good := good , ((each first = 'hot_state_field' or: [ each first = 'stack_limit' ])
+			         ifTrue: [
+				         '  %h = and i32 %i, 8388608' , String lf
+				         , '  %p = getelementptr inbounds i8, ptr %vm, i64 120' , String lf ]
+			         ifFalse: [ '' ]) , (each second withLineEndings: String lf) , String lf , '  ret i64 %r' , String lf , '}' , String lf.
+		self
+			expectPass: 'p1_' , each first , '_clean'
+			errors: (LLVMIRVerifier verifyPass1NativeIr: good arch: 'x86_64' canonicalPath: nil) first;
+			expectFail: 'p1_' , each first , '_bad'
+			errors: (LLVMIRVerifier
+					 verifyPass1NativeIr: (cls replaceFirst: each third with: each fourth in: good)
+					 arch: 'x86_64'
+					 canonicalPath: nil) first
+			substring: each last ].
+	{
+		{ 'x86_64'. p1X64. #( '  movq 344(%r13), %rsp' '  jmp llvmir_x_impl' ) }.
+		{ 'aarch64'. p1A64. #( '  ldp x16, x30, [x20, #344]' '  mov sp, x16' '  b llvmir_x_impl' ) } } do: [ :each |
+		| good |
+		good := each second , String lf , (String lf join:
+			         (#( 'llvmir_x:' ) , each third collect: [ :line | 'module asm "' , line , '"' ])) , String lf.
+		self
+			expectPass: 'p1_stack_reset_' , each first
+			errors: (LLVMIRVerifier verifyPass1NativeIr: good arch: each first canonicalPath: nil) first;
+			expectFail: 'p1_no_stack_reset_' , each first
+			errors: (LLVMIRVerifier
+					 verifyPass1NativeIr: (cls replaceFirst: (each third at: each third size - 1) with: '  nop' in: good)
+					 arch: each first
+					 canonicalPath: nil) first
+			substring: 'does not reset the stack pointer' ].
+
 	oldRow := ', ' join:
 		          ({ 'ptr @vm_h_0_nop_s0' }
 		           , ((1 to: 255) collect: [ :i | 'ptr @llvmir_thunk_generic_s0' ])).
@@ -1884,4 +1970,12 @@ LLVMIRVerifierSelfTests >> runSimdPrimsTests [
 				 verifySimdPrimsDisasm: (a64MachoDis copyReplaceAll: 'fadd.4s' with: 'fsub.4s')
 				 target: 'aarch64') first
 		substring: 'missing expected vector instruction `fadd.4s`'
+]
+
+{ #category : 'private - mutations' }
+LLVMIRVerifierSelfTests class >> replaceFirst: oldSub with: newSub in: text after: marker [
+	| index |
+	index := text findString: marker.
+	^ (text copyFrom: 1 to: index - 1)
+	  , (self replaceFirst: oldSub with: newSub in: (text copyFrom: index to: text size))
 ]
