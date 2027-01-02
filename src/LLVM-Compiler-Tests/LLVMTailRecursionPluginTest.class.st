@@ -866,3 +866,43 @@ LLVMTailRecursionPluginTest >> testIvarAndClassVarCollisionAvoided [
 	self assert: obj trN equals: 5000.
 	self assert: obj sharedCounter equals: 5000
 ]
+
+{ #category : 'tests' }
+LLVMTailRecursionPluginTest >> testConditionalBlockTemporariesResetOncePerIteration [
+	"A temporary of an inlined conditional block starts as nil in each iteration, as in a new activation, but keeps its value while a loop of the same activation enters the block again"
+
+	| plain opt |
+	plain := self newAnonymousSubclassOf: Object.
+	opt := self newAnonymousSubclassOf: Object.
+	#( 'branch: n log: l
+	<llvmTailRecursive>
+	n = 0
+		ifTrue: [ ^ l asArray ]
+		ifFalse: [ | best |
+			n odd ifTrue: [ best := n ].
+			l add: best.
+			^ self branch: n - 1 log: l ]'
+		'userLoop: n log: l
+	<llvmTailRecursive: #unchecked>
+	| t |
+	n = 0 ifTrue: [ ^ l asArray ].
+	1 to: 3 do: [ :i | i > 0 ifTrue: [ | u | l add: u. u := i * n ] ].
+	(t isNil and: [ | v | l add: v. v := n. true ]) ifTrue: [ | u | l add: u. u := t := n ].
+	^ self userLoop: n - 1 log: l'
+		'captured: n log: l
+	<llvmTailRecursive>
+	n = 0 ifTrue: [ ^ l collect: [ :b | b value ] ].
+	1 to: 2 do: [ :i | i > 0 ifTrue: [ | u | l add: [ u ]. u := i * n ] ].
+	^ self captured: n - 1 log: l' ) do: [ :source |
+		self compilePlain: source in: plain.
+		self compile: source in: opt ].
+	{ plain. opt } do: [ :cls |
+		self assert: (cls new branch: 5 log: OrderedCollection new) equals: #( 5 nil 3 nil 1 ).
+		self
+			assert: (cls new userLoop: 2 log: OrderedCollection new)
+			equals: #( nil 2 4 nil nil nil 1 2 nil nil ).
+		self
+			assert: (cls new captured: 2 log: OrderedCollection new) asArray
+			equals: #( 2 4 1 2 ) ].
+	self assert: (self hasBackwardJump: opt >> #branch:log:)
+]

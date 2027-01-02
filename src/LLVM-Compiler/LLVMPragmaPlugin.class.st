@@ -367,3 +367,135 @@ LLVMPragmaPlugin >> reanalyzeWithOuterScope: aScope [
 		analyzer package: cls package ].
 	analyzer analyze: ast
 ]
+
+{ #category : 'transforming' }
+LLVMPragmaPlugin >> renameVariablesIn: aNode using: renameDict [
+
+	(aNode isNil or: [ renameDict isEmpty ]) ifTrue: [ ^ aNode ].
+	aNode isVariable ifTrue: [
+		renameDict at: aNode name asSymbol ifPresent: [ :newName |
+			aNode name: newName ].
+		^ aNode ].
+	aNode isBlock ifTrue: [
+		| inner |
+		inner := renameDict copy.
+		aNode arguments do: [ :arg | inner removeKey: arg name asSymbol ifAbsent: [  ] ].
+		aNode body temporaries do: [ :tmp | inner removeKey: tmp name asSymbol ifAbsent: [  ] ].
+		inner isEmpty ifFalse: [
+			aNode body statements do: [ :s | self renameVariablesIn: s using: inner ] ].
+		^ aNode ].
+	aNode isSequence ifTrue: [
+		| inner |
+		inner := renameDict copy.
+		aNode temporaries do: [ :tmp | inner removeKey: tmp name asSymbol ifAbsent: [  ] ].
+		inner isEmpty ifFalse: [
+			aNode statements do: [ :s | self renameVariablesIn: s using: inner ] ].
+		^ aNode ].
+	aNode isCascade ifTrue: [
+		self renameVariablesIn: aNode receiver using: renameDict.
+		aNode messages do: [ :m |
+			m arguments do: [ :arg | self renameVariablesIn: arg using: renameDict ] ].
+		^ aNode ].
+	aNode children do: [ :child | self renameVariablesIn: child using: renameDict ].
+	^ aNode
+]
+
+{ #category : 'analysis' }
+LLVMPragmaPlugin >> collectCapturedNamesIn: aNode boundNames: boundNames inClosure: inClosure inlinedBlocks: inlinedBlocks into: aSymbolSet [
+	"Collect the variable names that a real closure inside aNode uses and that are not declared inside aNode"
+
+	| locals isClosure |
+	aNode isVariable ifTrue: [
+		(inClosure and: [ (boundNames includes: aNode name asSymbol) not ])
+			ifTrue: [ aSymbolSet add: aNode name asSymbol ].
+		^ self ].
+	locals := boundNames.
+	aNode isBlock ifTrue: [
+		locals := locals copyWithAll: (aNode argumentNames collect: #asSymbol) ].
+	aNode isSequence ifTrue: [
+		locals := locals copyWithAll: (aNode temporaryNames collect: #asSymbol) ].
+	isClosure := inClosure or: [ aNode isBlock and: [ (inlinedBlocks includes: aNode) not ] ].
+	aNode isMessage ifTrue: [ inlinedBlocks addAll: (self blocksInlinedBy: aNode) ].
+	(aNode isSequence ifTrue: [ aNode statements ] ifFalse: [ aNode children ]) do: [ :child |
+		self
+			collectCapturedNamesIn: child
+			boundNames: locals
+			inClosure: isClosure
+			inlinedBlocks: inlinedBlocks
+			into: aSymbolSet ]
+]
+
+{ #category : 'analysis' }
+LLVMPragmaPlugin >> blocksInlinedBy: aMessageNode [
+	"Answer the literal blocks that Opal compiles in place, without a closure, when it compiles aMessageNode"
+
+	| blocks |
+	aMessageNode isInlined ifFalse: [ ^ #(  ) ].
+	blocks := ({ aMessageNode receiver } , aMessageNode arguments asArray) select: [ :each | each isBlock ].
+	aMessageNode isInlineCase ifTrue: [
+		aMessageNode arguments first statements do: [ :association |
+			blocks := blocks , { association receiver. association arguments first } ] ].
+	^ blocks
+]
+
+{ #category : 'analysis' }
+LLVMPragmaPlugin >> isInlinedConditionalMessage: aNode [
+	"Answer true iff aNode is a message whose block arguments Opal compiles in place and runs at most once each time (not a loop body)"
+
+	^ aNode isMessage and: [
+		  aNode isInlined and: [
+			  aNode isInlineIf or: [ aNode isInlineIfNil or: [ aNode isInlineAndOr ] ] ] ]
+]
+
+{ #category : 'transforming' }
+LLVMPragmaPlugin >> hoistConditionalTemporariesIn: aSequenceNode naming: aNameBlock [
+	"aSequenceNode is a body that had an activation of its own in the source (a method, a helper or a callcc block) and that my transformation runs in the activation of another loop or method. Remove from it the temporaries that are nil only because that activation was new, give each one the name that aNameBlock answers for its old name, and answer the new names in order. The caller declares them and sets them to nil once for each run of the body.
+
+	These are the temporaries of inlined conditional blocks that no closure captures: for Opal they are plain slots of the activation, which keep their value when a loop in the body enters the block again. Opal itself sets the temporaries of an inlined loop body to nil in each iteration, and makes a new vector for captured temporaries each time it enters a block, so those stay where they are."
+
+	| hoistedNames |
+	hoistedNames := OrderedCollection new.
+	self
+		hoistConditionalTemporariesIn: aSequenceNode
+		inlinedBlocks: IdentitySet new
+		naming: aNameBlock
+		into: hoistedNames.
+	^ hoistedNames
+]
+
+{ #category : 'transforming' }
+LLVMPragmaPlugin >> hoistConditionalTemporariesIn: aNode inlinedBlocks: inlinedBlocks naming: aNameBlock into: hoistedNames [
+	(aNode isBlock and: [ (inlinedBlocks includes: aNode) not ]) ifTrue: [ "a closure has its own activation" ^ self ].
+	aNode isMessage ifTrue: [
+		inlinedBlocks addAll: (self blocksInlinedBy: aNode).
+		(self isInlinedConditionalMessage: aNode) ifTrue: [
+			aNode arguments do: [ :block |
+				self hoistTemporariesOfBlock: block naming: aNameBlock into: hoistedNames ] ] ].
+	aNode children do: [ :child |
+		self
+			hoistConditionalTemporariesIn: child
+			inlinedBlocks: inlinedBlocks
+			naming: aNameBlock
+			into: hoistedNames ]
+]
+
+{ #category : 'transforming' }
+LLVMPragmaPlugin >> hoistTemporariesOfBlock: aBlockNode naming: aNameBlock into: hoistedNames [
+	| body captured renames |
+	body := aBlockNode body.
+	body temporaries isEmpty ifTrue: [ ^ self ].
+	captured := Set new.
+	body statements do: [ :statement |
+		self
+			collectCapturedNamesIn: statement
+			boundNames: #(  )
+			inClosure: false
+			inlinedBlocks: IdentitySet new
+			into: captured ].
+	renames := Dictionary new.
+	body temporaryNames do: [ :name |
+		(captured includes: name asSymbol) ifFalse: [
+			renames at: name asSymbol put: (hoistedNames add: (aNameBlock value: name) asString) ] ].
+	body temporaries: (body temporaries select: [ :each | captured includes: each name asSymbol ]).
+	body statements do: [ :statement | self renameVariablesIn: statement using: renames ]
+]

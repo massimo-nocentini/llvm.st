@@ -1539,3 +1539,39 @@ LLVMInlineSelfPluginTest >> testMultiHelperAlphabeticalLoadSkipsSpuriousFallback
 	self assert: (log includesSubstring: '[LLVMInlineSelfPlugin] Recompiling').
 	self assert: ((cls >> #caller:) literals includes: #helperA:)
 ]
+
+{ #category : 'tests' }
+LLVMInlineSelfPluginTest >> testConditionalBlockTempsOfHelperResetOncePerCall [
+	"A temporary of an inlined conditional block of the helper starts as nil in each call, but keeps its value while a loop of the same call enters the block again"
+
+	| plain |
+	plain := self newAnonymousSubclassOf: Object.
+	#( #checked #unchecked ) do: [ :mode |
+		| opt |
+		opt := self newAnonymousSubclassOf: Object.
+		{
+			'classify: x
+	x > 0 ifTrue: [ | r | x odd ifTrue: [ r := x ]. ^ r ].
+	^ #neg'.
+			'loop: x log: l
+	1 to: 3 do: [ :i | i > 0 ifTrue: [ | t | l add: t. t := i * x ] ]'.
+			'outer: x log: l
+	<llvmInlineSelf: #(loop:log:)>
+	x odd ifTrue: [ | t | l add: t. t := x. self loop: x log: l ]'.
+			'callLoop: n
+	<llvmInlineSelf: #(classify: loop:log: outer:log:) mode: #' , mode , '>
+	| l |
+	l := OrderedCollection new.
+	1 to: n do: [ :i |
+		l add: (self classify: i).
+		self loop: i log: l.
+		self outer: i log: l ].
+	^ l asArray' } do: [ :source |
+			plain compile: source.
+			self compile: source in: opt ].
+		self
+			assert: (plain new callLoop: 2)
+			equals: #( 1 nil 1 2 nil nil 1 2 nil nil 2 4 ).
+		self assert: (opt new callLoop: 2) equals: (plain new callLoop: 2).
+		self deny: (self hasAnyClosureBytecode: opt >> #callLoop:) ]
+]

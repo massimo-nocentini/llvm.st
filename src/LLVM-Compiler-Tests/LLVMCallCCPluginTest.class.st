@@ -1157,3 +1157,52 @@ LLVMCallCCPluginTest >> testZeroArgValueAndCullForms [
 	self assert: (obj dispatchForm: #valueColon) equals: 77.
 	self assert: (obj dispatchForm: #fallthrough) equals: 123
 ]
+
+{ #category : 'tests' }
+LLVMCallCCPluginTest >> testConditionalBlockTemporariesResetOncePerSite [
+	"A temporary of an inlined conditional block starts as nil each time the callcc runs, but keeps its value while a loop in the body enters the block again, whether the body uses the continuation or not. The expected values are those of the block when it is really evaluated."
+
+	| cls cm |
+	cls := self newAnonymousSubclassOf: Object.
+	cm := self compile: 'usedK: n
+	<llvmCallCC>
+	| l |
+	l := OrderedCollection new.
+	1 to: 2 do: [ :j |
+		[ :k |
+			1 to: 3 do: [ :i |
+				i > 0 ifTrue: [ | t |
+					l add: t.
+					t := i * j.
+					t = n ifTrue: [ k value: nil ] ] ] ] callcc ].
+	^ l asArray' in: cls.
+	self assertZeroClosureLoweringOf: cm.
+	self assert: (cls new usedK: 9) equals: #( nil 1 2 nil 2 4 ).
+	self assert: (cls new usedK: 2) equals: #( nil 1 nil ).
+
+	cm := self compile: 'unusedK
+	<llvmCallCC>
+	| l |
+	l := OrderedCollection new.
+	1 to: 2 do: [ :j |
+		[ :k | 1 to: 3 do: [ :i | i > 0 ifTrue: [ | t | l add: t. t := i * j ] ] ] callcc ].
+	^ l asArray' in: cls.
+	self assertZeroClosureLoweringOf: cm.
+	self assert: cls new unusedK equals: #( nil 1 2 nil 2 4 ).
+
+	"Opal makes a closure of a loop body when the step is not a literal, so each iteration is a new activation"
+	cm := self compile: 'closureLoop: n step: s
+	<llvmCallCC>
+	| l |
+	l := OrderedCollection new.
+	[ :k |
+		1 to: 2 by: s do: [ :i |
+			1 to: 2 do: [ :j |
+				j > 0 ifTrue: [ | t |
+					l add: t.
+					t := i * j.
+					t = n ifTrue: [ k value: nil ] ] ] ] ] callcc.
+	^ l asArray' in: cls.
+	self assertZeroClosureLoweringOf: cm.
+	self assert: (cls new closureLoop: 9 step: 1) equals: #( nil 1 nil 2 )
+]

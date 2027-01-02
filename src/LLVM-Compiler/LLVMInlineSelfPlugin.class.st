@@ -988,6 +988,8 @@ LLVMInlineSelfPlugin >> expandCallSite: aMessageNode selectorModes: selectorMode
 		renameVariablesIn: clonedBody
 		withMap: renameMap
 		siteIndex: k.
+	"The renamed temporaries of conditional blocks are already unique: declare them with the other helper locals, so that step 7 resets them once per inlined call"
+	tempNames addAll: (self hoistConditionalTemporariesIn: clonedBody naming: [ :name | name ]).
 
 	"5. Convert helper returns into a single-exit statement list"
 	bodyStmts := self

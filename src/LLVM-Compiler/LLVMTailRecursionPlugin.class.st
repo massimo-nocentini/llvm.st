@@ -34,7 +34,7 @@ LLVMTailRecursionPlugin compile: source in: MyClass
 ## Semantics preserved & known limits
 
 - Parallel argument evaluation (left-to-right into temporaries before rebinding).
-- Original method temporaries are moved inside the loop so they reset to `nil` on every iteration and escaping closures capture a fresh temp-vector slot per iteration.
+- Original method temporaries, and the temporaries of conditional blocks that no closure captures, are moved inside the loop so they reset to `nil` once per iteration (as in a new activation) and escaping closures capture a fresh temp-vector slot per iteration.
 - Arguments captured by potentially escaping closures get a per-iteration local copy inside the loop so each closure captures its own iteration's value.
 - Generated `__tr_*` temporary names avoid colliding with arguments, temporaries, instance variables, class variables, and shared pool variables.
 - Primitive methods (`<primitive: ...>`), methods referencing `thisContext`, and non-tail positions (`ensure:`, `ifCurtailed:`, `on:do:`, `do:`, `to:do:`, etc.) are left untouched.
@@ -623,7 +623,7 @@ LLVMTailRecursionPlugin >> targetTempNameForArgument: aName [
 { #category : 'transforming' }
 LLVMTailRecursionPlugin >> transform [
 
-	| mode wasAnalyzed capturedArgs outerTemps outerStmts innerTemps innerStmts bodyShadowed rewrittenBodyStmts whileMsg |
+	| mode wasAnalyzed capturedArgs outerTemps outerStmts innerTemps innerStmts bodyShadowed rewrittenBodyStmts blockTemps whileMsg |
 	ast isMethod ifFalse: [ ^ self ].
 	(#( #DoIt #DoItIn: ) includes: ast selector) ifTrue: [ ^ self ].
 	mode := self pragmaModeFor: ast.
@@ -668,6 +668,10 @@ LLVMTailRecursionPlugin >> transform [
 		                      shadowed: bodyShadowed.
 	transformedCount = 0 ifTrue: [ ^ self ].
 
+	blockTemps := self
+		              hoistConditionalTemporariesIn: (self sequenceNode: rewrittenBodyStmts)
+		              naming: [ :name | self freshTempName: name ].
+
 	"Outer method temporaries & initialization"
 	outerTemps := OrderedCollection new.
 	outerTemps add: (self varNode: loopVarName).
@@ -681,13 +685,14 @@ LLVMTailRecursionPlugin >> transform [
 	ast argumentNames do: [ :name |
 		outerStmts add: (self assign: (argMap at: name) value: (self varNode: name)) ].
 
-	"Inner loop temporaries (original method temporaries + per-iteration copies of captured args)"
+	"Inner loop temporaries (original method temporaries, temporaries of conditional blocks + per-iteration copies of captured args)"
 	innerTemps := OrderedCollection new.
 	ast argumentNames do: [ :name |
 		iterArgMap at: name ifPresent: [ :iterName |
 			innerTemps add: (self varNode: iterName) ] ].
 	ast body temporaryNames do: [ :origTemp |
 		innerTemps add: (self varNode: origTemp) ].
+	blockTemps do: [ :blockTemp | innerTemps add: (self varNode: blockTemp) ].
 
 	innerStmts := OrderedCollection new.
 	innerStmts add: (self assign: loopVarName value: (self literalNode: false)).

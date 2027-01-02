@@ -121,48 +121,6 @@ LLVMCallCCPlugin >> dynamicArrayNodeClass [
 		  ifAbsent: [ Smalltalk globals at: #RBArrayNode ]
 ]
 
-{ #category : 'private - lowering' }
-LLVMCallCCPlugin >> ensureInlinedBlockTempsResetIn: aNode [
-	"When an inlined conditional or loop block inside a lowered callcc body declares local temporaries, explicitly initialize them to nil on block entry so re-executing the callcc site inside an outer loop observes fresh nil bindings."
-
-	aNode isNil ifTrue: [ ^ aNode ].
-	aNode isBlock ifTrue: [ ^ aNode ].
-	aNode isMessage ifTrue: [
-		(self isAllowedInlinedConditionalMessage: aNode) ifTrue: [
-			self ensureInlinedBlockTempsResetIn: aNode receiver.
-			aNode arguments do: [ :blk | self resetSequenceTemporariesIn: blk ].
-			^ aNode ].
-		(self isAllowedInlinedLoopMessage: aNode) ifTrue: [
-			aNode receiver isBlock
-				ifTrue: [ self resetSequenceTemporariesIn: aNode receiver ]
-				ifFalse: [ self ensureInlinedBlockTempsResetIn: aNode receiver ].
-			aNode arguments do: [ :arg |
-				arg isBlock
-					ifTrue: [ self resetSequenceTemporariesIn: arg ]
-					ifFalse: [ self ensureInlinedBlockTempsResetIn: arg ] ].
-			^ aNode ] ].
-	aNode isCascade ifTrue: [
-		self ensureInlinedBlockTempsResetIn: aNode receiver.
-		aNode messages do: [ :m |
-			m arguments do: [ :arg | self ensureInlinedBlockTempsResetIn: arg ] ].
-		^ aNode ].
-	aNode children do: [ :c | self ensureInlinedBlockTempsResetIn: c ].
-	^ aNode
-]
-
-{ #category : 'private - lowering' }
-LLVMCallCCPlugin >> resetSequenceTemporariesIn: aBlockNode [
-
-	| seq resetStmts |
-	seq := aBlockNode body.
-	seq statements do: [ :s | self ensureInlinedBlockTempsResetIn: s ].
-	seq temporaries isEmpty ifFalse: [
-		resetStmts := (seq temporaryNames collect: [ :tn |
-			               self assign: tn value: (self literalNode: nil) ]) asOrderedCollection.
-		resetStmts addAll: seq statements.
-		seq statements: resetStmts ]
-]
-
 { #category : 'private - naming' }
 LLVMCallCCPlugin >> freshTempName: aPrefix [
 
@@ -495,6 +453,7 @@ LLVMCallCCPlugin >> lowerCallCCMessage: aMessageNode [
 	kName := block arguments first name asSymbol.
 	interval := aMessageNode sourceInterval.
 	transformedCount := transformedCount + 1.
+	self moveConditionalTemporariesToTopOf: body.
 
 	"Case 1: continuation parameter k is never referenced in body"
 	(self containsReferencesTo: kName in: body shadowed: Set new) ifFalse: [
@@ -746,7 +705,7 @@ LLVMCallCCPlugin >> lowerConditionalMessage: msgNode intoResultVar: targetVarOrN
 						  shadowed: shadowedSet
 						  renameMap: renameMap ] ].
 	^ (self
-		   lowerConditionalDispatchOn: (self prepareKFreeNode: msgNode receiver copy using: renameMap)
+		   lowerConditionalDispatchOn: (self renameVariablesIn: msgNode receiver copy using: renameMap)
 		   message: msgNode
 		   intoResultVar: targetVarOrNil
 		   shadowed: shadowedSet
@@ -769,7 +728,7 @@ LLVMCallCCPlugin >> lowerExpressions: exprList at: idx collected: valNodes shado
 
 	hasKHere ifFalse: [
 		| cleanExpr tmp out |
-		cleanExpr := self prepareKFreeNode: expr copy using: renameMap.
+		cleanExpr := self renameVariablesIn: expr copy using: renameMap.
 		(hasKLater not or: [ cleanExpr isLiteralNode ]) ifTrue: [
 			^ self
 				  lowerExpressions: exprList
@@ -893,7 +852,7 @@ LLVMCallCCPlugin >> lowerKStatement: stmt intoResultVar: targetVarOrNil shadowed
 			(self containsReferencesTo: activeKName in: rawArg shadowed: shadowedSet)
 				ifFalse: [
 					| cleanArg |
-					cleanArg := self prepareKFreeNode: rawArg copy using: renameMap.
+					cleanArg := self renameVariablesIn: rawArg copy using: renameMap.
 					^ OrderedCollection
 						  with: (self assign: activeResVar value: cleanArg)
 						  with: (self assign: activeDoneVar value: (self literalNode: true)) ]
@@ -979,6 +938,10 @@ LLVMCallCCPlugin >> lowerLoopMessage: msgNode intoResultVar: targetVarOrNil shad
 
 	| sel |
 	sel := msgNode selector.
+	msgNode isInlined ifFalse: [
+		"Opal makes a closure of this loop body, with a new activation in each iteration"
+		msgNode arguments do: [ :arg |
+			arg isBlock ifTrue: [ self moveConditionalTemporariesToTopOf: arg body ] ] ].
 	(#( #whileTrue #whileFalse #whileTrue: #whileFalse: ) includes: sel)
 		ifTrue: [
 			^ self
@@ -1063,7 +1026,7 @@ LLVMCallCCPlugin >> lowerStatements: stmts from: startIndex intoResultVar: targe
 		(self containsReferencesTo: activeKName in: stmt shadowed: shadowedSet)
 			ifFalse: [
 				| cleanStmt |
-				cleanStmt := self prepareKFreeNode: stmt copy using: renameMap.
+				cleanStmt := self renameVariablesIn: stmt copy using: renameMap.
 				cleanStmt isReturn
 					ifTrue: [
 						result add: cleanStmt.
@@ -1274,7 +1237,7 @@ LLVMCallCCPlugin >> lowerUnusedCallCCBody: aSequenceNode interval: anInterval [
 	(aSequenceNode temporaries isEmpty and: [
 		 aSequenceNode statements size = 1 and: [
 			 aSequenceNode statements first isReturn not ] ]) ifTrue: [
-		^ self prepareKFreeNode: aSequenceNode statements first copy using: Dictionary new ].
+		^ self renameVariablesIn: aSequenceNode statements first copy using: Dictionary new ].
 
 	renameMap := Dictionary new.
 	localTemps := OrderedCollection new.
@@ -1286,7 +1249,7 @@ LLVMCallCCPlugin >> lowerUnusedCallCCBody: aSequenceNode interval: anInterval [
 		renameMap at: tn asSymbol put: fresh.
 		stmts add: (self assign: fresh value: (self literalNode: nil)) ].
 	aSequenceNode statements do: [ :s |
-		stmts add: (self prepareKFreeNode: s copy using: renameMap) ].
+		stmts add: (self renameVariablesIn: s copy using: renameMap) ].
 	wrapper := self
 		           message: (self literalNode: true)
 		           selector: #ifTrue:
@@ -1316,7 +1279,7 @@ LLVMCallCCPlugin >> lowerWhileLoopMessage: msgNode intoResultVar: targetVarOrNil
 		 and: [ condRaw body temporaries isEmpty and: [ condRaw body statements size = 1 ] ])
 		ifTrue: [
 			| cleanCond checkExpr |
-			cleanCond := self prepareKFreeNode: condRaw body statements first copy using: renameMap.
+			cleanCond := self renameVariablesIn: condRaw body statements first copy using: renameMap.
 			checkExpr := wantTrue
 				             ifTrue: [ cleanCond ]
 				             ifFalse: [ self negateBooleanExpr: cleanCond ].
@@ -1371,46 +1334,6 @@ LLVMCallCCPlugin >> negateBooleanExpr: anExprNode [
 		  arguments: {
 				  self blockNode: (self sequenceNode: { self literalNode: false }).
 				  self blockNode: (self sequenceNode: { self literalNode: true }) }
-]
-
-{ #category : 'private - lowering' }
-LLVMCallCCPlugin >> prepareKFreeNode: aNode using: renameDict [
-
-	self renameVariablesIn: aNode using: renameDict.
-	self ensureInlinedBlockTempsResetIn: aNode.
-	^ aNode
-]
-
-{ #category : 'private - naming' }
-LLVMCallCCPlugin >> renameVariablesIn: aNode using: renameDict [
-
-	(aNode isNil or: [ renameDict isEmpty ]) ifTrue: [ ^ aNode ].
-	aNode isVariable ifTrue: [
-		renameDict at: aNode name asSymbol ifPresent: [ :newName |
-			aNode name: newName ].
-		^ aNode ].
-	aNode isBlock ifTrue: [
-		| inner |
-		inner := renameDict copy.
-		aNode arguments do: [ :arg | inner removeKey: arg name asSymbol ifAbsent: [  ] ].
-		aNode body temporaries do: [ :tmp | inner removeKey: tmp name asSymbol ifAbsent: [  ] ].
-		inner isEmpty ifFalse: [
-			aNode body statements do: [ :s | self renameVariablesIn: s using: inner ] ].
-		^ aNode ].
-	aNode isSequence ifTrue: [
-		| inner |
-		inner := renameDict copy.
-		aNode temporaries do: [ :tmp | inner removeKey: tmp name asSymbol ifAbsent: [  ] ].
-		inner isEmpty ifFalse: [
-			aNode statements do: [ :s | self renameVariablesIn: s using: inner ] ].
-		^ aNode ].
-	aNode isCascade ifTrue: [
-		self renameVariablesIn: aNode receiver using: renameDict.
-		aNode messages do: [ :m |
-			m arguments do: [ :arg | self renameVariablesIn: arg using: renameDict ] ].
-		^ aNode ].
-	aNode children do: [ :child | self renameVariablesIn: child using: renameDict ].
-	^ aNode
 ]
 
 { #category : 'private - lowering' }
@@ -1510,4 +1433,15 @@ LLVMCallCCPlugin >> transformNodeBottomUp: aNode [
 			(aNode statements collect: [ :s | self transformNodeBottomUp: s ]) asOrderedCollection.
 		^ aNode ].
 	^ aNode
+]
+
+{ #category : 'private - lowering' }
+LLVMCallCCPlugin >> moveConditionalTemporariesToTopOf: aSequenceNode [
+	"Once aSequenceNode runs without an activation of its own, the temporaries of its conditional blocks must still start as nil once for each run, and not each time a loop in the body enters the block"
+
+	| names |
+	names := self hoistConditionalTemporariesIn: aSequenceNode naming: [ :name | self freshTempName: name ].
+	names isEmpty ifFalse: [
+		aSequenceNode temporaries:
+			aSequenceNode temporaries , (names collect: [ :name | self varNode: name ]) ]
 ]

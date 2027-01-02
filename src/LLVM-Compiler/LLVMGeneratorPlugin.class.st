@@ -531,30 +531,3 @@ LLVMGeneratorPlugin >> failUnsupportedYieldOn: aNode [
 		on: aNode.
 	^ 0
 ]
-
-{ #category : 'private - naming' }
-LLVMGeneratorPlugin >> renameVariablesIn: aNode using: renameDict [
-
-	(aNode isNil or: [ renameDict isEmpty ]) ifTrue: [ ^ aNode ].
-	aNode isVariable ifTrue: [
-		renameDict at: aNode name asSymbol ifPresent: [ :newName |
-			aNode name: newName ].
-		^ aNode ].
-	aNode isBlock ifTrue: [
-		| inner |
-		inner := renameDict copy.
-		aNode arguments do: [ :arg | inner removeKey: arg name asSymbol ifAbsent: [ ] ].
-		aNode body temporaries do: [ :tmp | inner removeKey: tmp name asSymbol ifAbsent: [ ] ].
-		inner isEmpty ifFalse: [
-			aNode body statements do: [ :s | self renameVariablesIn: s using: inner ] ].
-		^ aNode ].
-	aNode isSequence ifTrue: [
-		| inner |
-		inner := renameDict copy.
-		aNode temporaries do: [ :tmp | inner removeKey: tmp name asSymbol ifAbsent: [ ] ].
-		inner isEmpty ifFalse: [
-			aNode statements do: [ :s | self renameVariablesIn: s using: inner ] ].
-		^ aNode ].
-	aNode children do: [ :child | self renameVariablesIn: child using: renameDict ].
-	^ aNode
-]
