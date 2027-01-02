@@ -133,6 +133,12 @@ LLVMCoroutinePictureTest >> testControlMovesBetweenLanes [
 ]
 
 { #category : 'tests - events' }
+LLVMCoroutinePictureTest >> testEmptyLineIsNoEvent [
+
+	self assert: (self pictureOf: #( 'main: a' '' 'main: b' )) events size equals: 2
+]
+
+{ #category : 'tests - events' }
 LLVMCoroutinePictureTest >> testEventsAreWhoAndWhat [
 
 	self
