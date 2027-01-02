@@ -137,6 +137,33 @@ LLVMIRBuilder >> coroAllocaGet: allocaToken [
 ]
 
 { #category : 'coroutines - async' }
+LLVMIRBuilder >> coroAsyncContextAlloc: aGlobal with: pointerValue [
+	"Emit `@llvm.coro.async.context.alloc`: an async context for the coroutine of a function pointer struct. Internal: no
+	pass of LLVM lowers it and llc refuses it, so it needs a pass of its user. The meaning of pointerValue is up to that pass."
+
+	self
+		coroCheckFunctionPointer: aGlobal;
+		coroCheckPointer: pointerValue for: 'llvm.coro.async.context.alloc'.
+	^ self
+		  callIntrinsic: 'llvm.coro.async.context.alloc'
+		  returnType: LLVMType ptr
+		  paramTypes: {
+				  LLVMType ptr.
+				  LLVMType ptr }
+		  args: {
+				  aGlobal.
+				  pointerValue }
+		  name: 'context'
+]
+
+{ #category : 'coroutines - async' }
+LLVMIRBuilder >> coroAsyncContextDealloc: contextValue [
+	"Emit `@llvm.coro.async.context.dealloc` for a context of coroAsyncContextAlloc:with:. Internal like that one."
+
+	^ self coroVoidIntrinsic: 'llvm.coro.async.context.dealloc' pointer: contextValue
+]
+
+{ #category : 'coroutines - async' }
 LLVMIRBuilder >> coroAsyncResume [
 	"Emit `@llvm.coro.async.resume`: the address of the function that continues after the next
 	coroSuspendAsync:projection:tailCall:args:resumedWith:contextIndex:. Hand it to the one who shall call it."
@@ -145,6 +172,26 @@ LLVMIRBuilder >> coroAsyncResume [
 	name := 'llvm.coro.async.resume'.
 	self coroCheckIn: #( 'llvm.coro.id.async' ) for: name.
 	^ self callIntrinsic: name returnType: LLVMType ptr paramTypes: {  } args: {  } name: 'resume'
+]
+
+{ #category : 'coroutines - async' }
+LLVMIRBuilder >> coroAsyncSizeReplace: aGlobal from: anotherGlobal [
+	"Emit `@llvm.coro.async.size.replace`: CoroCleanup copies the context size of the second function pointer struct, which
+	is final only then, into the first. For a struct that stands for a coroutine through another function."
+
+	self
+		coroCheckFunctionPointer: aGlobal;
+		coroCheckFunctionPointer: anotherGlobal.
+	^ self
+		  callIntrinsic: 'llvm.coro.async.size.replace'
+		  returnType: LLVMType void
+		  paramTypes: {
+				  LLVMType ptr.
+				  LLVMType ptr }
+		  args: {
+				  aGlobal.
+				  anotherGlobal }
+		  name: ''
 ]
 
 { #category : 'private - coroutines' }
@@ -284,6 +331,14 @@ LLVMIRBuilder >> coroCheckBoolean: aValue for: aName [
 
 	(aValue == true or: [ aValue == false ]) ifFalse: [
 		self error: 'The flag of ' , aName , ' must be true or false, got ' , aValue printString ]
+]
+
+{ #category : 'private - coroutines' }
+LLVMIRBuilder >> coroCheckFunctionPointer: aGlobal [
+	"LLVM casts it to a constant struct without a check."
+
+	(self currentModule definesAsyncFunctionPointer: aGlobal) ifFalse: [
+		self error: 'The function pointer ' , aGlobal typedOperand , ' must come from addAsyncFunctionPointerNamed:for:contextSize:' ]
 ]
 
 { #category : 'private - coroutines' }
@@ -637,8 +692,7 @@ LLVMIRBuilder >> coroIdAsync: contextValue align: alignInteger functionPointer: 
 		self error: 'The async context must be an argument of function ' , self currentFunction name , ', got ' , contextValue typedOperand ].
 	(bytesInteger isInteger and: [ bytesInteger >= 0 ]) ifFalse: [
 		self error: 'The size of the async context must be 0 or more, got ' , bytesInteger printString ].
-	(self currentModule definesAsyncFunctionPointer: aGlobal) ifFalse: [
-		self error: 'The function pointer ' , aGlobal typedOperand , ' must come from addAsyncFunctionPointerNamed:for:contextSize:' ].
+	self coroCheckFunctionPointer: aGlobal.
 	self currentFunction returnType isVoid ifFalse: [
 		self error: 'Function ' , self currentFunction name , ' must return void, and not ' , self currentFunction returnType irString ].
 	id := self

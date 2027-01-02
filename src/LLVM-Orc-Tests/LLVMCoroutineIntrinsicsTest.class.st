@@ -203,6 +203,28 @@ LLVMCoroutineIntrinsicsTest >> testCoroAllocaInTheCoroutine [
 	self should: [ builder coroAllocaFree: id ] refuseWith: 'llvm.coro.alloca.free needs the token of llvm.coro.alloca.alloc'
 ]
 
+{ #category : 'tests - async' }
+LLVMCoroutineIntrinsicsTest >> testCoroAsyncContextAndSize [
+
+	| pointer other context |
+	pointer := module addAsyncFunctionPointerNamed: 'f.pointer' for: function contextSize: 16.
+	other := module addAsyncFunctionPointerNamed: 'g.pointer' for: function contextSize: 32.
+	context := builder coroAsyncContextAlloc: pointer with: (function argumentAt: 1).
+	self assert: context type equals: LLVMType ptr.
+	self assertLast: '%context.0 = call ptr @llvm.coro.async.context.alloc(ptr @f.pointer, ptr %a)'.
+	self assertDeclared: 'declare ptr @llvm.coro.async.context.alloc(ptr, ptr)'.
+	builder coroAsyncContextDealloc: context.
+	self assertLast: 'call void @llvm.coro.async.context.dealloc(ptr %context.0)'.
+	self assertDeclared: 'declare void @llvm.coro.async.context.dealloc(ptr)'.
+	builder coroAsyncSizeReplace: pointer from: other.
+	self assertLast: 'call void @llvm.coro.async.size.replace(ptr @f.pointer, ptr @g.pointer)'.
+	self assertDeclared: 'declare void @llvm.coro.async.size.replace(ptr, ptr)'.
+	self should: [ builder coroAsyncContextAlloc: context with: context ] refuseWith: 'addAsyncFunctionPointerNamed:for:contextSize:'.
+	self should: [ builder coroAsyncContextAlloc: pointer with: nil ] refuseWith: 'needs a ptr, got nil'.
+	self should: [ builder coroAsyncContextDealloc: nil ] refuseWith: 'needs a ptr, got nil'.
+	self should: [ builder coroAsyncSizeReplace: pointer from: context ] refuseWith: 'addAsyncFunctionPointerNamed:for:contextSize:'
+]
+
 { #category : 'tests - switched-resume' }
 LLVMCoroutineIntrinsicsTest >> testCoroAwaitSuspend [
 
