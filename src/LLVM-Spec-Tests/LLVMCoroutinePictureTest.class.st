@@ -385,6 +385,15 @@ LLVMCoroutinePictureTest >> testMovesBetweenLanes [
 	self assert: (self pictureOf: #(  )) moves isEmpty
 ]
 
+{ #category : 'tests - inspector' }
+LLVMCoroutinePictureTest >> testOldPicturesAreFreedWithoutCairo [
+	"While a test does without cairo, the image can finalize a surface of an earlier test, with a callout."
+
+	| library |
+	library := CairoLibrary uniqueInstance.
+	self withoutCairoDo: [ self assert: AthensCairoSurface ffiLibrary asFFILibrary identicalTo: library ]
+]
+
 { #category : 'tests - modules' }
 LLVMCoroutinePictureTest >> testPictureLeavesNoFiles [
 	"Looks at the toolchains of this image, because others may work in the same directory for temporary files."
@@ -575,10 +584,10 @@ LLVMCoroutinePictureTest >> testTitleStandsApartFromTheLanes [
 LLVMCoroutinePictureTest >> withoutCairoDo: aBlock [
 	"The library object that the drawing asks for the name of the file does not find one."
 
-	| old |
-	old := CairoLibrary instVarNamed: #uniqueInstance.
-	CairoLibrary instVarNamed: #uniqueInstance put: Object new.
-	^ aBlock ensure: [ CairoLibrary instVarNamed: #uniqueInstance put: old ]
+	| library |
+	library := CairoLibrary uniqueInstance.
+	CairoLibrary instVarNamed: #uniqueInstance put: (LLVMMissingCairo insteadOf: library).
+	^ aBlock ensure: [ CairoLibrary instVarNamed: #uniqueInstance put: library ]
 ]
 
 { #category : 'helpers' }
