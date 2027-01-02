@@ -199,6 +199,16 @@ LLVMCoroutineIntrinsicsTest >> testAddAttributeKeepsTheOthersAndAddsOnce [
 ]
 
 { #category : 'tests - types' }
+LLVMCoroutineIntrinsicsTest >> testAlignmentOfAPromiseIsAPositiveI32 [
+	"LLVM computes the distance between the handle and the promise with a sign. 2 ** 31 would be a negative one."
+
+	| largest |
+	largest := 1 bitShift: 30.
+	self assertAlignmentIn: [ :align | builder coroPromise: (function argumentAt: 1) align: align ] isAtMost: largest.
+	self assertAlignmentIn: [ :align | builder coroHandleFromPromise: (function argumentAt: 1) align: align ] isAtMost: largest
+]
+
+{ #category : 'tests - types' }
 LLVMCoroutineIntrinsicsTest >> testAlignmentsFitIntoAnI32 [
 	"LLVM reads 2 ** 32 as 0 and says nothing. An alignment has no sign, so 2 ** 31 is right."
 

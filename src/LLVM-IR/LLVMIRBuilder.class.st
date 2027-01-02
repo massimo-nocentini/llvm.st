@@ -351,11 +351,15 @@ LLVMIRBuilder >> coroCallingConvOf: aGlobal [
 LLVMIRBuilder >> coroCheckAlign: anInteger orZero: aBoolean [
 	"LLVM reads only the lower 32 bits, without an error."
 
-	| largest |
+	self coroCheckAlign: anInteger orZero: aBoolean upTo: (1 bitShift: 31)
+]
+
+{ #category : 'private - coroutines' }
+LLVMIRBuilder >> coroCheckAlign: anInteger orZero: aBoolean upTo: largest [
+
 	((anInteger isInteger and: [ anInteger > 0 and: [ anInteger isPowerOfTwo ] ]) or: [ aBoolean and: [ anInteger = 0 ] ]) ifFalse: [
 		self error: 'Coroutine alignment must be ' , (aBoolean ifTrue: [ '0 or ' ] ifFalse: [ '' ]) , 'a power of two, got '
 			, anInteger printString ].
-	largest := 1 bitShift: 31.
 	anInteger > largest ifTrue: [
 		self error: 'Coroutine alignment must be at most ' , largest printString , ', got ' , anInteger printString ]
 ]
@@ -905,10 +909,11 @@ LLVMIRBuilder >> coroPromise: handleValue align: alignInteger [
 
 { #category : 'private - coroutines' }
 LLVMIRBuilder >> coroPromise: pointerValue align: alignInteger from: aBoolean name: aName [
+	"LLVM computes the distance between the two with a sign, so the largest power of two is 2 ** 30."
 
 	self
 		coroCheckPointer: pointerValue for: 'llvm.coro.promise';
-		coroCheckAlign: alignInteger orZero: false.
+		coroCheckAlign: alignInteger orZero: false upTo: (1 bitShift: 30).
 	^ self
 		  callIntrinsic: 'llvm.coro.promise'
 		  returnType: LLVMType ptr
