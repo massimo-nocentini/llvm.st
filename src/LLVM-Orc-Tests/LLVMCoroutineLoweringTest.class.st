@@ -193,6 +193,12 @@ LLVMCoroutineLoweringTest >> outputWithPasses: passes [
 	^ ' ' join: (directory / 'output.txt') contents lines
 ]
 
+{ #category : 'helpers - running' }
+LLVMCoroutineLoweringTest >> pointerSize [
+
+	^ 8
+]
+
 { #category : 'helpers - modules' }
 LLVMCoroutineLoweringTest >> print: aStringOrValue on: aBuilder [
 	"Emit a printf of a text or an i32."
@@ -498,7 +504,7 @@ LLVMCoroutineLoweringTest >> testFrameAlignment [
 			ret: handle ].
 	self defineMain: [ :b | b coroResume: (b call: 'aligned' returnType: LLVMType ptr args: {  }) ].
 	"Optimized, LLVM keeps the constant out of the frame."
-	self assertOutput: '64 42' optimized: '8 42'
+	self assertOutput: '64 42' optimized: self pointerSize printString , ' 42'
 ]
 
 { #category : 'tests - elision' }
@@ -710,7 +716,12 @@ LLVMCoroutineLoweringTest >> testRetconGeneratorRuns [
 			          paramTypes: types
 			          args: { buffer. LLVMValue i1: true. LLVMValue i32: 0 }.
 		self print: (b zext: (b icmp: #eq lhs: (b extractValue: answer index: 0) rhs: LLVMValue nullPtr) to: LLVMType i32) on: b ].
-	self assertOutput: 'alloc alloc 1 11 111 unwind free free 1'
+	"With small pointers the frame can fit into the buffer, and only the alloca is allocated."
+	self
+		assertOutput: (self pointerSize = 8
+				 ifTrue: [ 'alloc alloc 1 11 111 unwind free free 1' ]
+				 ifFalse: [ 'alloc 1 11 111 unwind free 1' ])
+		optimized: 'alloc alloc 1 11 111 unwind free free 1'
 ]
 
 { #category : 'tests - returned continuation' }
