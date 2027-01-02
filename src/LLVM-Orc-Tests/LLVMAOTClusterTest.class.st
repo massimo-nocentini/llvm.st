@@ -15,7 +15,9 @@ Class {
 LLVMAOTClusterTest >> setUp [
 
 	super setUp.
-	helperClass := (Object << #LLVMAOTClusterTestHelper package: 'LLVM-Orc-Tests-Temp') install
+	helperClass := (Object << #LLVMAOTClusterTestHelper
+		                slots: #( #first #second );
+		                package: 'LLVM-Orc-Tests-Temp') install
 ]
 
 { #category : 'running' }
@@ -247,4 +249,24 @@ LLVMAOTClusterTest >> testAMergedIntrinsicDependsOnTheMethodsOfBothClasses [
 		SmallFloat64 compile: row fourth.
 		self deny: ((self irCalling: row first) includesSubstring: row second) ] ensure: [
 			SmallFloat64 removeSelector: selector ] ]
+]
+
+{ #category : 'tests' }
+LLVMAOTClusterTest >> testReadingAnInstanceVariableThroughAQuickMethod [
+	"The getter loads the slot behind the header. It is not merged for a class without such a slot."
+
+	| callee caller ir lines |
+	helperClass compile: 'second ^ second'.
+	ir := self irCalling: 'next: x ^ self second'.
+	self assert: (ir includesSubstring: 'call i1 @orc_cluster_1(').
+	lines := ir lines asArray.
+	self assert: ((lines at: (lines indexOf: 'cqp_1_ok:') + 3) endsWith: ', i64 16').
+
+	callee := helperClass >> (helperClass compile: 'next: x ^ x second').
+	caller := helperClass >> (helperClass compile: 'call: x ^ self next: x').
+	ir := self
+		      irOf: caller
+		      calling: callee
+		      calleeSites: (self siteIn: callee to: helperClass >> #second receiver: ByteString).
+	self deny: (ir includesSubstring: '@orc_cluster_')
 ]
