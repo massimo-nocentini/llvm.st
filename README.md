@@ -297,7 +297,7 @@ LLVMXRayExamples openWorkbenchOnDotProductAB.
 
 - `LLVM-Compiler` (`Core`): `LLVMCompiler`, `LLVMPragmaPlugin`, `LLVMInlineSelfPlugin`, `LLVMTailRecursionPlugin`, `LLVMAOTPragmaPlugin`, `LLVMJitPragmaPlugin`, `LLVMAOTEligibility`, `LLVMAOTProfileExporter`, `LLVMAOTProfileAuditor`
 - `LLVM-IR` / `LLVM-AOT` / `LLVM-VMBackend` / `LLVM-Orc` (`default`): pure-Smalltalk LLVM IR builder/printer, Pass 1/2/3 lowering, IR verifier, live ORC JIT engine, Pass 2 PIC telemetry, async background compilation, and persistent disk `ObjectCache`
-- `LLVM-Spec` (`Spec`): `LLVMXRayModel`, `LLVMCompiledMethodIRPresenter`, `LLVMCompiledMethodDiagnosticsPresenter`, `LLVMMicroBenchmarkRunner`, `LLVMWorkbenchPresenter`, `LLVMXRayExamples`
+- `LLVM-Spec` (`Spec`): `LLVMXRayModel`, `LLVMCompiledMethodIRPresenter`, `LLVMCompiledMethodDiagnosticsPresenter`, `LLVMMicroBenchmarkRunner`, `LLVMWorkbenchPresenter`, `LLVMXRayExamples`, `LLVMCoroutinePicture` (the tabs **Coroutines** and **LLVM IR** of an inspected `LLVMModule`)
 - `LLVM-Compiler-Tests`, `LLVM-Orc-Tests`, `LLVM-VMBackend-Tests` (`Tests`) and `LLVM-Spec-Tests` (`SpecTests`)
 - `default`: `Core`, `IR`, `AOT`, `VMBackend`, `Orc`, and `Tests` (load `'Spec'` and `'SpecTests'` for UI tools)
 
