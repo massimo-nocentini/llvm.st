@@ -73,6 +73,18 @@ LLVMToolchainTest >> testLowersAModule [
 ]
 
 { #category : 'tests - finding' }
+LLVMToolchainTest >> testMissingLinkerIsReportedForAProgram [
+
+	self withTools: #( 'opt' ) do: [
+		self assert: toolchain missingToolsToRun equals: 'opt/llc not available on PATH: no llc' ].
+	self withTools: #( 'opt' 'llc' ) do: [
+		self assert: toolchain missingTools isNil.
+		self assert: toolchain missingToolsToRun equals: 'opt/llc not available on PATH: no cc' ].
+	#( 'clang' 'cc' ) do: [ :each |
+		self withTools: { 'opt'. 'llc'. each } do: [ self assert: toolchain missingToolsToRun isNil ] ]
+]
+
+{ #category : 'tests - finding' }
 LLVMToolchainTest >> testMissingToolIsReported [
 
 	#( #( ) 'opt' #( 'opt' ) 'llc' #( 'llc' ) 'opt' ) pairsDo: [ :present :missing |
@@ -104,7 +116,7 @@ LLVMToolchainTest >> testRunWithoutTheTool [
 LLVMToolchainTest >> testRunsAProgram [
 
 	| module |
-	self skipWithout: toolchain missingTools.
+	self skipWithout: toolchain missingToolsToRun.
 	module := self programDoing: [ :b |
 		          b
 			          printLine: 'main: %d' with: { LLVMValue i32: 42 };

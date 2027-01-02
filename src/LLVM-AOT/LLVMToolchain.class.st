@@ -63,13 +63,27 @@ LLVMToolchain >> lower: aModule passes: passes [
 	^ (directory / 'lowered.ll') contents
 ]
 
-{ #category : 'testing' }
-LLVMToolchain >> missingTools [
-	"A text that names the first tool that this machine does not have, or nil."
+{ #category : 'private' }
+LLVMToolchain >> missingToolIn: toolNames [
+	"A text that names the first that this machine does not have, or nil."
 
-	#( 'opt' 'llc' ) do: [ :each |
+	toolNames do: [ :each |
 		(self class toolNamed: each) ifNil: [ ^ 'opt/llc not available on PATH: no ' , each ] ].
 	^ nil
+]
+
+{ #category : 'testing' }
+LLVMToolchain >> missingTools [
+	"A text that names the first tool that this machine does not have to lower a module, or nil."
+
+	^ self missingToolIn: #( 'opt' 'llc' )
+]
+
+{ #category : 'testing' }
+LLVMToolchain >> missingToolsToRun [
+	"As missingTools, with the linker that outputOf:passes: needs too."
+
+	^ self missingToolIn: { 'opt'. 'llc'. self linkerName }
 ]
 
 { #category : 'running' }
