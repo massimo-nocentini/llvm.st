@@ -199,18 +199,9 @@ LLVMCoroutineLoweringTest >> pointerSize [
 LLVMCoroutineLoweringTest >> print: aStringOrValue on: aBuilder [
 	"Emit a printf of a text or an i32."
 
-	| isText name text |
-	isText := aStringOrValue isString.
-	text := isText ifTrue: [ aStringOrValue ] ifFalse: [ '%d' ].
-	name := 'text.' , (isText ifTrue: [ text select: #isAlphaNumeric ] ifFalse: [ 'i32' ]).
-	module
-		addRawGlobalLine: '@' , name , ' = private constant [' , (text size + 2) asString , ' x i8] c"' , text , '\0A\00"';
-		declareVariadicFunction: 'printf' returnType: LLVMType i32 paramTypes: { LLVMType ptr }.
-	aBuilder
-		callVariadic: 'printf'
-		fixedParamTypes: { LLVMType ptr }
-		returnType: LLVMType i32
-		args: { LLVMValue global: name type: LLVMType ptr } , (isText ifTrue: [ {  } ] ifFalse: [ { aStringOrValue } ])
+	aStringOrValue isString
+		ifTrue: [ aBuilder printLine: aStringOrValue with: {  } ]
+		ifFalse: [ aBuilder printLine: '%d' with: { aStringOrValue } ]
 ]
 
 { #category : 'helpers - tools' }
