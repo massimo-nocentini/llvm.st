@@ -28,3 +28,11 @@ LLVMModule >> inspectionCoroutines: aBuilder [
 				   yourself);
 		  yourself
 ]
+
+{ #category : '*LLVM-Spec' }
+LLVMModule >> inspectionCoroutinesContext: aContext [
+	"Only a program with coroutines can be drawn."
+
+	aContext active: ((self functions anySatisfy: [ :each | each name = 'main' ]) and: [
+			 self functions anySatisfy: [ :each | each hasAttribute: 'presplitcoroutine' ] ])
+]

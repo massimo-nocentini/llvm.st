@@ -279,6 +279,30 @@ LLVMCoroutinePictureTest >> testSavePng [
 			 (0 to: form height - 1) anySatisfy: [ :y | (form colorAt: x @ y) ~= Color white ] ]) ] ensure: [ file ensureDelete ]
 ]
 
+{ #category : 'tests - inspector' }
+LLVMCoroutinePictureTest >> testTabOnlyForAProgramWithCoroutines [
+	"It needs a main function and a coroutine."
+
+	| program hasTab |
+	hasTab := [ :module |
+	          | context |
+	          context := StInspectionContext new.
+	          module inspectionCoroutinesContext: context.
+	          context isActive ].
+	program := self numbersProgram.
+	self assert: (hasTab value: program).
+	program := LLVMModule named: 'plain'.
+	program defineFunction: 'main' returnType: LLVMType i32 paramTypes: {  } do: [ :b | b ret: (LLVMValue i32: 0) ].
+	self deny: (hasTab value: program).
+	program := LLVMModule named: 'library'.
+	program defineFunction: 'numbers' returnType: LLVMType ptr paramTypes: {  } do: [ :b |
+		(LLVMCoroutine on: b)
+			beginAllocatingWith: 'malloc' sizeType: LLVMType i64;
+			finalSuspend;
+			endFreeingWith: 'free' ].
+	self deny: (hasTab value: program)
+]
+
 { #category : 'tests - picture' }
 LLVMCoroutinePictureTest >> testTimeGoesDown [
 
