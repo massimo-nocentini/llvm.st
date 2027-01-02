@@ -701,30 +701,6 @@ LLVMAOTProfileCompiler >> extractQuotedStringAfter: prefixString inLine: aLineSt
 	^ trimmed copyFrom: start to: end - 1
 ]
 
-{ #category : 'private - helpers' }
-LLVMAOTProfileCompiler >> extractSymbolTokenFromLine: aLineString [
-	"Extract the leading `@name` or `@""quoted""` global/function symbol token from an LLVM IR declaration line."
-
-	| n atPos i ch |
-	n := aLineString size.
-	atPos := aLineString indexOf: $@.
-	atPos = 0 ifTrue: [ ^ nil ].
-	(atPos < n and: [ (aLineString at: atPos + 1) = $" ]) ifTrue: [
-		i := atPos + 2.
-		[ i <= n ] whileTrue: [
-			ch := aLineString at: i.
-			ch = $" ifTrue: [ ^ aLineString copyFrom: atPos to: i ].
-			(ch = $\ and: [ i < n ]) ifTrue: [ i := i + 1 ].
-			i := i + 1 ].
-		^ aLineString copyFrom: atPos to: n ].
-	i := atPos + 1.
-	[ i <= n and: [
-		ch := aLineString at: i.
-		ch isAlphaNumeric or: [ '$_.-' includes: ch ] ] ] whileTrue: [
-		i := i + 1 ].
-	^ aLineString copyFrom: atPos to: i - 1
-]
-
 { #category : 'initialization' }
 LLVMAOTProfileCompiler >> initialize [
 
@@ -1056,7 +1032,7 @@ LLVMAOTProfileCompiler >> printFunction: anLLVMFunction remappingMetadataWith: i
 LLVMAOTProfileCompiler >> registerUniqueLine: aLineString into: lineCollection seen: seenSet [
 
 	| sym |
-	sym := self extractSymbolTokenFromLine: aLineString.
+	sym := LLVMModule symbolNameInLine: aLineString.
 	sym ifNil: [ ^ self ].
 	(seenSet includes: sym) ifTrue: [ ^ self ].
 	seenSet add: sym.

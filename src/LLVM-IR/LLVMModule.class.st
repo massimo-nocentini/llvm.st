@@ -42,6 +42,22 @@ LLVMModule class >> named: aNameString [
 		  yourself
 ]
 
+{ #category : 'printed lines' }
+LLVMModule class >> symbolNameInLine: aLine [
+	"The name of the first global symbol in a printed line, without its @ and its quotes, or nil."
+
+	| start stop |
+	start := (aLine indexOf: $@) + 1.
+	start = 1 ifTrue: [ ^ nil ].
+	(aLine at: start ifAbsent: [ ^ nil ]) = $" ifTrue: [
+		stop := aLine indexOf: $" startingAt: start + 1.
+		^ aLine copyFrom: start + 1 to: (stop = 0 ifTrue: [ aLine size ] ifFalse: [ stop - 1 ]) ].
+	stop := start.
+	[ stop <= aLine size and: [ (aLine at: stop) isAlphaNumeric or: [ '$_.-' includes: (aLine at: stop) ] ] ]
+		whileTrue: [ stop := stop + 1 ].
+	^ aLine copyFrom: start to: stop - 1
+]
+
 { #category : 'metadata' }
 LLVMModule >> addAotEntryNamed: fnNameString headerOopHex: headerHexString fnv1a64Hex: hashHexString bcLen: bcLenInteger [
 	"Emit the exact `!llvmir.aot.entries` module metadata contract expected by LLVMOrcPlugin."
@@ -704,7 +720,7 @@ LLVMModule >> addRawGlobalLine: aGlobalDeclLine [
 	"Add a printed global of another module. Its name is recorded, so that a later declareExternalGlobal:type:align: does not declare it again."
 
 	| name |
-	name := ((aGlobalDeclLine copyAfter: $@) copyUpTo: $=) trimBoth copyWithout: $".
+	name := self class symbolNameInLine: aGlobalDeclLine.
 	(globalNames includes: name) ifTrue: [ ^ self ].
 	globalNames add: name.
 	globals add: aGlobalDeclLine

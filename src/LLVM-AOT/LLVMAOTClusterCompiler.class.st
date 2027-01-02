@@ -3399,24 +3399,12 @@ LLVMAOTClusterCompiler >> ensureGeneralAotCalleeFunctionFor: calleeMethod [
 		newId := self module ensureMetadataNode: remapped.
 		idMap at: oldId put: newId ].
 
-	subMod globals do: [ :gLine |
-		| gName |
-		gName := self extractDeclOrGlobalName: gLine.
-		(gName notNil and: [
-			 (self module globals anySatisfy: [ :eg | (self extractDeclOrGlobalName: eg) = gName ]) not ])
-			ifTrue: [ self module addRawGlobalLine: gLine ] ].
-
+	subMod globals do: [ :gLine | self module addRawGlobalLine: gLine ].
 	subMod declarations do: [ :dLine |
-		| dName cc |
-		dName := self extractDeclOrGlobalName: dLine.
-		(dName notNil and: [
-			 (self module declarations anySatisfy: [ :ed | (self extractDeclOrGlobalName: ed) = dName ]) not
-			 and: [ (self module functions anySatisfy: [ :ef | ef name = dName ]) not ] ])
-			ifTrue: [
-				cc := (dLine includesSubstring: 'preserve_mostcc ')
-					      ifTrue: [ 'preserve_mostcc' ]
-					      ifFalse: [ nil ].
-				self module addRawDeclarationLine: dLine named: dName callingConv: cc ] ].
+		self module
+			addRawDeclarationLine: dLine
+			named: (LLVMModule symbolNameInLine: dLine)
+			callingConv: ((dLine includesSubstring: 'preserve_mostcc ') ifTrue: [ 'preserve_mostcc' ]) ].
 
 	mainFn := nil.
 	subMod functions do: [ :fn |
@@ -3434,22 +3422,6 @@ LLVMAOTClusterCompiler >> ensureGeneralAotCalleeFunctionFor: calleeMethod [
 		aotCalleeFunctionsByKey at: calleeMethod put: mainFn.
 		self lowering mergeInlinedCalleeSnapshots: subArt inlinedCalleeSnapshots ].
 	^ mainFn
-]
-
-{ #category : 'private - general aot callee' }
-LLVMAOTClusterCompiler >> extractDeclOrGlobalName: aLine [
-
-	| atIdx i n |
-	atIdx := aLine indexOf: $@.
-	atIdx > 0 ifFalse: [ ^ nil ].
-	i := atIdx + 1.
-	n := aLine size.
-	[ i <= n and: [
-		| c |
-		c := aLine at: i.
-		c isAlphaNumeric or: [ '_.$' includes: c ] ] ] whileTrue: [ i := i + 1 ].
-	i > (atIdx + 1) ifFalse: [ ^ nil ].
-	^ aLine copyFrom: atIdx + 1 to: i - 1
 ]
 
 { #category : 'private - general aot callee' }
