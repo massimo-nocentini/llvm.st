@@ -258,11 +258,11 @@ LLVMGenericDispatch class >> buildTraitBitsetFor: aTrait minMaxClassIndex: minMa
 				         ifTrue: [ curTrait users ]
 				         ifFalse: [ #(  ) ].
 			users do: [ :u |
-				(self isTraitObject: u)
-					ifTrue: [ workTraits add: u ]
-					ifFalse: [
-						u isBehavior ifTrue: [
-							u withAllSubclassesDo: [ :sub | matchingBehaviors add: sub ] ] ] ] ] ].
+				"Ask the user as well: the class builder can leave a class in the users after the class lost the trait"
+				(self behavior: u directlyUsesTrait: curTrait) ifTrue: [
+					(self isTraitObject: u)
+						ifTrue: [ workTraits add: u ]
+						ifFalse: [ u withAllSubclassesDo: [ :sub | matchingBehaviors add: sub ] ] ] ] ] ].
 
 	self extraBehaviors do: [ :beh |
 		((matchingBehaviors includes: beh) not and: [

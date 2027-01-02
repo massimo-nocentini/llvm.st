@@ -1922,6 +1922,8 @@ LLVMVMGenericDispatchTest >> testTraitRulesFollowClassChangesWhileTheHierarchyIs
 		 slots: #(  );
 		 package: 'LLVM-Orc-Tests-Temp') install.
 	self assert: changed new dirtyMode equals: #trait.
+	"After a full GC, the compiled code of the stock VM can still find the old traitComposition of a class that was redefined. Then the class builder does not remove the class from the users of the trait."
+	Smalltalk garbageCollect.
 	(base << #LLVMGDTDirtyChanged
 		 slots: #(  );
 		 package: 'LLVM-Orc-Tests-Temp') install.
@@ -1936,4 +1938,24 @@ LLVMVMGenericDispatchTest >> testTraitRulesFollowClassChangesWhileTheHierarchyIs
 	self assert: bitIsSet value.
 	removed removeFromSystem.
 	self deny: bitIsSet value
+]
+
+{ #category : 'tests - traits' }
+LLVMVMGenericDispatchTest >> testTraitUserWithoutTheTraitIsNotInTheBitset [
+	"The users of a trait are only a hint, a class can stay there after it lost the trait"
+
+	| trait user sub other bitset hasBit |
+	trait := self newTempTraitNamed: #LLVMGDTUsersTrait.
+	user := self newTempClassNamed: #LLVMGDTUsersUser superclass: Object traits: trait slots: #(  ).
+	sub := self newTempClassNamed: #LLVMGDTUsersSub superclass: user slots: #(  ).
+	other := self newTempClassNamed: #LLVMGDTUsersOther superclass: Object slots: #(  ).
+	trait users add: other.
+	bitset := LLVMGenericDispatch buildTraitBitsetFor: trait.
+	hasBit := [ :class |
+	          | index |
+	          index := LLVMGenericDispatch classTagForClass: class.
+	          (bitset at: (index bitShift: -3) + 1 ifAbsent: [ 0 ]) anyMask: (1 bitShift: (index bitAnd: 7)) ].
+	self assert: (hasBit value: user).
+	self assert: (hasBit value: sub).
+	self deny: (hasBit value: other)
 ]
