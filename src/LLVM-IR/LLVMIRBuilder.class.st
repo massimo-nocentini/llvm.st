@@ -760,7 +760,9 @@ LLVMIRBuilder >> coroIdRetcon: bufferValue align: alignInteger prototype: protot
 	"Emit `@llvm.coro.id.retcon`, which makes the current function a returned-continuation coroutine, and answer its token.
 	Every suspend returns the function to call next and the yielded values, so the current function must return a ptr or a
 	struct that starts with one. The prototype is a declared function that returns the same and takes the buffer, an integer
-	that is not 0 to unwind, and the values that a resume brings in. A frame that is larger than the buffer is allocated."
+	that is not 0 to unwind, and the values that a resume brings in. A frame that is larger than the buffer is allocated.
+	The buffer is memory of the caller, which gives it to each continuation. An alloca of the coroutine is refused; a pointer
+	into one and a global variable are not, but opt can abort on them with 'Broken module found'."
 
 	^ self
 		  coroIdRetcon: 'llvm.coro.id.retcon'

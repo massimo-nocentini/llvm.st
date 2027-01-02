@@ -564,6 +564,21 @@ LLVMCoroutineIntrinsicsTest >> testCoroIdRetconRefusesAnAllocaAsBuffer [
 		refuseWith: 'The buffer must not be an alloca of the coroutine, got ptr %slot'
 ]
 
+{ #category : 'tests - returned continuation' }
+LLVMCoroutineIntrinsicsTest >> testCoroIdRetconTakesAnyOtherPointerAsBuffer [
+	"Besides an argument, as in the other tests."
+
+	{
+		[ builder load: LLVMType ptr from: (function argumentAt: 1) align: 8 ].
+		[ builder gepI8: (function argumentAt: 1) offset: 16 ] } do: [ :pointer |
+		| buffer |
+		module := LLVMModule named: 'coro'.
+		self beginRetconFunctionReturning: LLVMType ptr prototype: LLVMType ptr parameters: { LLVMType ptr. LLVMType i1 }.
+		buffer := pointer value.
+		self idRetconWith: { #buffer -> buffer } asDictionary.
+		self assertLast: '%id.1 = call token @llvm.coro.id.retcon(i32 32, i32 8, ' , buffer typedOperand , ', ptr @proto, ptr @malloc, ptr @free)' ]
+]
+
 { #category : 'tests - async' }
 LLVMCoroutineIntrinsicsTest >> testCoroPrepareAsync [
 
