@@ -839,7 +839,9 @@ LLVMIRBuilder >> coroIdRetcon: aName buffer: bufferValue align: alignInteger pro
 { #category : 'coroutines - returned continuation' }
 LLVMIRBuilder >> coroIdRetconOnce: bufferValue align: alignInteger prototype: prototypeNameOrValue allocator: allocatorNameOrValue deallocator: deallocatorNameOrValue size: bytesInteger [
 	"Emit `@llvm.coro.id.retcon.once`, as coroIdRetcon:align:prototype:allocator:deallocator:size: for a coroutine that
-	suspends exactly once. Its continuation runs to the end, so the prototype returns the final results, or void."
+	suspends exactly once. Its continuation runs to the end, so the prototype returns the final results, or void.
+	Nothing here checks that there is a coroSuspendRetcon:, because the blocks can come in any order. Without one the
+	module passes the verifier, and then opt aborts with 'Broken module found'."
 
 	^ self
 		  coroIdRetcon: 'llvm.coro.id.retcon.once'
