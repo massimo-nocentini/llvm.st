@@ -270,3 +270,22 @@ LLVMAOTClusterTest >> testReadingAnInstanceVariableThroughAQuickMethod [
 		      calleeSites: (self siteIn: callee to: helperClass >> #second receiver: ByteString).
 	self deny: (ir includesSubstring: '@orc_cluster_')
 ]
+
+{ #category : 'tests' }
+LLVMAOTClusterTest >> testQuickMethodsTellWhetherTheyAnswerAScratchObject [
+	"A Point made in a merged callee is not in the heap. It may leave the callee through the return buffer, and nothing that can be it or hold it may leave in another way."
+
+	| ir |
+	ir := self irCalling: 'next: x ^ (x @ x) yourself'.
+	self assert: (ir includesSubstring: '%ret_buf').
+
+	helperClass compile: 'two ^ 2'.
+	helperClass compile: 'ignore: aPoint ^ self two'.
+	ir := self irCalling: 'next: x ^ self ignore: x @ x'.
+	self assert: (ir includesSubstring: 'call i1 @orc_cluster_1(').
+
+	ir := self irCalling: 'next: x ^ (Rectangle origin: x @ x corner: x @ x) origin == x'.
+	self assert: (ir includesSubstring: 'call i1 @orc_cluster_1(').
+	ir := self irCalling: 'next: x ^ (Rectangle origin: x @ x corner: x @ x) origin'.
+	self deny: (ir includesSubstring: '@orc_cluster_1(')
+]
