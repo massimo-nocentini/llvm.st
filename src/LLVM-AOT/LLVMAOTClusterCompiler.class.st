@@ -4,6 +4,8 @@ I compile multi-method Pass 2 PIC clusters into a single `LLVMModule` so LLVM's 
 I support two complementary cluster emission modes under the caller's `speculativeEpoch`:
 1. Transactional acyclic internal cluster functions (`define internal i1 @orc_cluster_<id>(ptr %vm, ptr %out_res, ...)`), specialized per `(calleeMethod, rcvrClassIdx, arg0ClassIdx, arg1ClassIdx)` tuple from V4 Pass 2 PIC telemetry, supporting nested cluster calls (up to depth 3), quick getters (`256..519`), `basicNew` (prim 70 on fixed-size pointer classes) with fresh-scratch ivar stores, `@` / `x` / `y`, `min:` / `max:` / `abs`, arithmetic/comparisons/bitwise ops, collection reads (`at:`, `size`), and caller-level cross-statement virtual `[3 x i64]` `Point` scratch `alloca`s with upfront Eden headroom checks and identity-preserving cold deoptimization materialization;
 2. General looping or mutating `MONO_PURE` AOT-eligible callees lowered as `internal` `i64 @orc_callee_aot_<id>(...)` functions in the same module and invoked via epoch/class/methodCache-guarded direct calls with constant `dpc = 0`.
+
+Limit: a temp that holds a virtual `Point` and is not read again has nil in the frame. The method itself cannot see this, but the debugger, `thisContext` and other processes can.
 "
 Class {
 	#name : 'LLVMAOTClusterCompiler',
@@ -2080,7 +2082,9 @@ LLVMAOTClusterCompiler >> emitTransactionalClusterCallForPlan: plan ins: ins rcv
 	returnsFreshPt
 		ifTrue: [
 			isVirtualRet
-				ifTrue: [ self store: self vmNil toStackAt: surviving + 1 ]
+				ifTrue: [
+					"The Point has no object, so its slot holds nil. Safepoints and bailouts make the object only when the slot is live."
+					self store: self vmNil toStackAt: surviving + 1 ]
 				ifFalse: [
 					b
 						store: (b add: fsBefore and: (LLVMValue i64: 24))
