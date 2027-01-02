@@ -103,3 +103,17 @@ LLVMCoroutinePictureTest >> testTimelineHasALaneForEachWho [
 
 	self assert: (self pictureOf: #( 'main: a' 'squares: b' 'main: c' 'numbers: d' 'squares: e' )) lanes equals: #( 'main' 'squares' 'numbers' )
 ]
+
+{ #category : 'tests - picture' }
+LLVMCoroutinePictureTest >> testTitleIsOnTop [
+	"Over the names of the lanes, with a line that says how to read the picture."
+
+	| canvas title explanation name |
+	canvas := self canvasOf: #( 'main: a' ).
+	title := self labelOf: 'test' in: canvas.
+	explanation := self labelOf: 'Time goes down. An arrow shows where control moves to another lane.' in: canvas.
+	name := self labelOf: 'main' in: canvas.
+	self assert: title encompassingRectangle bottom <= explanation encompassingRectangle top.
+	self assert: explanation encompassingRectangle bottom < name encompassingRectangle top.
+	self assert: title encompassingRectangle left rounded equals: explanation encompassingRectangle left rounded
+]

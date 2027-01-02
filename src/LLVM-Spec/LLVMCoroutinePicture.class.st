@@ -27,6 +27,7 @@ LLVMCoroutinePicture >> canvas [
 	labels := events collect: [ :each | self text: each value model: each ].
 	columns := self columnsFor: names and: labels.
 	canvas := RSCanvas new.
+	canvas addAll: self titles.
 	names do: [ :each | canvas addShape: (each translateTo: (columns at: each model) center x @ (self rowOf: 0)) ].
 	labels withIndexDo: [ :each :i |
 		canvas addShape: (each translateTo: (columns at: each model key) center x @ (self rowOf: i)) ].
@@ -102,4 +103,22 @@ LLVMCoroutinePicture >> text: aString model: anObject [
 		  color: (Color fromHexString: '191919');
 		  model: anObject;
 		  yourself
+]
+
+{ #category : 'drawing' }
+LLVMCoroutinePicture >> titles [
+	"The title and how to read the picture."
+
+	| titleLabel explanation |
+	titleLabel := (self text: title model: nil)
+		              fontSize: 18;
+		              bold;
+		              yourself.
+	explanation := self text: 'Time goes down. An arrow shows where control moves to another lane.' model: nil.
+	explanation color: (Color fromHexString: '666666').
+	titleLabel translateTopLeftTo: 0 @ (self rowOf: -2).
+	explanation translateTopLeftTo: 0 @ (titleLabel encompassingRectangle bottom + 2).
+	^ {
+		  titleLabel.
+		  explanation }
 ]
