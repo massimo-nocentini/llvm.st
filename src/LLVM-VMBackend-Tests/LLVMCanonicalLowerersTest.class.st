@@ -235,40 +235,15 @@ LLVMCanonicalLowerersTest >> phiLabelsIn: line [
 
 { #category : 'helpers' }
 LLVMCanonicalLowerersTest >> stackAfter: lines startingWith: anArray tosInRegister: aBoolean [
-	"Run the 64-bit additions, loads, stores and pointer steps of lines on a stack that holds anArray, top first,
-	 and answer the stack at the tail call."
+	"Run lines on a stack that holds anArray, top first, and answer the stack at the tail call."
 
-	| values memory valueOf bottom |
-	memory := Dictionary new.
-	anArray withIndexDo: [ :each :i | memory at: 100 + i put: each ].
-	bottom := 100 + anArray size.
-	values := Dictionary new.
-	values at: '%sp' put: 101.
-	aBoolean ifTrue: [
-		values at: '%tos' put: anArray first; at: '%sp' put: 102 ].
-	valueOf := [ :token | values at: token ifAbsent: [ token asInteger ] ].
-	lines do: [ :line |
-		| tokens |
-		tokens := line trimBoth splitOn: ' '.
-		tokens := tokens collect: [ :each | each copyWithout: $, ].
-		((line includesSubstring: ' = add i64 ') and: [ tokens size = 6 ]) ifTrue: [
-			values at: tokens first put: (valueOf value: tokens fifth) + (valueOf value: tokens last) ].
-		(line includesSubstring: ' = getelementptr inbounds i64, ptr ') ifTrue: [
-			values at: tokens first put: (valueOf value: (tokens at: 7)) + (valueOf value: tokens last) ].
-		(line includesSubstring: ' = load i64, ptr ') ifTrue: [
-			values at: tokens first put: (memory at: (valueOf value: (tokens at: 6))) ].
-		(line trimLeft beginsWith: 'store i64 ') ifTrue: [
-			(values includesKey: (tokens at: 5)) ifTrue: [
-				memory at: (values at: (tokens at: 5)) put: (valueOf value: tokens third) ] ].
-		(line includesSubstring: 'musttail call') ifTrue: [
-			| arguments rest |
-			arguments := ((line copyAfter: $() copyUpTo: $)) splitOn: ', '.
-			arguments := arguments collect: [ :each | each substrings last ].
-			rest := ((valueOf value: arguments third) to: bottom) collect: [ :i | memory at: i ].
-			^ arguments fifth = 'poison'
-				  ifTrue: [ rest ]
-				  ifFalse: [ { (valueOf value: arguments fifth) } , rest ] ] ].
-	self fail: 'no tail call'
+	| machine stack |
+	machine := self machineWithStack: anArray tosInRegister: aBoolean.
+	machine run: lines.
+	stack := (machine arguments third to: self stackBottom - 8 by: 8) collect: [ :address | machine wordAt: address ].
+	^ machine arguments fifth = #poison
+		  ifTrue: [ stack ]
+		  ifFalse: [ { machine arguments fifth } , stack ]
 ]
 
 { #category : 'helpers' }
