@@ -435,10 +435,13 @@ LLVMCoroutinePictureTest >> testPicturesOfThePatternsDiffer [
 
 { #category : 'tests - modules' }
 LLVMCoroutinePictureTest >> testProgramForAPictureHasLittleTime [
-	"The image waits for the program."
+	"The image waits for the program. Its end is a core dump, and Linux can need a second for each: when other images run
+	the tests of the toolchains, this one waits for theirs."
 
 	| module text |
-	self skipWithoutTools.
+	self
+		timeLimit: 60 seconds;
+		skipWithoutTools.
 	module := LLVMModule named: 'endless'.
 	module defineFunction: 'main' returnType: LLVMType i32 paramTypes: {  } do: [ :b |
 		b while: [ LLVMValue i1: true ] do: [  ].
