@@ -57,6 +57,13 @@ LLVMIRBuilder >> address32: aBoolean [
 	address32 := aBoolean == true
 ]
 
+{ #category : 'private' }
+LLVMIRBuilder >> callVariadicIntrinsic: aName fixedParamTypes: types returnType: aType args: args name: aPrefix [
+
+	self currentModule declareVariadicFunction: aName returnType: aType paramTypes: types.
+	^ self callVariadic: aName fixedParamTypes: types returnType: aType args: args name: aPrefix
+]
+
 { #category : 'coroutines - switched-resume' }
 LLVMIRBuilder >> coroAlign: anIntegerType [
 	"Emit `@llvm.coro.align`: the alignment of the coroutine frame as an i32 or i64, a constant once the coroutine is split."
@@ -241,6 +248,15 @@ LLVMIRBuilder >> coroCheckToken: aValue from: intrinsicNames for: aName [
 			, (aValue ifNil: [ 'nil' ] ifNotNil: [ aValue typedOperand ]) ]
 ]
 
+{ #category : 'private - coroutines' }
+LLVMIRBuilder >> coroCheckValues: values types: types for: aName [
+
+	| list |
+	(values collect: [ :each | each type ] as: Array) = types asArray ifTrue: [ ^ self ].
+	list := [ :collection | '(' , (', ' join: (collection collect: [ :each | each irString ])) , ')' ].
+	self error: aName , ' must yield ' , (list value: types) , ', got ' , (list value: (values collect: [ :each | each type ]))
+]
+
 { #category : 'coroutines - switched-resume' }
 LLVMIRBuilder >> coroDead: frameValue [
 	"Emit `@llvm.coro.dead`: a hint that the frame is not used from here on. With it LLVM can also elide the allocation of a
@@ -307,6 +323,14 @@ LLVMIRBuilder >> coroEnd: handleOrNil unwind: aBoolean resultsToken: aToken [
 				  (LLVMValue i1: aBoolean).
 				  aToken }
 		  name: ''
+]
+
+{ #category : 'private - coroutines' }
+LLVMIRBuilder >> coroFieldsOf: aType [
+	"The types that a result stands for: none for void, the fields of a struct, otherwise the type itself."
+
+	aType isVoid ifTrue: [ ^ {  } ].
+	^ aType isStruct ifTrue: [ aType fieldTypes ] ifFalse: [ { aType } ]
 ]
 
 { #category : 'coroutines - switched-resume' }
@@ -637,6 +661,25 @@ LLVMIRBuilder >> coroSuspend: saveTokenOrNil final: aBoolean [
 				  (saveTokenOrNil ifNil: [ LLVMValue noneToken ]).
 				  (LLVMValue i1: aBoolean) }
 		  name: 'susp'
+]
+
+{ #category : 'coroutines - returned continuation' }
+LLVMIRBuilder >> coroSuspendRetcon: valuesArray [
+	"Emit `@llvm.coro.suspend.retcon`: return the next continuation and the values to the caller. It answers what the resume
+	passes after the buffer: an integer that is not 0 to unwind or, if the prototype takes more, a struct of that and the rest."
+
+	| name resumed type |
+	name := 'llvm.coro.suspend.retcon'.
+	self
+		coroCheckIn: #( 'llvm.coro.id.retcon' 'llvm.coro.id.retcon.once' ) for: name;
+		coroCheckValues: valuesArray types: (self coroFieldsOf: self currentFunction returnType) allButFirst for: name.
+	resumed := self currentFunction coroutinePrototype
+		           ifNil: [ { LLVMType i1 } ]
+		           ifNotNil: [ :prototype | prototype paramTypes allButFirst ].
+	type := resumed size = 1
+		        ifTrue: [ resumed first ]
+		        ifFalse: [ LLVMType struct: resumed ].
+	^ self callVariadicIntrinsic: name , '.' , type intrinsicSuffix fixedParamTypes: {  } returnType: type args: valuesArray name: 'susp'
 ]
 
 { #category : 'private - coroutines' }

@@ -46,6 +46,15 @@ LLVMCoroutineIntrinsicsTest >> beginRetconFunctionReturning: aType prototype: pr
 ]
 
 { #category : 'helpers' }
+LLVMCoroutineIntrinsicsTest >> beginRetconReturning: aType resumedWith: types [
+	"A returned-continuation coroutine whose continuations take the buffer, an i1 and types."
+
+	self beginRetconFunctionReturning: aType prototype: aType parameters: { LLVMType ptr. LLVMType i1 } , types.
+	id := self idRetconWith: Dictionary new.
+	handle := builder coroBegin: id memory: nil
+]
+
+{ #category : 'helpers' }
 LLVMCoroutineIntrinsicsTest >> beginSwitchedCoroutine [
 
 	id := builder coroIdAlign: 0 promise: nil.
@@ -376,6 +385,21 @@ LLVMCoroutineIntrinsicsTest >> testCoroSubfunctionAddress [
 	self assertDeclared: 'declare ptr @llvm.coro.subfn.addr(ptr, i8)'.
 	self should: [ builder coroSubfunctionAddress: argument index: 2 ] refuseWith: 'index must be 0 (resume) or 1 (destroy), got 2'.
 	self should: [ builder coroSubfunctionAddress: nil index: 0 ] refuseWith: 'llvm.coro.subfn.addr needs a ptr, got nil'
+]
+
+{ #category : 'tests - returned continuation' }
+LLVMCoroutineIntrinsicsTest >> testCoroSuspendRetcon [
+
+	| n |
+	self should: [ builder coroSuspendRetcon: {  } ] refuseWith: 'llvm.coro.suspend.retcon needs a llvm.coro.id.retcon'.
+	self beginRetconReturning: (LLVMType struct: { LLVMType ptr. LLVMType i32 }) resumedWith: {  }.
+	n := function argumentAt: 2.
+	self assert: (builder coroSuspendRetcon: { n }) type equals: LLVMType i1.
+	self assertLast: '%susp.2 = call i1 (...) @llvm.coro.suspend.retcon.i1(i32 %n)'.
+	self assertDeclared: 'declare i1 @llvm.coro.suspend.retcon.i1(...)'.
+	self should: [ builder coroSuspendRetcon: {  } ] refuseWith: 'must yield (i32), got ()'.
+	self should: [ builder coroSuspendRetcon: { LLVMValue i64: 1 } ] refuseWith: 'must yield (i32), got (i64)'.
+	self should: [ builder coroSuspend: nil final: false ] refuseWith: 'llvm.coro.suspend needs a llvm.coro.id in'
 ]
 
 { #category : 'tests - types' }
