@@ -1383,6 +1383,7 @@ LLVMPass1WasmHandlerLowerer >> tryLowerTerminatingIntrinsic: name args: args [
 		^ true ].
 	name = 'vm_cmp_branch_or_push' ifTrue: [
 		| cond32 blenI cmpIp isT lT lF |
+		self assertConsistent: hasTos not description: 'vm_cmp_branch_or_push requires flushed stack'.
 		cond32 := args first.
 		blenI := args second asInteger.
 		cmpIp := blenI ~= 1

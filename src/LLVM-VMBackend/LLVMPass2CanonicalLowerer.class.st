@@ -434,6 +434,7 @@ LLVMPass2CanonicalLowerer >> tryLowerOwnTerminatingIntrinsic: name args: args [
 		^ true ].
 	name = 'vm_branch_cond_i1' ifTrue: [
 		| isT lT lF |
+		self assertConsistent: hasTos not description: 'vm_branch_cond_i1 requires flushed stack'.
 		isT := tg next: 'bct'.
 		lT := tg label: 'btake'.
 		lF := tg label: 'bfall'.

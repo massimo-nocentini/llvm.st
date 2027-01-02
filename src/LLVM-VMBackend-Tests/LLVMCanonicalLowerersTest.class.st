@@ -128,6 +128,63 @@ LLVMCanonicalLowerersTest >> stackAfter: lines startingWith: anArray tosInRegist
 ]
 
 { #category : 'tests' }
+LLVMCanonicalLowerersTest >> testCompareWithAValueInTosIsRefused [
+	"The compare and the conditional jump go on with an empty tos register, so a value in it would be lost.
+	 Pass 2 pushes the boolean itself and has no such limit for the compare."
+
+	| module refused |
+	module := LLVMCanonicalModule fromString: 'define dso_local i64 @bc_compare() {
+entry:
+  tail call void @vm_stack_push(i64 5)
+  %r = tail call i64 @vm_cmp_branch_or_push(i32 1, i32 1)
+  ret i64 %r
+}
+define dso_local i64 @bc_jump() {
+entry:
+  tail call void @vm_stack_push(i64 5)
+  %r = tail call i64 @vm_branch_cond_i1(i32 1)
+  ret i64 %r
+}'.
+	refused := {
+		           [
+		           LLVMPass1HandlerLowerer
+			           lowerHandlerNamed: 'h'
+			           function: (module functionNamed: 'bc_compare')
+			           profMap: module profMap
+			           inTos: 0
+			           immVal: 0
+			           opcode: 10
+			           jit: false ].
+		           [
+		           LLVMPass1WasmCompiler new
+			           canonicalModule: module;
+			           initializeCompilerState;
+			           lowerCaseHandlerTag: 'op10'
+			           function: (module functionNamed: 'bc_compare')
+			           inTos: 0
+			           slotSpec: 0 ].
+		           [
+		           LLVMPass2StencilCompiler
+			           lowerStencilNamed: 'x'
+			           function: (module functionNamed: 'bc_jump')
+			           profMap: module profMap
+			           inTos: 0
+			           callingConvention: 'ghccc '
+			           target: 'x86_64'
+			           fixedSlot: nil
+			           fixedFpOff: nil
+			           fixedNargs: nil
+			           flushOnBranch: false
+			           splitColdGeneric: false ] } collect: [ :lowering |
+		           [
+		           lowering value.
+		           false ]
+			           on: Error
+			           do: [ :error | error messageText includesSubstring: 'requires flushed stack' ] ].
+	self assert: refused equals: #( true true true )
+]
+
+{ #category : 'tests' }
 LLVMCanonicalLowerersTest >> testPhisNameTheLastBlockOfASplitPredecessor [
 	"The write barrier and the eden allocation split the block they are in. The phis of the block
 	 after it, those of the canonical function and those for sp and tos, must name the last part."
