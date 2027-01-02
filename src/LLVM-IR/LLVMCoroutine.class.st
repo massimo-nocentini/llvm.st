@@ -269,6 +269,7 @@ LLVMCoroutine >> promise: anLLVMType align: alignInteger [
 	"Emit the alloca of the promise and answer its address. It comes before the message that begins the coroutine."
 
 	id ifNotNil: [ self error: 'The promise must come before the message that begins the coroutine' ].
+	promise ifNotNil: [ self error: 'The coroutine already has a promise' ].
 	promiseAlign := alignInteger.
 	^ promise := builder alloca: anLLVMType name: 'promise' align: alignInteger
 ]

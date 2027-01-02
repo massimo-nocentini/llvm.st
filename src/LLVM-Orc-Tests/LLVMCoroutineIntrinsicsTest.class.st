@@ -727,6 +727,15 @@ LLVMCoroutineIntrinsicsTest >> testHelperRefusesAPromiseThatMallocCannotAlign [
 ]
 
 { #category : 'tests - helper' }
+LLVMCoroutineIntrinsicsTest >> testHelperRefusesASecondPromise [
+
+	| coroutine |
+	coroutine := LLVMCoroutine on: builder.
+	coroutine promise: LLVMType i32 align: 4.
+	self should: [ coroutine promise: LLVMType i32 align: 4 ] refuseWith: 'The coroutine already has a promise'
+]
+
+{ #category : 'tests - helper' }
 LLVMCoroutineIntrinsicsTest >> testHelperRefusesAYieldWithoutPromise [
 
 	| coroutine |
