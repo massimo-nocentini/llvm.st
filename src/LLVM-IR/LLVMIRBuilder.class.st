@@ -414,10 +414,13 @@ LLVMIRBuilder >> coroCheckRetconAllocator: aGlobal [
 
 { #category : 'private - coroutines' }
 LLVMIRBuilder >> coroCheckRetconBuffer: aValue [
-	"The caller resumes the coroutine with the buffer, when the allocas of the coroutine are gone. opt aborts after the split."
+	"The caller resumes the coroutine with the buffer, when the allocas of the coroutine are gone. opt aborts after the split,
+	or gives a wrong program without an error."
 
 	(self coroIsAlloca: aValue) ifTrue: [
-		self error: 'The buffer must not be an alloca of the coroutine, got ' , aValue typedOperand ]
+		self error: 'The buffer must not be an alloca of the coroutine, got ' , aValue typedOperand ].
+	((self currentFunction baseDefinitionOf: aValue) beginsWith: 'alloca ') ifTrue: [
+		self error: 'The buffer must not be in an alloca of the coroutine, got ' , aValue typedOperand ]
 ]
 
 { #category : 'private - coroutines' }
@@ -770,8 +773,9 @@ LLVMIRBuilder >> coroIdRetcon: bufferValue align: alignInteger prototype: protot
 	Every suspend returns the function to call next and the yielded values, so the current function must return a ptr or a
 	struct that starts with one. The prototype is a declared function that returns the same and takes the buffer, an integer
 	that is not 0 to unwind, and the values that a resume brings in. A frame that is larger than the buffer is allocated.
-	The buffer is memory of the caller, which gives it to each continuation. An alloca of the coroutine is refused; a pointer
-	into one and a global variable are not, but opt can abort on them with 'Broken module found'."
+	The buffer is memory of the caller, which gives it to each continuation. An alloca of the coroutine and
+	a getelementptr into one are refused. Nothing checks a pointer that comes from an alloca in another way, such as with a
+	select, or a global variable: opt can abort on them, or give a wrong program without an error."
 
 	^ self
 		  coroIdRetcon: 'llvm.coro.id.retcon'

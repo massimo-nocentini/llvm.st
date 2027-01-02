@@ -607,6 +607,21 @@ LLVMCoroutineIntrinsicsTest >> testCoroIdRetconOnceRefusesAnAllocaAsBuffer [
 ]
 
 { #category : 'tests - returned continuation' }
+LLVMCoroutineIntrinsicsTest >> testCoroIdRetconRefusesAPointerIntoAnAllocaAsBuffer [
+	"At any depth. The type of the struct has a ptr in it, which is not the base."
+
+	| type slot field |
+	type := LLVMType struct: { LLVMType i64. LLVMType ptr. (LLVMType array: LLVMType i8 length: 64) }.
+	self beginRetconFunctionReturning: LLVMType ptr prototype: LLVMType ptr parameters: { LLVMType ptr. LLVMType i1 }.
+	slot := builder alloca: type name: 'slot' align: 8.
+	field := builder gepStruct: type ptr: slot indices: #( 0 2 ).
+	{ field. (builder gepI8: field offset: 8) } do: [ :each |
+		self
+			should: [ self idRetconWith: { #buffer -> each } asDictionary ]
+			refuseWith: 'The buffer must not be in an alloca of the coroutine, got ' , each typedOperand ]
+]
+
+{ #category : 'tests - returned continuation' }
 LLVMCoroutineIntrinsicsTest >> testCoroIdRetconRefusesAnAllocaAsBuffer [
 	"opt aborts on it with 'Broken module found'."
 

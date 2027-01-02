@@ -84,6 +84,22 @@ LLVMFunction >> attributes: anAttributesString [
 	attributes := anAttributesString
 ]
 
+{ #category : 'blocks' }
+LLVMFunction >> baseDefinitionOf: aValue [
+	"The instruction that defines the pointer from which aValue was made with any number of getelementptr, or an empty string
+	when that is no instruction. Without a getelementptr it is definitionOf:."
+
+	| definition index |
+	definition := self definitionOf: aValue.
+	[
+	index := (definition beginsWith: 'getelementptr ')
+		         ifTrue: [ definition findString: ', ptr %' ]
+		         ifFalse: [ 0 ].
+	index > 0 ] whileTrue: [
+		definition := self definitionOfOperand: ((definition allButFirst: index + 5) copyUpTo: $,) ].
+	^ definition
+]
+
 { #category : 'accessing' }
 LLVMFunction >> blocks [
 
@@ -137,8 +153,15 @@ LLVMFunction >> debugSubprogramId: anIntegerOrNil [
 LLVMFunction >> definitionOf: aValue [
 	"The instruction that defines aValue, without the name and the equals sign, or an empty string."
 
+	^ self definitionOfOperand: aValue irOperand
+]
+
+{ #category : 'blocks' }
+LLVMFunction >> definitionOfOperand: aString [
+	"As definitionOf:, for the text of a value, such as '%x'."
+
 	| prefix |
-	prefix := aValue irOperand , ' = '.
+	prefix := aString , ' = '.
 	blocks do: [ :block |
 		block instructions do: [ :each | (each beginsWith: prefix) ifTrue: [ ^ each allButFirst: prefix size ] ] ].
 	^ ''
