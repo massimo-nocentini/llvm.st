@@ -238,6 +238,22 @@ LLVMCoroutineLoweringTest >> tearDown [
 ]
 
 { #category : 'tests - async' }
+LLVMCoroutineLoweringTest >> testAsyncContextAllocIsLeftToOtherPasses [
+
+	| pointer lowered |
+	pointer := module addAsyncFunctionPointerNamed: 'pointer' for: 'f' contextSize: 16.
+	self defineFunction: 'f' returning: LLVMType void parameters: { LLVMType ptr } do: [ :b :function |
+		b
+			coroAsyncContextDealloc: (b coroAsyncContextAlloc: pointer with: (function argumentAt: 1));
+			retVoid ].
+	self run: 'opt' with: '-passes=verify -disable-output ' , (self write: module printIR to: 'input.ll').
+	self run: 'opt' with: '-passes="' , self coroutinePasses , '" -S input.ll -o lowered.ll'.
+	lowered := (directory / 'lowered.ll') contents.
+	self assert: (lowered includesSubstring: '= call ptr @llvm.coro.async.context.alloc(ptr @pointer, ptr %p1)').
+	self assert: (lowered includesSubstring: 'call void @llvm.coro.async.context.dealloc(ptr ')
+]
+
+{ #category : 'tests - async' }
 LLVMCoroutineLoweringTest >> testAsyncCoroutineRuns [
 
 	| pointer worker valueOf |
