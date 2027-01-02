@@ -252,7 +252,7 @@ LLVMAOTProfileAuditorTest >> testDuplicateEntriesStrictTypesAndDerivedFields [
 		self assert: ((auditor drifted first at: 'reason') includesSubstring: 'specializations differ') ].
 
 	"3. Accept integer header_oop, integer fnv1a_64, and unpadded hex fnv1a_64"
-	headerInt := ((cm header bitShift: 3) bitAnd: 16rFFFFFFFFFFFFFFFF) bitOr: 1.
+	headerInt := ((cm header bitShift: 3) bitAnd: 16rFFFFFFFFFFFFFFFF) bitOr: 16r8000000000000001.
 	hashInt := (LLVMCompiler aotEligibilityFor: cm) contentHash.
 	unpaddedHash := '0x' , (hashInt printStringBase: 16) asLowercase.
 	intHeaderJSON := String streamContents: [ :s |

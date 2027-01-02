@@ -1173,7 +1173,7 @@ LLVMAOTProfileExporter >> processMethod: aCompiledMethod [
 		baseSkipped add: aCompiledMethod -> ('; ' join: report reasons).
 		^ self ].
 
-	headerOop := ((aCompiledMethod header bitShift: 3) bitAnd: 16rFFFFFFFFFFFFFFFF) bitOr: 1.
+	headerOop := ((aCompiledMethod header bitShift: 3) bitAnd: 16rFFFFFFFFFFFFFFFF) bitOr: 16r8000000000000001.
 	headerHex := '0x' , (headerOop printStringBase: 16 length: 16 padded: true) asLowercase.
 	bytecodes := ByteArray new: aCompiledMethod endPC - aCompiledMethod initialPC + 1.
 	aCompiledMethod initialPC to: aCompiledMethod endPC do: [ :i |

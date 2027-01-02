@@ -73,6 +73,25 @@ LLVMAOTEligibilityTest >> testContentHashIsDeterministic64BitFNV1a [
 ]
 
 { #category : 'tests' }
+LLVMAOTEligibilityTest >> testContentHashIgnoresTheSignBitOfTheHeader [
+	"Pharo 15 no longer sets the sign bit of the method header (since 2026-11-28). A method must be eligible, and have the same key, with and without it."
+
+	| method twin report twinReport |
+	method := Object newAnonymousSubclass compiler source: 'addOne: x ^ x + 1'; compile.
+	twin := method copy.
+	twin objectAt: 1 put: (method header < 0
+			 ifTrue: [ method header - SmallInteger minVal ]
+			 ifFalse: [ method header + SmallInteger minVal ]).
+	self deny: twin header < 0 equals: method header < 0.
+
+	report := LLVMCompiler aotEligibilityFor: method.
+	twinReport := LLVMCompiler aotEligibilityFor: twin.
+	self assert: report isEligible.
+	self assert: twinReport isEligible.
+	self assert: twinReport contentHash equals: report contentHash
+]
+
+{ #category : 'tests' }
 LLVMAOTEligibilityTest >> testUninitializedInstancePrintsSafely [
 
 	self assert: (LLVMAOTEligibility new printString includesSubstring: 'LLVMAOTEligibility')

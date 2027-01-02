@@ -7,7 +7,7 @@ LLVMCompiler aotEligibilityFor: Integer >> #gcd:.
 ```
 
 My checks mirror `pharo-vm`'s Pass 3 AOT validator:
-- Spur64 SistaV1 pure-Smalltalk method header (`signFlag = true`, `primitive = 0`, 5-byte trailer, consistent bytecode start offset);
+- Spur64 SistaV1 pure-Smalltalk method header (`primitive = 0`, 5-byte trailer, consistent bytecode start offset);
 - bytecode length in `1..1024`;
 - SistaV1 opcode and `extA` / `extB` extension whitelist;
 - static CFG closure and stack-depth consistency (`0 <= depth <= 48`);
@@ -148,12 +148,9 @@ LLVMAOTEligibility >> analyze: aCompiledMethod [
 		^ self ].
 
 	bytecodeSize := (aCompiledMethod endPC - aCompiledMethod initialPC + 1) max: 0.
-	headerOop := ((aCompiledMethod header bitShift: 3) bitAnd: 16rFFFFFFFFFFFFFFFF) bitOr: 1.
+	headerOop := ((aCompiledMethod header bitShift: 3) bitAnd: 16rFFFFFFFFFFFFFFFF) bitOr: 16r8000000000000001.
 	bytecodes := self extractBytecodesFrom: aCompiledMethod.
 	contentHash := self computeFNV1a64ForHeaderOop: headerOop bytecodes: bytecodes.
-
-	(aCompiledMethod signFlag not or: [ (headerOop bitShift: -63) ~= 1 ]) ifTrue: [
-		reasons add: 'Method does not use the SistaV1 bytecode set' ].
 
 	(aCompiledMethod primitive ~= 0 or: [ (headerOop bitAnd: 16r80000) ~= 0 ]) ifTrue: [
 		reasons add: (aCompiledMethod isQuick
@@ -175,7 +172,7 @@ LLVMAOTEligibility >> analyze: aCompiledMethod [
 		reasons add: 'Method header bytecode offset does not match initialPC' ].
 
 	"Only decode bytecodes for pure SistaV1 methods so primitives/non-SistaV1 do not produce noisy secondary errors"
-	(aCompiledMethod primitive ~= 0 or: [ aCompiledMethod signFlag not ]) ifTrue: [ ^ self ].
+	aCompiledMethod primitive ~= 0 ifTrue: [ ^ self ].
 
 	(bytecodeSize < 1 or: [ bytecodeSize > self class maxBytecodeLength ]) ifTrue: [
 		reasons add:

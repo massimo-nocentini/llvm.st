@@ -483,7 +483,7 @@ LLVMAOTProfileAuditor >> auditProfile: aProfileDict includeCurated: includeCurat
 			report isEligible ifTrue: [
 				| headerInt headerHex bytecodes key name expHashHex profEntry |
 				curatedCheckedCount := curatedCheckedCount + 1.
-				headerInt := ((cm header bitShift: 3) bitAnd: 16rFFFFFFFFFFFFFFFF) bitOr: 1.
+				headerInt := ((cm header bitShift: 3) bitAnd: 16rFFFFFFFFFFFFFFFF) bitOr: 16r8000000000000001.
 				headerHex := self formatHex64: headerInt.
 				bytecodes := ByteArray new: cm endPC - cm initialPC + 1.
 				cm initialPC to: cm endPC do: [ :i |

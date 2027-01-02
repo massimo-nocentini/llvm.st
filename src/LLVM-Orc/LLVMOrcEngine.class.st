@@ -3056,7 +3056,7 @@ LLVMOrcEngine >> isMethodEligibleForAdaptivePromotion: aCompiledMethod [
 	eligClass := Smalltalk globals at: #LLVMAOTEligibility ifAbsent: [ nil ].
 	eligClass
 		ifNotNil: [ ^ (eligClass check: aCompiledMethod) isEligible ]
-		ifNil: [ ^ aCompiledMethod primitive = 0 and: [ aCompiledMethod signFlag ] ]
+		ifNil: [ ^ aCompiledMethod primitive = 0 ]
 ]
 
 { #category : 'private - adaptive' }

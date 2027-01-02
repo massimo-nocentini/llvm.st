@@ -92,9 +92,9 @@ LLVMAOTFrameModel class >> foxThisContext [
 
 { #category : 'method layout' }
 LLVMAOTFrameModel class >> headerOopForMethod: aCompiledMethod [
-	"Exact 64-bit tagged SmallInteger header oop stored at offset +8 of a Spur64 CompiledMethod."
+	"Canonical 64-bit tagged SmallInteger header oop of a Spur64 CompiledMethod: the word at offset +8 with bit 63 (the former secondary-bytecode-set flag, no longer set by Pharo 15 since 2026-11-28) always 1. Equal to LLVMIR_METHOD_KEY_HEADER in spur64_types.h."
 
-	^ ((aCompiledMethod header bitShift: 3) bitAnd: 16rFFFFFFFFFFFFFFFF) bitOr: 1
+	^ ((aCompiledMethod header bitShift: 3) bitAnd: 16rFFFFFFFFFFFFFFFF) bitOr: 16r8000000000000001
 ]
 
 { #category : 'object layout' }

@@ -1050,7 +1050,6 @@ LLVMAOTSharedClosureHelpers >> emitExecClosureEntryAndFramePush [
 	self ins: '%cb_f = and i32 %cb_f0, 31'.
 	self ins: '%ok_cbf0 = icmp uge i32 %cb_f, 24'.
 	self ins: '%ok_cbf = and i1 %ok_cbnf, %ok_cbf0'.
-	self ins: '%ok_sista = icmp slt i64 ' , cb0Hd , ', 0'.
 	self ins: '%has_p = and i64 ' , cb0Hd , ', 524288'.
 	self ins: '%no_p = icmp eq i64 %has_p, 0'.
 	self ins: '%nt0 = lshr i64 ' , cb0Hd , ', 21'.
@@ -1071,9 +1070,8 @@ LLVMAOTSharedClosureHelpers >> emitExecClosureEntryAndFramePush [
 	self ins: '%cb_bcs_chk = add nuw nsw i32 %cb_bcs0, 16'.
 	self ins: '%cb_blen = sub nsw i32 %cb_tot, %cb_bcs_chk'.
 	self ins: '%ok_blen = icmp ule i32 %cb_blen, 28'.
-	self ins: '%ok_c1 = and i1 %ok_cbf, %ok_sista'.
 	self ins: '%ok_c2 = and i1 %no_p, %ok_nt0'.
-	self ins: '%ok_c3 = and i1 %ok_c1, %ok_c2'.
+	self ins: '%ok_c3 = and i1 %ok_cbf, %ok_c2'.
 	self ins: '%ok_c4 = and i1 %ok_nt1, %cb_nsok'.
 	self ins: '%ok_c5 = and i1 %ok_c4, %ok_blen'.
 	self ins: '%ok_c = and i1 %ok_c3, %ok_c5'.
@@ -1960,7 +1958,6 @@ LLVMAOTSharedClosureHelpers >> emitScanLeafFunction [
 	self ins: '%cbf = and i32 %cbf0, 31'.
 	self ins: '%ok_cbf0 = icmp uge i32 %cbf, 24'.
 	self ins: '%ok_cbf = and i1 %ok_cbnf, %ok_cbf0'.
-	self ins: '%ok_sista = icmp slt i64 ' , cbHd , ', 0'.
 	self ins: '%has_p = and i64 ' , cbHd , ', 524288'.
 	self ins: '%no_p = icmp eq i64 %has_p, 0'.
 	self ins: '%nt0 = lshr i64 ' , cbHd , ', 21'.
@@ -1971,10 +1968,9 @@ LLVMAOTSharedClosureHelpers >> emitScanLeafFunction [
 	self ins: '%ok_nt0 = icmp ule i32 %na_nc, %nt'.
 	self ins: '%ok_nt1 = icmp ule i32 %nt, 4'.
 	self ins: '%ok_cbns = icmp ne i8 ' , cbNs8 , ', -1'.
-	self ins: '%b1 = and i1 %ok_cbf, %ok_sista'.
 	self ins: '%b2 = and i1 %no_p, %ok_nt0'.
 	self ins: '%b3 = and i1 %ok_nt1, %ok_cbns'.
-	self ins: '%b12 = and i1 %b1, %b2'.
+	self ins: '%b12 = and i1 %ok_cbf, %b2'.
 	self ins: '%ok1 = and i1 %b12, %b3'.
 	self term: 'br i1 %ok1, label %chk_br, label %fail' , self likelySuffix.
 

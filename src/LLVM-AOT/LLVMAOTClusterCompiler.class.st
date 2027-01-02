@@ -425,7 +425,6 @@ LLVMAOTClusterCompiler >> analyzeAcyclicClusterCallee: calleeMethod nargs: expec
 	(calleeMethod notNil and: [ calleeMethod isCompiledMethod ]) ifFalse: [ ^ nil ].
 	((calleeMethod respondsTo: #isCompiledBlock) and: [ calleeMethod isCompiledBlock ])
 		ifTrue: [ ^ false ifTrue: [ nil ] ifFalse: [ nil ] ].
-	calleeMethod signFlag ifFalse: [ ^ nil ].
 	calleeMethod primitive = 0 ifFalse: [ ^ nil ].
 	calleeMethod numArgs = expectedNargs ifFalse: [ ^ nil ].
 	calleeMethod numTemps <= self class maxClusterTemps ifFalse: [ ^ nil ].
@@ -1911,7 +1910,10 @@ LLVMAOTClusterCompiler >> emitResolveCalleeMethodForCallee: calleeMethod selecto
 	cmHdrOop := b load: LLVMType i64 from: (b gepI8: cmPtr offset: 8) align: 8 tbaa: self module tbaaSpurMethodLiteralId.
 	cmOk := b
 		        and: (b and: cmNotFwd and: cmFmtOk)
-		        and: (b icmp: #eq lhs: cmHdrOop rhs: (LLVMValue i64: expHeaderOop)).
+		        and: (b
+				         icmp: #eq
+				         lhs: (b or: cmHdrOop and: (LLVMValue i64: 16r8000000000000000))
+				         rhs: (LLVMValue i64: expHeaderOop)).
 	cmHitPredBlk := b currentBlock.
 	b condBrLikely: cmOk trueBlock: doneBlk falseBlock: mcFallbackBlk.
 
@@ -1976,7 +1978,10 @@ LLVMAOTClusterCompiler >> emitMethodCacheLookupSelector: selOop classTag: ctagVa
 		mPtr := b intToPtr: calleeM type: LLVMType ptr.
 		b assumeSpurObjectPtr: mPtr.
 		hd := b load: LLVMType i64 from: (b gepI8: mPtr offset: 8) align: 8 tbaa: self module tbaaSpurMethodLiteralId.
-		hdEq := b icmp: #eq lhs: hd rhs: (LLVMValue i64: expHeaderOop).
+		hdEq := b
+			        icmp: #eq
+			        lhs: (b or: hd and: (LLVMValue i64: 16r8000000000000000))
+			        rhs: (LLVMValue i64: expHeaderOop).
 		curBlk := b currentBlock.
 		mCandidates add: calleeM -> curBlk.
 		b condBrLikely: hdEq trueBlock: hitBlk falseBlock: missBlk.

@@ -89,7 +89,6 @@ LLVMAOTSpeculativeInliner class >> isEligibleForSpeculativeLeafInline: calleeMet
 	(calleeMethod notNil and: [ calleeMethod isCompiledMethod ]) ifFalse: [ ^ false ].
 	((calleeMethod respondsTo: #isCompiledBlock) and: [ calleeMethod isCompiledBlock ])
 		ifTrue: [ ^ false ].
-	calleeMethod signFlag ifFalse: [ ^ false ].
 	calleeMethod primitive = 0 ifFalse: [ ^ false ].
 	calleeMethod numArgs = expectedNargs ifFalse: [ ^ false ].
 	calleeMethod numTemps <= 8 ifFalse: [ ^ false ].
@@ -576,7 +575,6 @@ LLVMAOTSpeculativeInliner class >> normalizedInstructionsForMethod: aCompiledMet
 	(aCompiledMethod notNil and: [ aCompiledMethod isCompiledMethod ]) ifFalse: [ ^ nil ].
 	((aCompiledMethod respondsTo: #isCompiledBlock) and: [ aCompiledMethod isCompiledBlock ])
 		ifTrue: [ ^ nil ].
-	aCompiledMethod signFlag ifFalse: [ ^ nil ].
 	aCompiledMethod primitive = 0 ifFalse: [ ^ nil ].
 
 	bytes := self extractBytecodesFrom: aCompiledMethod.

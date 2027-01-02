@@ -1804,8 +1804,6 @@ LLVMAOTSliceLowering >> validateMethod [
 			headerOop := LLVMAOTFrameModel headerOopForMethod: method.
 			headerOopHex := LLVMAOTRuntimeABI hex64: headerOop.
 
-			(method signFlag not or: [ (headerOop bitShift: -63) ~= 1 ]) ifTrue: [
-				LLVMOrcUnsupportedMethod signalFor: method reason: 'Method does not use the SistaV1 bytecode set' ].
 			(method primitive ~= 0 or: [ (headerOop bitAnd: 16r80000) ~= 0 ]) ifTrue: [
 				LLVMOrcUnsupportedMethod
 					signalFor: method
