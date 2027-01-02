@@ -1758,18 +1758,6 @@ LLVMIRBuilder >> emitCallTarget: calleeStr callingConv: ccOrNil signatureType: f
 		  name: prefixString
 ]
 
-{ #category : 'private' }
-LLVMIRBuilder >> emitCallTarget: calleeStr signatureType: fnTypeOrNil returnType: aReturnType args: argsArray name: prefixString [
-
-	^ self
-		  emitCallTarget: calleeStr
-		  callingConv: nil
-		  signatureType: fnTypeOrNil
-		  returnType: aReturnType
-		  args: argsArray
-		  name: prefixString
-]
-
 { #category : 'intrinsics' }
 LLVMIRBuilder >> expectI1: condValue expected: expectedBoolOrIntOrValue [
 
