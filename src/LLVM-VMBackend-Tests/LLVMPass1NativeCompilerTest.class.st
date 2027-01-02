@@ -338,7 +338,7 @@ LLVMPass1NativeCompilerTest >> testAotExecHelperJitOutEntryClearingAndSharedRunt
 		 , '  store ptr null, ptr %p_je, align 8').
 	self assert: (aotJit includesSubstring: '@llvmir_jit_resume_s1').
 
-	baseNoJit := LLVMPass1NativeCompiler standaloneFallbackSharedRuntimeIrWithJIT: false.
+	baseNoJit := LLVMPass1NativeCompiler emitSharedRuntimeIrWithJIT: false.
 	transformedNoJit := LLVMPass1NativeCompiler
 		                    transformSharedRuntimeForAot: baseNoJit
 		                    withJIT: false.
@@ -347,7 +347,7 @@ LLVMPass1NativeCompilerTest >> testAotExecHelperJitOutEntryClearingAndSharedRunt
 	self assert: (transformedNoJit includesSubstring: 'sm_go_aot:').
 	self assert: (transformedNoJit includesSubstring: 'ev_go_aot:').
 
-	baseJit := LLVMPass1NativeCompiler standaloneFallbackSharedRuntimeIrWithJIT: true.
+	baseJit := LLVMPass1NativeCompiler emitSharedRuntimeIrWithJIT: true.
 	transformedJit := LLVMPass1NativeCompiler
 		                  transformSharedRuntimeForAot: baseJit
 		                  withJIT: true.
@@ -730,4 +730,26 @@ LLVMPass1NativeCompilerTest >> testWordBoundaryIdentifierAndGlobalSymbolRenaming
 	self assert: (renamedSym includesSubstring: '@llvmir_send_0.cold').
 	self assert: (renamedSym includesSubstring: '@llvmir_send_01').
 	self assert: (renamedSym includesSubstring: '[ ptr @llvmir_send_0_impl, ptr @llvmir_send_0_fast ]')
+]
+
+{ #category : 'tests' }
+LLVMPass1NativeCompilerTest >> testHeaderNamesTheGeneratorAndOffsetsComeFromTheTable [
+
+	| ir |
+	ir := LLVMPass1NativeCompiler
+		      compileCanonicalString: self miniCanonicalIr
+		      arch: 'x86_64'
+		      os: 'linux'
+		      withJIT: true
+		      withAOT: true.
+	self assert: (ir lines first includesSubstring: 'LLVMPass1NativeCompiler').
+	self deny: (ir includesSubstring: '.py').
+	self assert: (ir includesSubstring:
+			 '%p_ae = getelementptr inbounds i8, ptr %vm, i64 '
+			 , (LLVMHotStateOffsets offAotOutEntryWithJIT: true) printString).
+	#( true false ) do: [ :jit |
+		| layout |
+		layout := LLVMTargetLayout forArch: #x86_64 os: #linux withJIT: jit.
+		self assert: (LLVMHotStateOffsets offAotOutEntryWithJIT: jit) equals: layout offAotOutEntry.
+		self assert: (LLVMHotStateOffsets offAotOutPcWithJIT: jit) equals: layout offAotOutPc ]
 ]

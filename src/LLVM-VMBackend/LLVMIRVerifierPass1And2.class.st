@@ -38,7 +38,7 @@ LLVMIRVerifierPass1And2 class >> checkHybridJitOutEntryOn: mod arch: arch errors
 		               mod funcs includesKey: 'llvmir_jit_thunk_compile_impl' ].
 	hasJitPass1 ifFalse: [ ^ self ].
 
-	"1. Every required JIT thunk must exist and access st->jitOutEntry (offset 328)"
+	"1. Every required JIT thunk must exist and access st->jitOutEntry"
 	self requiredJitOutEntryThunks do: [ :baseName |
 		| tfn |
 		tfn := mod funcs
@@ -57,9 +57,9 @@ LLVMIRVerifierPass1And2 class >> checkHybridJitOutEntryOn: mod arch: arch errors
 					errors add:
 						'L' , (tfn at: #lineNo) printString , ' (@'
 						, (tfn at: #name)
-						, '): missing `st->jitOutEntry` (offset 328) access/clear' ] ] ].
+						, '): missing `st->jitOutEntry` (offset ' , LLVMHotStateOffsets offJitOutent printString , ') access/clear' ] ] ].
 
-	"2. Across ALL Pass 1 functions, every GEP to offset 328 that is loaded must also be cleared to null"
+	"2. Across ALL Pass 1 functions, every GEP to st->jitOutEntry that is loaded must also be cleared to null"
 	mod funcOrder do: [ :fname |
 		| fn jePtrs jeLoaded jeCleared uncleared |
 		fn := mod funcs at: fname.
@@ -85,7 +85,7 @@ LLVMIRVerifierPass1And2 class >> checkHybridJitOutEntryOn: mod arch: arch errors
 		uncleared ifNotEmpty: [
 			errors add:
 				'L' , (fn at: #lineNo) printString , ' (@' , fname
-				, '): loads st->jitOutEntry (offset 328) via '
+				, '): loads st->jitOutEntry (offset ' , LLVMHotStateOffsets offJitOutent printString , ') via '
 				, (', ' join: uncleared)
 				, ' without clearing `store ptr null`' ] ].
 
@@ -117,13 +117,13 @@ LLVMIRVerifierPass1And2 class >> checkHybridJitOutEntryOn: mod arch: arch errors
 			errors add:
 				'L' , (e0Fn at: #lineNo) printString , ' (@'
 				, (e0Fn at: #name)
-				, '): entry block must clear st->jitOutEntry (offset 328) to null before calling %aot_fn' ] ].
+				, '): entry block must clear st->jitOutEntry (offset ' , LLVMHotStateOffsets offJitOutent printString , ') to null before calling %aot_fn' ] ].
 
-	"4. Mode-5 PIC-miss inline-asm wrapper must clear st->jitOutEntry (offset 328)"
+	"4. Mode-5 PIC-miss inline-asm wrapper must clear st->jitOutEntry"
 	modAsm := String lf join: mod moduleAsmLines.
 	expectedAsmClear := arch = 'x86_64'
-		                    ifTrue: [ 'movq $0, 328(%r13)' ]
-		                    ifFalse: [ 'str xzr, [x20, #328]' ].
+		                    ifTrue: [ 'movq $0, ' , LLVMHotStateOffsets offJitOutent printString , '(%r13)' ]
+		                    ifFalse: [ 'str xzr, [x20, #' , LLVMHotStateOffsets offJitOutent printString , ']' ].
 	(modAsm includesSubstring: expectedAsmClear) ifFalse: [
 		errors add:
 			'Pass 1 (--jit, ' , arch
@@ -518,11 +518,12 @@ LLVMIRVerifierPass1And2 class >> matchCallInsn: ins [
 
 { #category : 'private - pass1' }
 LLVMIRVerifierPass1And2 class >> matchJitOutEntryGepIn: ins [
-	"Match `^(%[A-Za-z0-9_.$]+)\s*=\s*getelementptr\s+inbounds\s+i8,\s*ptr\s+%vm,\s*i64\s+328\b`.
+	"Match `^(%[A-Za-z0-9_.$]+)\s*=\s*getelementptr\s+inbounds\s+i8,\s*ptr\s+%vm,\s*i64\s+<offJitOutent>\b`.
 	 Answer lhs `%var` or nil."
 
-	| assign rhs toks |
-	(ins includesSubstring: '328') ifFalse: [ ^ nil ].
+	| offset assign rhs toks |
+	offset := LLVMHotStateOffsets offJitOutent printString.
+	(ins includesSubstring: offset) ifFalse: [ ^ nil ].
 	(ins includesSubstring: 'getelementptr') ifFalse: [ ^ nil ].
 	assign := LLVMIRVerifier parseLhsAssignIn: ins.
 	assign ifNil: [ ^ nil ].
@@ -535,8 +536,8 @@ LLVMIRVerifierPass1And2 class >> matchJitOutEntryGepIn: ins [
 					 (toks at: 4) = 'ptr' and: [
 						 (toks at: 5) = '%vm,' and: [
 							 (toks at: 6) = 'i64' and: [
-								 (toks at: 7) = '328' or: [
-									 (toks at: 7) beginsWith: '328,' ] ] ] ] ] ] ] ])
+								 (toks at: 7) = offset or: [
+									 (toks at: 7) beginsWith: offset , ',' ] ] ] ] ] ] ] ])
 		ifFalse: [ ^ nil ].
 	^ assign first
 ]

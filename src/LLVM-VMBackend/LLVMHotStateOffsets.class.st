@@ -17,6 +17,19 @@ LLVMHotStateOffsets class >> offAc [ ^ 32 ]
 LLVMHotStateOffsets class >> offAotFastFlags [ ^ 280 ]
 
 { #category : 'offsets' }
+LLVMHotStateOffsets class >> offAotOutEntryWithJIT: jitBoolean [
+	"aotOutEntry comes after the JIT fields, when there are any."
+
+	^ jitBoolean ifTrue: [ 416 ] ifFalse: [ 296 ]
+]
+
+{ #category : 'offsets' }
+LLVMHotStateOffsets class >> offAotOutPcWithJIT: jitBoolean [
+
+	^ jitBoolean ifTrue: [ 432 ] ifFalse: [ 312 ]
+]
+
+{ #category : 'offsets' }
 LLVMHotStateOffsets class >> offArgcP [ ^ 80 ]
 
 { #category : 'offsets' }
