@@ -484,18 +484,41 @@ LLVMPragmaPlugin >> hoistTemporariesOfBlock: aBlockNode naming: aNameBlock into:
 	| body captured renames |
 	body := aBlockNode body.
 	body temporaries isEmpty ifTrue: [ ^ self ].
-	captured := Set new.
-	body statements do: [ :statement |
-		self
-			collectCapturedNamesIn: statement
-			boundNames: #(  )
-			inClosure: false
-			inlinedBlocks: IdentitySet new
-			into: captured ].
+	captured := self namesCapturedIn: body.
 	renames := Dictionary new.
 	body temporaryNames do: [ :name |
 		(captured includes: name asSymbol) ifFalse: [
 			renames at: name asSymbol put: (hoistedNames add: (aNameBlock value: name) asString) ] ].
 	body temporaries: (body temporaries select: [ :each | captured includes: each name asSymbol ]).
 	body statements do: [ :statement | self renameVariablesIn: statement using: renames ]
+]
+
+{ #category : 'analysis' }
+LLVMPragmaPlugin >> namesCapturedIn: aSequenceNode [
+	"Answer the names, among those visible to the statements of aSequenceNode, that a real closure in these statements uses"
+
+	| captured |
+	captured := Set new.
+	aSequenceNode statements do: [ :statement |
+		self
+			collectCapturedNamesIn: statement
+			boundNames: #(  )
+			inClosure: false
+			inlinedBlocks: IdentitySet new
+			into: captured ].
+	^ captured
+]
+
+{ #category : 'ast nodes' }
+LLVMPragmaPlugin >> dynamicArrayNode: aStatementCollection [
+
+	^ self dynamicArrayNodeClass statements: aStatementCollection asOrderedCollection
+]
+
+{ #category : 'ast nodes' }
+LLVMPragmaPlugin >> dynamicArrayNodeClass [
+
+	^ Smalltalk globals
+		  at: #OCArrayNode
+		  ifAbsent: [ Smalltalk globals at: #RBArrayNode ]
 ]

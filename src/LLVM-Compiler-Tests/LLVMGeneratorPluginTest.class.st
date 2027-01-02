@@ -287,6 +287,61 @@ LLVMGeneratorPluginTest >> testSequentialYields [
 ]
 
 { #category : 'tests' }
+LLVMGeneratorPluginTest >> testClosuresKeepTheVariablesOfTheirIteration [
+	"Blocks that are evaluated only after the generator has gone on"
+
+	self compileGenerator: 'loopVariables
+	<llvmGenerator>
+	1 to: 3 do: [ :i |
+		self yield: [ i ].
+		5 to: 1 by: -4 do: [ :j | self yield: [ i * 100 + j ] ] ]'.
+	self
+		assert: (testClass new loopVariables asArray collect: [ :each | each value ])
+		equals: #( 1 105 101 2 205 201 3 305 301 ).
+
+	"The states and the closures of one iteration share the temporary, as in plain Pharo"
+	self compileGenerator: 'temporaries: log
+	<llvmGenerator>
+	1 to: 3 do: [ :i | | t u |
+		log add: t.
+		t := i * 10.
+		u := i.
+		self yield: [ t ].
+		u := u + 1.
+		i even ifTrue: [ | v |
+			log add: v.
+			v := t + u.
+			self yield: [ :x | v := t := x ].
+			log add: v; add: t ].
+		t := (log add: t) + 1 ]'.
+	{ false. true } do: [ :late |
+		| log blocks |
+		log := OrderedCollection new.
+		blocks := OrderedCollection new.
+		(testClass new temporaries: log) do: [ :each |
+			blocks add: each.
+			(late not and: [ each numArgs = 1 ]) ifTrue: [ each value: 7 ] ].
+		self
+			assert: ((blocks select: [ :each | each numArgs = 0 ]) collect: [ :each | each value ]) asArray
+			equals: (late ifTrue: [ #( 11 21 31 ) ] ifFalse: [ #( 11 8 31 ) ]).
+		self
+			assert: log asArray
+			equals: (late
+					 ifTrue: [ #( nil 10 nil nil 23 20 20 nil 30 ) ]
+					 ifFalse: [ #( nil 10 nil nil 7 7 7 nil 30 ) ]) ].
+
+	"whileTrue: evaluates its condition block anew in each iteration"
+	self compileGenerator: 'condition
+	<llvmGenerator>
+	| n blocks |
+	n := 0.
+	blocks := OrderedCollection new.
+	[ | c | c := n := n + 1. blocks add: [ c ]. c < 3 ] whileTrue: [ self yield: n ].
+	self yield: (blocks collect: [ :each | each value ]) asArray'.
+	self assert: testClass new condition asArray equals: #( 1 2 #( 1 2 3 ) )
+]
+
+{ #category : 'tests' }
 LLVMGeneratorPluginTest >> testErrorFinishesTheGenerator [
 	"As with the Generator of Pharo, the statements before the error do not run again"
 

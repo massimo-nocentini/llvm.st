@@ -10,6 +10,10 @@ Supported constructs containing `self yield: expr` (arbitrarily nested):
 - `to:do:` and `to:by:do:`;
 - Early `^ expr` termination (marks the generator exhausted).
 
+Loop variables and block temporaries keep one variable for the whole generator, except those that a closure (a block that Opal does not inline) uses: each iteration gets its own, as in plain Pharo, so the blocks of `1 to: 3 do: [ :i | self yield: [ i ] ]` answer 1, 2 and 3 also after the generator has gone on. A temporary of a block that contains a `self yield:` is nil each time the block starts; do not rely on the value of an earlier iteration.
+
+If a step raises an error that unwinds it, the generator is finished, like a `Generator` of Pharo: `next` answers nil and `atEnd` true, and the statements before the error do not run again until `reset`.
+
 Non-yielding expressions, loops, and blocks inside a `<llvmGenerator>` method are kept inline verbatim without state-machine overhead.
 "
 Class {
@@ -24,6 +28,9 @@ Class {
 		'genArgName',
 		'blocks',
 		'nextStateId',
+		'entryStatements',
+		'capturedLocals',
+		'holderNames',
 		'hasError'
 	],
 	#category : 'LLVM-Compiler',
@@ -80,6 +87,9 @@ LLVMGeneratorPlugin >> transform [
 	hoistedTemps := OrderedCollection new.
 	blocks := OrderedCollection new.
 	nextStateId := 0.
+	entryStatements := Dictionary new.
+	capturedLocals := OrderedCollection new.
+	holderNames := Set new.
 	hasError := false.
 
 	stateVarName := self freshNamePrefixed: '__gen_state'.
@@ -158,9 +168,8 @@ LLVMGeneratorPlugin >> allocateState [
 { #category : 'private - cfg' }
 LLVMGeneratorPlugin >> buildDispatchChainFrom: stateIndex [
 
-	| stmts blockNode |
-	stmts := blocks at: stateIndex + 1.
-	blockNode := self blockNode: (self sequenceNode: stmts).
+	| blockNode |
+	blockNode := self blockNode: (self buildSequenceForState: stateIndex).
 	stateIndex = (blocks size - 1) ifTrue: [
 		^ self
 			  message: (self
@@ -243,15 +252,25 @@ LLVMGeneratorPlugin >> freshNamePrefixed: prefixString [
 { #category : 'private - naming' }
 LLVMGeneratorPlugin >> hoistBlockTemporaries: aBlockNode intoRenames: baseRenames initInState: stateId [
 
-	| newRenames |
+	| newRenames captured |
 	newRenames := baseRenames copy.
+	captured := self namesCapturedIn: aBlockNode body.
 	aBlockNode body temporaryNames do: [ :tn |
 		| origSym freshSym |
 		origSym := tn asSymbol.
 		freshSym := self freshNamePrefixed: '__gen_t_' , origSym asString.
 		hoistedTemps add: freshSym.
-		newRenames at: origSym put: freshSym.
-		self emitToState: stateId statement: (self assign: freshSym value: (self literalNode: nil)) ].
+		(captured includes: origSym)
+			ifTrue: [
+				| localSym |
+				localSym := self localNameFor: origSym copying: freshSym.
+				holderNames add: localSym.
+				newRenames at: origSym put: localSym.
+				(entryStatements at: stateId ifAbsentPut: [ OrderedCollection new ]) add:
+					(self assign: freshSym value: (self dynamicArrayNode: { self literalNode: nil })) ]
+			ifFalse: [
+				newRenames at: origSym put: freshSym.
+				self emitToState: stateId statement: (self assign: freshSym value: (self literalNode: nil)) ] ].
 	^ newRenames
 ]
 
@@ -268,7 +287,7 @@ LLVMGeneratorPlugin >> lowerConditionalMessage: msgNode inState: curState nextSt
 
 	| sel condExpr thenBlk elseBlk thenState elseState |
 	sel := msgNode selector.
-	condExpr := self renameVariablesIn: msgNode receiver copy using: renames.
+	condExpr := self rewriteVariablesIn: msgNode receiver using: renames.
 	(self containsYieldOrReturnIn: condExpr) ifTrue: [
 		hasError := true.
 		self signalCompileError: 'self yield: and ^ are not supported inside conditional receiver expressions' on: msgNode receiver.
@@ -348,7 +367,7 @@ LLVMGeneratorPlugin >> lowerStatement: stmt inState: curState nextState: afterSt
 		valNode := stmt value.
 		(self containsYieldOrReturnIn: valNode) ifTrue: [
 			^ self failUnsupportedYieldOn: stmt ].
-		self emitToState: curState statement: (self renameVariablesIn: valNode copy using: renames).
+		self emitToState: curState statement: (self rewriteVariablesIn: valNode using: renames).
 		self emitToState: curState statement: (self assign: stateVarName value: (self literalNode: -1)).
 		self emitToState: curState statement: (self assign: doneVarName value: (self literalNode: true)).
 		^ afterState ].
@@ -359,13 +378,13 @@ LLVMGeneratorPlugin >> lowerStatement: stmt inState: curState nextState: afterSt
 		expr := stmt arguments first.
 		(self containsYieldOrReturnIn: expr) ifTrue: [
 			^ self failUnsupportedYieldOn: expr ].
-		self emitToState: curState statement: (self assign: valVarName value: (self renameVariablesIn: expr copy using: renames)).
+		self emitToState: curState statement: (self assign: valVarName value: (self rewriteVariablesIn: expr using: renames)).
 		self emitToState: curState statement: (self assign: stateVarName value: (self literalNode: afterState)).
 		self emitToState: curState statement: (self assign: doneVarName value: (self literalNode: true)).
 		^ afterState ].
 
 	(self containsYieldOrReturnIn: stmt) ifFalse: [
-		self emitToState: curState statement: (self renameVariablesIn: stmt copy using: renames).
+		self emitToState: curState statement: (self rewriteVariablesIn: stmt using: renames).
 		^ curState ].
 
 	stmt isMessage ifTrue: [
@@ -404,7 +423,7 @@ LLVMGeneratorPlugin >> lowerStatements: stmtList startingIn: startState fallthro
 						            renames: renames.
 					stmt isReturn ifTrue: [ terminated := true ] ]
 				ifFalse: [
-					self emitToState: curState statement: (self renameVariablesIn: stmt copy using: renames) ] ] ].
+					self emitToState: curState statement: (self rewriteVariablesIn: stmt using: renames) ] ] ].
 	(terminated not and: [ curState ~= fallthroughState ]) ifTrue: [
 		self emitJumpFrom: curState to: fallthroughState ]
 ]
@@ -438,10 +457,10 @@ LLVMGeneratorPlugin >> lowerToDoMessage: msgNode inState: curState nextState: af
 		stepVar := self freshNamePrefixed: '__gen_step'.
 		hoistedTemps add: stepVar ].
 
-	self emitToState: curState statement: (self assign: freshIdx value: (self renameVariablesIn: startExpr copy using: renames)).
-	self emitToState: curState statement: (self assign: limVar value: (self renameVariablesIn: stopExpr copy using: renames)).
+	self emitToState: curState statement: (self assign: freshIdx value: (self rewriteVariablesIn: startExpr using: renames)).
+	self emitToState: curState statement: (self assign: limVar value: (self rewriteVariablesIn: stopExpr using: renames)).
 	hasBy ifTrue: [
-		self emitToState: curState statement: (self assign: stepVar value: (self renameVariablesIn: stepExpr copy using: renames)) ].
+		self emitToState: curState statement: (self assign: stepVar value: (self rewriteVariablesIn: stepExpr using: renames)) ].
 
 	condState := self allocateState.
 	bodyState := self allocateState.
@@ -472,7 +491,11 @@ LLVMGeneratorPlugin >> lowerToDoMessage: msgNode inState: curState nextState: af
 					 self blockNode: (self sequenceNode: { self assign: stateVarName value: (self literalNode: afterState) }) }).
 
 	subRenames := renames copy.
-	subRenames at: loopVarSym put: freshIdx.
+	subRenames
+		at: loopVarSym
+		put: (((self namesCapturedIn: bodyBlk body) includes: loopVarSym)
+			ifTrue: [ self localNameFor: loopVarSym copying: freshIdx ]
+			ifFalse: [ freshIdx ]).
 	self lowerBlockBody: bodyBlk startingIn: bodyState fallthroughTo: incState renames: subRenames.
 
 	self emitToState: incState statement: (self
@@ -505,8 +528,8 @@ LLVMGeneratorPlugin >> lowerWhileMessage: msgNode inState: curState nextState: a
 	condStmts := condBlk body statements.
 	condStmts isEmpty ifTrue: [ ^ self failUnsupportedYieldOn: condBlk ].
 	1 to: condStmts size - 1 do: [ :i |
-		self emitToState: condState statement: (self renameVariablesIn: (condStmts at: i) copy using: condRenames) ].
-	condExpr := self renameVariablesIn: condStmts last copy using: condRenames.
+		self emitToState: condState statement: (self rewriteVariablesIn: (condStmts at: i) using: condRenames) ].
+	condExpr := self rewriteVariablesIn: condStmts last using: condRenames.
 
 	wantTrue := msgNode selector == #whileTrue:.
 	trueTarget := wantTrue ifTrue: [ bodyState ] ifFalse: [ afterState ].
@@ -530,4 +553,77 @@ LLVMGeneratorPlugin >> failUnsupportedYieldOn: aNode [
 		signalCompileError: 'self yield: is only supported as a statement or inside ifTrue:/ifFalse:/whileTrue:/whileFalse:/to:do:/to:by:do: blocks in <llvmGenerator> methods'
 		on: aNode.
 	^ 0
+]
+
+{ #category : 'private - cfg' }
+LLVMGeneratorPlugin >> buildSequenceForState: stateIndex [
+	"The statements of the state, after the new holders of the block that starts here and the local copies (see localNameFor:copying:) that the statements use"
+
+	| stmts used |
+	stmts := blocks at: stateIndex + 1.
+	used := capturedLocals select: [ :assoc |
+		        stmts anySatisfy: [ :stmt | stmt allChildren anySatisfy: [ :node |
+				        node isVariable and: [ node name asSymbol == assoc key ] ] ] ].
+	^ self
+		  sequenceNodeTemporaries: (used collect: [ :assoc | self varNode: assoc key ])
+		  statements: (entryStatements at: stateIndex ifAbsent: [ #(  ) ]) asArray
+			  , (used collect: [ :assoc | self assign: assoc key value: (self varNode: assoc value) ]) asArray
+			  , stmts asArray
+]
+
+{ #category : 'private - naming' }
+LLVMGeneratorPlugin >> localNameFor: aSymbol copying: aHoistedName [
+	"A closure uses the loop variable or block temporary aSymbol, so each iteration needs a variable of its own, but aHoistedName is one variable for the whole generator. Answer the name of a local variable that each state declares in its own block, which Opal allocates again each time the state runs, and that copies aHoistedName when the state starts. A loop variable does not change during an iteration, so its value can be copied. For a temporary, aHoistedName has an Array with its value (the holder), new for each iteration, that all states and closures of the iteration share."
+
+	| localSym |
+	localSym := self freshNamePrefixed: '__gen_l_' , aSymbol asString.
+	capturedLocals add: localSym -> aHoistedName.
+	^ localSym
+]
+
+{ #category : 'private - naming' }
+LLVMGeneratorPlugin >> rewriteVariablesIn: aNode using: renameDict [
+	^ self accessHoldersIn: (self renameVariablesIn: aNode copy using: renameDict)
+]
+
+{ #category : 'private - naming' }
+LLVMGeneratorPlugin >> accessHoldersIn: aNode [
+	"Answer aNode with each use of a variable in holderNames replaced by an access to its holder"
+
+	holderNames isEmpty ifTrue: [ ^ aNode ].
+	aNode isVariable ifTrue: [
+		^ (holderNames includes: aNode name asSymbol)
+			  ifTrue: [ self message: aNode selector: #at: arguments: { self literalNode: 1 } ]
+			  ifFalse: [ aNode ] ].
+	aNode isAssignment ifTrue: [
+		aNode value: (self accessHoldersIn: aNode value).
+		^ (holderNames includes: aNode variable name asSymbol)
+			  ifTrue: [
+				  self
+					  message: (self varNode: aNode variable name)
+					  selector: #at:put:
+					  arguments: { self literalNode: 1. aNode value } ]
+			  ifFalse: [ aNode ] ].
+	aNode isCascade ifTrue: [
+		| receiver |
+		receiver := self accessHoldersIn: aNode receiver.
+		aNode messages do: [ :message |
+			message
+				receiver: receiver;
+				arguments: (message arguments collect: [ :each | self accessHoldersIn: each ]) ].
+		^ aNode ].
+	aNode isMessage ifTrue: [
+		^ aNode
+			  receiver: (self accessHoldersIn: aNode receiver);
+			  arguments: (aNode arguments collect: [ :each | self accessHoldersIn: each ]);
+			  yourself ].
+	aNode isBlock ifTrue: [
+		self accessHoldersIn: aNode body.
+		^ aNode ].
+	(aNode isSequence or: [ aNode isDynamicArray ]) ifTrue: [
+		^ aNode
+			  statements: (aNode statements collect: [ :each | self accessHoldersIn: each ]);
+			  yourself ].
+	aNode isReturn ifTrue: [ aNode value: (self accessHoldersIn: aNode value) ].
+	^ aNode
 ]

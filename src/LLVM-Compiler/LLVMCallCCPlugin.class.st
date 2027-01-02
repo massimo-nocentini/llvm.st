@@ -107,20 +107,6 @@ LLVMCallCCPlugin >> containsReferencesTo: targetSym in: aNode shadowed: shadowed
 		  self containsReferencesTo: targetSym in: child shadowed: shadowedSet ]
 ]
 
-{ #category : 'ast nodes' }
-LLVMCallCCPlugin >> dynamicArrayNode: aStatementCollection [
-
-	^ self dynamicArrayNodeClass statements: aStatementCollection asOrderedCollection
-]
-
-{ #category : 'ast nodes' }
-LLVMCallCCPlugin >> dynamicArrayNodeClass [
-
-	^ Smalltalk globals
-		  at: #OCArrayNode
-		  ifAbsent: [ Smalltalk globals at: #RBArrayNode ]
-]
-
 { #category : 'private - naming' }
 LLVMCallCCPlugin >> freshTempName: aPrefix [
 
