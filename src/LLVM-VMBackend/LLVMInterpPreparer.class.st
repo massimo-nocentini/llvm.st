@@ -134,7 +134,7 @@ LLVMInterpPreparer class >> hookAddNewMethodToCacheIn: tailString [
 LLVMInterpPreparer class >> hookAotInvalidationInTail: tailString andBody: bodyString [
 	"Answer { newTail . newBody } for Pass 3 AOT-only mode (`withJIT: false withAOT: true`)."
 
-	| tail body |
+	| tail body pair |
 	tail := self
 		        hookFlushMethodCacheIn: tailString
 		        nonGcHook: 'llvmir_aot_invalidate_all();'
@@ -163,47 +163,13 @@ LLVMInterpPreparer class >> hookAotInvalidationInTail: tailString andBody: bodyS
 		        count: 1
 		        label: 'AOT postBecomeAction hook'
 		        missingMessage: 'postBecomeAction not found'.
-	tail := self
-		        rewriteInFunction: (self joinLines: #( '' 'primitiveAtPut(void)' '{' ))
-		        in: tail
-		        old: (self joinLines: #(
-				          '/* end stObject:at:put: */'
-				          '	}'
-				          '	if (!GIV(primFailCode)) {' ))
-		        new: (self joinLines: #(
-				          '/* end stObject:at:put: */'
-				          '	}'
-				          '	if (!GIV(primFailCode)) {'
-				          '		if ((((usqInt)longAt(_rcvr) >> 24) & 31) >= 24) llvmir_aot_flush_method(_rcvr);' ))
-		        count: 1
-		        label: 'AOT primitiveAtPut compiledMethod guard'
-		        missingMessage: 'primitiveAtPut not found'.
-	tail := self
-		        rewriteInFunction: (self joinLines: #( '' 'primitiveStringAtPut(void)' '{' ))
-		        in: tail
-		        old: (self joinLines: #(
-				          'if (!GIV(primFailCode)) {'
-				          '		/* begin pop:thenPush: */' ))
-		        new: (self joinLines: #(
-				          'if (!GIV(primFailCode)) {'
-				          '		if ((((usqInt)longAt(_rcvr) >> 24) & 31) >= 24) llvmir_aot_flush_method(_rcvr);'
-				          '		/* begin pop:thenPush: */' ))
-		        count: 1
-		        label: 'AOT primitiveStringAtPut compiledMethod guard'
-		        missingMessage: 'primitiveStringAtPut not found'.
-	body := self
-		        rewriteIn: bodyString
-		        old: (self joinLines: #(
-				          '/* end commonVariable:at:put:cacheIndex: */'
-				          '							}'
-				          '							if (!GIV(primFailCode)) {' ))
-		        new: (self joinLines: #(
-				          '/* end commonVariable:at:put:cacheIndex: */'
-				          '							}'
-				          '							if (!GIV(primFailCode)) {'
-				          '								if ((((usqInt)longAt(_rcvr) >> 24) & 31) >= 24) llvmir_aot_flush_method(_rcvr);' ))
-		        count: 1
-		        label: 'AOT bytecodePrimAtPut compiledMethod guard'.
+	pair := self
+		        hookStoresIntoCodeIn: tail
+		        andBody: bodyString
+		        flush: 'llvmir_aot_flush_method'
+		        mode: 'AOT'.
+	tail := pair first.
+	body := pair second.
 	tail := self
 		        rewriteInFunction: String lf , 'voidVMStateForSnapshotFlushingExternalPrimitivesIf('
 		        in: tail
@@ -273,7 +239,7 @@ LLVMInterpPreparer class >> hookFlushMethodCacheIn: textString nonGcHook: nonGcH
 LLVMInterpPreparer class >> hookJitInvalidationInTail: tailString andBody: bodyString withAOT: aotBool [
 	"Answer { newTail . newBody } for Pass 2 JIT mode (`withJIT: true`, with or without Pass 3 AOT)."
 
-	| gcHook becomeNew tail body |
+	| gcHook becomeNew tail body pair |
 	gcHook := aotBool
 		          ifTrue: [ 'llvmir_jit_flush_all_gc(); llvmir_aot_clear_ksel();' ]
 		          ifFalse: [ 'llvmir_jit_flush_all_gc();' ].
@@ -321,47 +287,13 @@ LLVMInterpPreparer class >> hookJitInvalidationInTail: tailString andBody: bodyS
 		        count: 1
 		        label: 'JIT postBecomeAction hook'
 		        missingMessage: 'postBecomeAction not found'.
-	tail := self
-		        rewriteInFunction: (self joinLines: #( '' 'primitiveAtPut(void)' '{' ))
-		        in: tail
-		        old: (self joinLines: #(
-				          '/* end stObject:at:put: */'
-				          '	}'
-				          '	if (!GIV(primFailCode)) {' ))
-		        new: (self joinLines: #(
-				          '/* end stObject:at:put: */'
-				          '	}'
-				          '	if (!GIV(primFailCode)) {'
-				          '		if ((((usqInt)longAt(_rcvr) >> 24) & 31) >= 24) llvmir_jit_flush_method_on_write(_rcvr);' ))
-		        count: 1
-		        label: 'JIT primitiveAtPut compiledMethod guard'
-		        missingMessage: 'primitiveAtPut not found'.
-	tail := self
-		        rewriteInFunction: (self joinLines: #( '' 'primitiveStringAtPut(void)' '{' ))
-		        in: tail
-		        old: (self joinLines: #(
-				          'if (!GIV(primFailCode)) {'
-				          '		/* begin pop:thenPush: */' ))
-		        new: (self joinLines: #(
-				          'if (!GIV(primFailCode)) {'
-				          '		if ((((usqInt)longAt(_rcvr) >> 24) & 31) >= 24) llvmir_jit_flush_method_on_write(_rcvr);'
-				          '		/* begin pop:thenPush: */' ))
-		        count: 1
-		        label: 'JIT primitiveStringAtPut compiledMethod guard'
-		        missingMessage: 'primitiveStringAtPut not found'.
-	body := self
-		        rewriteIn: bodyString
-		        old: (self joinLines: #(
-				          '/* end commonVariable:at:put:cacheIndex: */'
-				          '							}'
-				          '							if (!GIV(primFailCode)) {' ))
-		        new: (self joinLines: #(
-				          '/* end commonVariable:at:put:cacheIndex: */'
-				          '							}'
-				          '							if (!GIV(primFailCode)) {'
-				          '								if ((((usqInt)longAt(_rcvr) >> 24) & 31) >= 24) llvmir_jit_flush_method_on_write(_rcvr);' ))
-		        count: 1
-		        label: 'JIT bytecodePrimAtPut compiledMethod guard'.
+	pair := self
+		        hookStoresIntoCodeIn: tail
+		        andBody: bodyString
+		        flush: 'llvmir_jit_flush_method_on_write'
+		        mode: 'JIT'.
+	tail := pair first.
+	body := pair second.
 	tail := self
 		        rewriteInFunction: String lf , 'voidVMStateForSnapshotFlushingExternalPrimitivesIf('
 		        in: tail
@@ -611,6 +543,56 @@ LLVMInterpPreparer class >> hookSimdPrimitivesIn: tailString [
 		        count: 1
 		        label: 'SIMD primitiveDoNamedPrimitiveWithArgs hook'.
 	^ tail
+]
+
+{ #category : 'private - transforms' }
+LLVMInterpPreparer class >> hookStoresIntoCodeIn: tailString andBody: bodyString flush: flushFunction mode: modeString [
+	"Answer { newTail . newBody } in which every at:put: that wrote into a CompiledCode calls flushFunction."
+
+	| guard tail body |
+	guard := 'if ((((usqInt)longAt(_rcvr) >> 24) & 31) >= 24) ' , flushFunction , '(_rcvr);'.
+	tail := self
+		        rewriteInFunction: (self joinLines: #( '' 'primitiveAtPut(void)' '{' ))
+		        in: tailString
+		        old: (self joinLines: #(
+				          '/* end stObject:at:put: */'
+				          '	}'
+				          '	if (!GIV(primFailCode)) {' ))
+		        new: ((self joinLines: #(
+				          '/* end stObject:at:put: */'
+				          '	}'
+				          '	if (!GIV(primFailCode)) {'
+				          '		<guard>' )) copyReplaceAll: '<guard>' with: guard)
+		        count: 1
+		        label: modeString , ' primitiveAtPut compiledMethod guard'
+		        missingMessage: 'primitiveAtPut not found'.
+	tail := self
+		        rewriteInFunction: (self joinLines: #( '' 'primitiveStringAtPut(void)' '{' ))
+		        in: tail
+		        old: (self joinLines: #(
+				          'if (!GIV(primFailCode)) {'
+				          '		/* begin pop:thenPush: */' ))
+		        new: ((self joinLines: #(
+				          'if (!GIV(primFailCode)) {'
+				          '		<guard>'
+				          '		/* begin pop:thenPush: */' )) copyReplaceAll: '<guard>' with: guard)
+		        count: 1
+		        label: modeString , ' primitiveStringAtPut compiledMethod guard'
+		        missingMessage: 'primitiveStringAtPut not found'.
+	body := self
+		        rewriteIn: bodyString
+		        old: (self joinLines: #(
+				          '/* end commonVariable:at:put:cacheIndex: */'
+				          '							}'
+				          '							if (!GIV(primFailCode)) {' ))
+		        new: ((self joinLines: #(
+				          '/* end commonVariable:at:put:cacheIndex: */'
+				          '							}'
+				          '							if (!GIV(primFailCode)) {'
+				          '								<guard>' )) copyReplaceAll: '<guard>' with: guard)
+		        count: 1
+		        label: modeString , ' bytecodePrimAtPut compiledMethod guard'.
+	^ { tail. body }
 ]
 
 { #category : 'private - scanning' }

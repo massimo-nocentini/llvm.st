@@ -949,6 +949,29 @@ LLVMCanonicalAndInterpPreparerTest >> testSimulateBlockTosAcrossStackIntrinsics 
 			 terminatingSet: termSet)
 ]
 
+{ #category : 'tests - preparer' }
+LLVMCanonicalAndInterpPreparerTest >> testStoresIntoCodeFlushItOnceInEveryMode [
+	"at:put:, its string form and the bytecode can write into a CompiledCode. Each flushes it after a store that
+	 succeeded; the flush of the JIT tells the AOT code as well, so with both only that one is called."
+
+	{
+		(#( true false ) -> 'llvmir_jit_flush_method_on_write').
+		(#( true true ) -> 'llvmir_jit_flush_method_on_write').
+		(#( false true ) -> 'llvmir_aot_flush_method') } do: [ :each |
+		| out |
+		out := LLVMInterpPreparer
+			       prepareInterpSource: self syntheticInterpSource
+			       bridgeDir: '/vm/llvmir'
+			       withJIT: each key first
+			       withAOT: each key second.
+		self
+			assert: (LLVMInterpPreparer countOccurrencesOf: '& 31) >= 24)' in: out)
+			equals: 3.
+		#( '' '						' ) do: [ :indent |
+			self assert: (out includesSubstring: 'if (!GIV(primFailCode)) {' , String lf , String tab , indent
+					 , '	if ((((usqInt)longAt(_rcvr) >> 24) & 31) >= 24) ' , each value , '(_rcvr);') ] ]
+]
+
 { #category : 'tests - preparer errors' }
 LLVMCanonicalAndInterpPreparerTest >> testTransformSignalsErrorOnBrokenExtOrCommonSendOrAddNewMethodToCache [
 
