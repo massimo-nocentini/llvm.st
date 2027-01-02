@@ -321,6 +321,37 @@ LLVMAOTFastLoopTest >> testDictionaryAndNumberToDoFastLoopHeartbeatReloadIR [
 	self assertIRUsesOnlyAllowedOrcExternals: todoArt module
 ]
 
+{ #category : 'tests' }
+LLVMAOTFastLoopTest >> testEveryLoopPollsForEventsEach256Turns [
+	"A gate enters its _hb block when the low 8 bits of the index are 0 (bits 3 to 10 of a tagged one), and that block compares the stack pointer with the limit."
+
+	| strides gates |
+	strides := 0.
+	gates := 0.
+	{
+		(Collection >> #inject:into:).
+		(SequenceableCollection >> #do:).
+		(Dictionary >> #associationsDo:).
+		(Dictionary >> #keysAndValuesDo:).
+		(Number >> #to:do:) } do: [ :method |
+		| lines |
+		lines := (LLVMAOTSliceLowering new lowerMethod: method) irString lines.
+		lines withIndexDo: [ :line :i |
+			((line includesSubstring: ' = and i64 %phi.') and: [
+				 (line endsWith: ', 255') or: [ line endsWith: ', 2040' ] ]) ifTrue: [
+				strides := strides + 1 ].
+			(line endsWith: '_hb:') ifTrue: [
+				gates := gates + 1.
+				self assert: (lines anySatisfy: [ :each |
+						 (each beginsWith: '  br i1 ') and: [
+							 each includesSubstring: ', label %' , line allButLast , ', label ' ] ]).
+				self assert: ((lines at: i + 1) includesSubstring: '= load volatile ptr, ptr %vm_limp').
+				self assert: ((lines at: i + 2) includesSubstring: '= icmp ult ptr ').
+				self assert: ((lines at: i + 3) beginsWith: '  br i1 ') ] ] ].
+	self assert: gates equals: 9.
+	self assert: strides equals: 9
+]
+
 { #category : 'tests - tier-up' }
 LLVMAOTFastLoopTest >> testOrcEngineOptInTierUpQueueAndPromotion [
 

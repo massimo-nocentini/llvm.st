@@ -509,17 +509,28 @@ LLVMAOTFastLoopEmitter >> emitHeapPtrCheck: anOop thenBlock: thenBlk failBlock: 
 
 { #category : 'private - helpers' }
 LLVMAOTFastLoopEmitter >> emitHeartbeatGateForIndex: idxVal spPtr: spCheckPtr prefix: pfx callBlock: callBlk bodyBlock: bodyBlk [
-	"Check `(idx & 255) == 0 && idx ~= 0` and volatile `stackLimitPtr` before calling `@llvmir_rt_aot_events`."
+	"Poll when `(idx & 255) == 0 && idx ~= 0`. callBlk handles the events, or rolls the whole loop back."
 
-	| b fn doHb hbBlk lim ovf |
+	| b |
 	b := self builder.
-	fn := self function.
-	hbBlk := fn appendBlock: pfx , '_hb'.
+	^ self
+		  emitHeartbeatGateWhen: (b
+				   and: (b icmp: #ne lhs: idxVal rhs: (LLVMValue i64: 0))
+				   and: (b icmp: #eq lhs: (b and: idxVal and: (LLVMValue i64: 255)) rhs: (LLVMValue i64: 0)))
+		  spPtr: spCheckPtr
+		  prefix: pfx
+		  callBlock: callBlk
+		  bodyBlock: bodyBlk
+]
 
-	doHb := b
-		        and: (b icmp: #ne lhs: idxVal rhs: (LLVMValue i64: 0))
-		        and: (b icmp: #eq lhs: (b and: idxVal and: (LLVMValue i64: 255)) rhs: (LLVMValue i64: 0)).
-	b condBr: doHb then: hbBlk else: bodyBlk branchWeights: self emitBranchWeightsUnlikely.
+{ #category : 'private - helpers' }
+LLVMAOTFastLoopEmitter >> emitHeartbeatGateWhen: isDue spPtr: spCheckPtr prefix: pfx callBlock: callBlk bodyBlock: bodyBlk [
+	"When isDue holds, compare with the volatile `stackLimitPtr` and go to callBlk if events wait. Answer the block that compares."
+
+	| b hbBlk ovf |
+	b := self builder.
+	hbBlk := self function appendBlock: pfx , '_hb'.
+	b condBr: isDue then: hbBlk else: bodyBlk branchWeights: self emitBranchWeightsUnlikely.
 
 	b positionAtEnd: hbBlk.
 	ovf := LLVMAOTRuntimeABI
@@ -1260,9 +1271,10 @@ LLVMAOTFastLoopEmitter >> emitInjectIntoPureLeafLoopFrom: leafChkBlk guards: gua
 	bodyBlk := fn appendBlock: 'fl_inj_leaf_body'.
 	b positionAtEnd: hb0Blk.
 	self
-		emitRollbackHeartbeatGateForIndex: iPhi
+		emitHeartbeatGateForIndex: iPhi
+		spPtr: self spBasePtr
 		prefix: 'fil'
-		dueBlock: pc0Block
+		callBlock: pc0Block
 		bodyBlock: bodyBlk.
 
 	b positionAtEnd: bodyBlk.
@@ -1914,56 +1926,20 @@ LLVMAOTFastLoopEmitter >> emitSequenceableDoFastLoopFallbackTo: pc0Block [
 ]
 
 { #category : 'private - helpers' }
-LLVMAOTFastLoopEmitter >> emitRollbackHeartbeatGateForIndex: idxVal prefix: pfx dueBlock: dueBlk bodyBlock: bodyBlk [
-	"Periodic stride-256 gate (`idx ~= 0 && (idx & 255) == 0`) branching to a direct `%vm_limp` safepoint block that rolls back to `dueBlk` (`pc_0_entry`)."
-
-	| b fn doHb hbBlk ovf |
-	b := self builder.
-	fn := self function.
-	hbBlk := fn appendBlock: pfx , '_hb'.
-
-	doHb := b
-		        and: (b icmp: #ne lhs: idxVal rhs: (LLVMValue i64: 0))
-		        and: (b icmp: #eq lhs: (b and: idxVal and: (LLVMValue i64: 255)) rhs: (LLVMValue i64: 0)).
-	b condBr: doHb then: hbBlk else: bodyBlk branchWeights: self emitBranchWeightsUnlikely.
-
-	b positionAtEnd: hbBlk.
-	ovf := LLVMAOTRuntimeABI
-		       emitStackLimitOrWasmHeartbeatCheckOn: b
-		       module: self module
-		       layout: self targetLayout
-		       spCur: self spBasePtr
-		       limPtr: self vmLimPtr
-		       decrement: 256.
-	b condBr: ovf then: dueBlk else: bodyBlk branchWeights: self emitBranchWeightsUnlikely.
-	^ hbBlk
-]
-
-{ #category : 'private - helpers' }
 LLVMAOTFastLoopEmitter >> emitSmiStrideHeartbeatGateForCur: curSmiVal spPtr: spCheckPtr prefix: pfx callBlock: callBlk bodyBlock: bodyBlk [
-	"Periodic stride-256 gate on a tagged SmallInteger counter (`(cur & 2040) == 0`, since 255 << 3 = 2040) branching to a direct `%vm_limp` safepoint block."
+	"Poll each 256 turns of a tagged SmallInteger counter (`(cur & 2040) == 0`, since 255 << 3 = 2040)."
 
-	| b fn doHb hbBlk ovf |
+	| b |
 	b := self builder.
-	fn := self function.
-	hbBlk := fn appendBlock: pfx , '_hb'.
-
-	doHb := b
-		        icmp: #eq
-		        lhs: (b and: curSmiVal and: (LLVMValue i64: 2040))
-		        rhs: (LLVMValue i64: 0).
-	b condBr: doHb then: hbBlk else: bodyBlk branchWeights: self emitBranchWeightsUnlikely.
-
-	b positionAtEnd: hbBlk.
-	ovf := LLVMAOTRuntimeABI
-		       emitStackLimitOrWasmHeartbeatCheckOn: b
-		       module: self module
-		       layout: self targetLayout
-		       spCur: spCheckPtr
-		       limPtr: self vmLimPtr
-		       decrement: 256.
-	b condBr: ovf then: callBlk else: bodyBlk branchWeights: self emitBranchWeightsUnlikely.
-	^ hbBlk
+	^ self
+		  emitHeartbeatGateWhen: (b
+				   icmp: #eq
+				   lhs: (b and: curSmiVal and: (LLVMValue i64: 2040))
+				   rhs: (LLVMValue i64: 0))
+		  spPtr: spCheckPtr
+		  prefix: pfx
+		  callBlock: callBlk
+		  bodyBlock: bodyBlk
 ]
 
 { #category : 'private - helpers' }
