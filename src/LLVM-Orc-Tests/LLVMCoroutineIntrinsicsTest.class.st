@@ -264,6 +264,18 @@ LLVMCoroutineIntrinsicsTest >> testCoroSizeAndAlignAreOverloadedOnTheResult [
 	self should: [ builder coroAlign: LLVMType i8 ] refuseWith: 'must be i32 or i64, got i8'
 ]
 
+{ #category : 'tests - handles' }
+LLVMCoroutineIntrinsicsTest >> testCoroSubfunctionAddress [
+
+	| argument |
+	argument := function argumentAt: 1.
+	self assert: (builder coroSubfunctionAddress: argument index: 1) type equals: LLVMType ptr.
+	self assertLast: '%subfn.0 = call ptr @llvm.coro.subfn.addr(ptr %a, i8 1)'.
+	self assertDeclared: 'declare ptr @llvm.coro.subfn.addr(ptr, i8)'.
+	self should: [ builder coroSubfunctionAddress: argument index: 2 ] refuseWith: 'index must be 0 (resume) or 1 (destroy), got 2'.
+	self should: [ builder coroSubfunctionAddress: nil index: 0 ] refuseWith: 'llvm.coro.subfn.addr needs a ptr, got nil'
+]
+
 { #category : 'tests - types' }
 LLVMCoroutineIntrinsicsTest >> testIntrinsicSuffixOfPointersAndAggregates [
 

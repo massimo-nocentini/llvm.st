@@ -492,6 +492,26 @@ LLVMIRBuilder >> coroSize: anIntegerType [
 	^ self coroFrameConstant: 'size' type: anIntegerType
 ]
 
+{ #category : 'coroutines - handles' }
+LLVMIRBuilder >> coroSubfunctionAddress: handleValue index: anInteger [
+	"Emit `@llvm.coro.subfn.addr`: the address of the resume (0) or destroy (1) function of a suspended coroutine.
+	Internal: LLVM makes it from coroResume: and coroDestroy:, and a frontend should use these. The functions are fastcc."
+
+	self coroCheckPointer: handleValue for: 'llvm.coro.subfn.addr'.
+	(anInteger = 0 or: [ anInteger = 1 ]) ifFalse: [
+		self error: 'The index must be 0 (resume) or 1 (destroy), got ' , anInteger printString ].
+	^ self
+		  callIntrinsic: 'llvm.coro.subfn.addr'
+		  returnType: LLVMType ptr
+		  paramTypes: {
+				  LLVMType ptr.
+				  LLVMType i8 }
+		  args: {
+				  handleValue.
+				  (LLVMValue i8: anInteger) }
+		  name: 'subfn'
+]
+
 { #category : 'coroutines - switched-resume' }
 LLVMIRBuilder >> coroSuspend: saveTokenOrNil final: aBoolean [
 	"Emit `@llvm.coro.suspend` of a switched-resume coroutine. The i8 that it answers goes into a switch: 0 resumed,
