@@ -536,7 +536,7 @@ LLVMAOTEscapeAnalyzer >> stepSpecialSend: ins temps: temps stack: stack inDepth:
 		newStack at: inDepth put: #unknown.
 		^ { temps. newStack } ].
 
-	na := LLVMSistaDecoder specialSelectorArgCounts at: op - 96 + 1.
+	na := ins sendNumArgs.
 	base := inDepth - na.
 	base to: inDepth do: [ :idx | self markAbstractValEscaped: (stack at: idx) ].
 	^ { temps. (self replaceTopN: na + 1 onStack: stack depth: inDepth with: #unknown) }

@@ -101,7 +101,7 @@ LLVMSistaDecoder >> bytecodes [
 { #category : 'private' }
 LLVMSistaDecoder >> computeStackDepthsAndCFG [
 
-	| work specialNArgs targetsSet n |
+	| work targetsSet n |
 	n := bytecodes size.
 	depthAt := Dictionary new.
 	depthAt at: 0 put: 0.
@@ -114,7 +114,6 @@ LLVMSistaDecoder >> computeStackDepthsAndCFG [
 	usesThisContext := false.
 	usesSuperSend := false.
 	usesClosures := false.
-	specialNArgs := self class specialSelectorArgCounts.
 
 	[ work isNotEmpty ] whileTrue: [
 		| cur ins op d dOut |
@@ -140,7 +139,7 @@ LLVMSistaDecoder >> computeStackDepthsAndCFG [
 			dOut := d ].
 		(op between: 96 and: 127) ifTrue: [
 			| na |
-			na := specialNArgs at: op - 95.
+			na := ins sendNumArgs.
 			d < (na + 1) ifTrue: [
 				LLVMOrcUnsupportedMethod signal: 'Stack underflow on special send ' , op asString , ' at pc ' , cur asString ].
 			dOut := d - na ].

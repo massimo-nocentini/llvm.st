@@ -384,7 +384,9 @@ LLVMSistaInstruction >> sendNumArgs [
 		^ self hasExtB
 			  ifTrue: [ base + (extB bitShift: 3) ]
 			  ifFalse: [ base ] ].
-	self error: 'Opcode ' , opcode asString , ' is not a literal send'
+	(opcode between: 96 and: 127) ifTrue: [
+		^ LLVMSistaDecoder specialSelectorArgCounts at: opcode - 95 ].
+	self error: 'Opcode ' , opcode asString , ' is not a send'
 ]
 
 { #category : 'decoding' }
@@ -414,9 +416,7 @@ LLVMSistaInstruction >> replacedOperandCount [
 	"How many stack entries I replace by the one that I push, or nil when I do not push."
 
 	(opcode between: 0 and: 82) ifTrue: [ ^ 0 ].
-	(opcode between: 96 and: 127) ifTrue: [
-		^ (LLVMSistaDecoder specialSelectorArgCounts at: opcode - 95) + 1 ].
-	((opcode between: 128 and: 175) or: [ opcode = 234 or: [ opcode = 235 ] ]) ifTrue: [
+	((opcode between: 96 and: 175) or: [ opcode = 234 or: [ opcode = 235 ] ]) ifTrue: [
 		^ self sendNumArgs + 1 ].
 	(#( 226 227 228 229 232 233 251 ) includes: opcode) ifTrue: [ ^ 0 ].
 	opcode = 231 ifTrue: [

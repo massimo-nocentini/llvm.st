@@ -360,7 +360,7 @@ LLVMAOTArithmeticAndSendEmitter >> lowerSpecialSend: ins inDepth: inDepth fastNe
 				  inDepth: inDepth
 				  fastNextBlock: (self
 						   postNonSafepointResultNextBlockFor: ins
-						   outDepth: inDepth - (LLVMSistaDecoder specialSelectorArgCounts at: op - 96 + 1)
+						   outDepth: inDepth - ins sendNumArgs
 						   fastNextBlock: fastNextBlk
 						   nextBlock: nextBlk)
 				  nextBlock: nextBlk ].
@@ -1286,7 +1286,7 @@ LLVMAOTArithmeticAndSendEmitter >> emitSendSpecialSelector: ins inDepth: inDepth
 	| b spIdx nargs surviving splsOop splsPtr selPtr sel cc rcvr bailBlk ctag inliner fallbackBlk |
 	b := self builder.
 	spIdx := ins opcode - 96.
-	nargs := LLVMSistaDecoder specialSelectorArgCounts at: spIdx + 1.
+	nargs := ins sendNumArgs.
 	surviving := inDepth - nargs - 1.
 
 	splsOop := b

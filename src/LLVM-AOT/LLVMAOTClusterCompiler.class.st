@@ -187,9 +187,7 @@ LLVMAOTClusterCompiler >> discoverCallerClusterSites [
 			op := ins opcode.
 			((self isDirectClusterSendOpcode: op) and: [
 				 (site := self lowering picSiteAtPc: ins pc) notNil ]) ifTrue: [
-				na := (op between: 96 and: 127)
-					      ifTrue: [ LLVMSistaDecoder specialSelectorArgCounts at: op - 96 + 1 ]
-					      ifFalse: [ ins sendNumArgs ].
+				na := ins sendNumArgs.
 				(site isMonomorphicPure and: [
 					 site isSuperSend not and: [
 						 site nargs = na and: [
@@ -1190,9 +1188,7 @@ LLVMAOTClusterCompiler >> stepCallerVirtualIns: ins state: state inDepth: inDept
 		 callerSendPlansByPc includesKey: ins pc ]) ifTrue: [
 		| plan na base res |
 		plan := callerSendPlansByPc at: ins pc.
-		na := (op between: 96 and: 127)
-			      ifTrue: [ LLVMSistaDecoder specialSelectorArgCounts at: op - 96 + 1 ]
-			      ifFalse: [ ins sendNumArgs ].
+		na := ins sendNumArgs.
 		base := inDepth - na.
 		(plan at: #kind) == #transactional
 			ifTrue: [
@@ -1210,7 +1206,7 @@ LLVMAOTClusterCompiler >> stepCallerVirtualIns: ins state: state inDepth: inDept
 
 	(op between: 96 and: 127) ifTrue: [
 		| na base |
-		na := LLVMSistaDecoder specialSelectorArgCounts at: op - 96 + 1.
+		na := ins sendNumArgs.
 		base := inDepth - na.
 		base to: inDepth do: [ :idx | self markVirtualEscaped: (stack at: idx) into: escaped ].
 		^ { temps. (self replaceTop: na + 1 on: stack depth: inDepth with: #unknown) } ].

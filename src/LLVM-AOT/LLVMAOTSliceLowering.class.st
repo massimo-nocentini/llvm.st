@@ -1362,7 +1362,7 @@ LLVMAOTSliceLowering >> lowerDelegatedSpecialSend: ins inDepth: inDepth nextBloc
 	| op na rcvrType argTypes nextTarget |
 	(self tryLowerSroaSpecialSend: ins inDepth: inDepth nextBlock: rawNextBlk) ifTrue: [ ^ self ].
 	op := ins opcode.
-	na := LLVMSistaDecoder specialSelectorArgCounts at: op - 96 + 1.
+	na := ins sendNumArgs.
 	rcvrType := specializationPass stackTypeAtPc: ins pc slot: inDepth - na.
 	argTypes := (1 to: na) collect: [ :k |
 		            specializationPass stackTypeAtPc: ins pc slot: inDepth - na + k ].

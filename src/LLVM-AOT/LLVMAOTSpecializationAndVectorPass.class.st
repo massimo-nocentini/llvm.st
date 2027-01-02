@@ -570,9 +570,7 @@ LLVMAOTSpecializationAndVectorPass >> observePicOriginAt: ins stack: sOut picMap
 	((op between: 96 and: 175) or: [ op = 234 ]) ifFalse: [ ^ self ].
 	site := picMap at: ins pc ifAbsent: [ ^ self ].
 	site isMonomorphic ifFalse: [ ^ self ].
-	na := (op between: 96 and: 127)
-		      ifTrue: [ LLVMSistaDecoder specialSelectorArgCounts at: op - 96 + 1 ]
-		      ifFalse: [ ins sendNumArgs ].
+	na := ins sendNumArgs.
 	rcvrIdx := sOut size - na.
 	(rcvrIdx >= 1 and: [ rcvrIdx <= sOut size ]) ifFalse: [ ^ self ].
 
@@ -906,7 +904,7 @@ LLVMAOTSpecializationAndVectorPass >> stepTypeAnalysisInstruction: ins temps: tO
 	op = 95 ifTrue: [ ^ { ins nextPc } ].
 	(op between: 96 and: 127) ifTrue: [
 		| na args rT res |
-		na := LLVMSistaDecoder specialSelectorArgCounts at: op - 96 + 1.
+		na := ins sendNumArgs.
 		args := Array new: na.
 		na to: 1 by: -1 do: [ :idx | args at: idx put: sOut removeLast ].
 		rT := sOut removeLast.
@@ -3433,11 +3431,10 @@ LLVMAOTSpecializationAndVectorPass >> hasSmallFloatOpsForPrimaryState: primarySt
 LLVMAOTSpecializationAndVectorPass >> residualSendsForPrimaryState: primaryState [
 	"Return { pc. nargs } pairs for sends not statically eliminated inline."
 
-	| dec out inlineSpecials specialNArgs heapTypes |
+	| dec out inlineSpecials heapTypes |
 	dec := self decoder.
 	out := OrderedCollection new.
 	inlineSpecials := #( 96 97 98 99 100 101 102 103 104 105 106 107 108 109 110 111 118 119 120 126 127 ).
-	specialNArgs := LLVMSistaDecoder specialSelectorArgCounts.
 	heapTypes := self class heapSpecTypes.
 	dec reachablePCs do: [ :lpc |
 		| ins op stPc inDepth pt |
@@ -3488,7 +3485,7 @@ LLVMAOTSpecializationAndVectorPass >> residualSendsForPrimaryState: primaryState
 										(stPc notNil and: [ heapTypes includes: (pt value: inDepth - 1) ])
 											ifFalse: [ out add: { lpc. 0 } ] ]
 									ifFalse: [
-										out add: { lpc. (specialNArgs at: op - 96 + 1) } ] ] ] ] ] ].
+										out add: { lpc. ins sendNumArgs } ] ] ] ] ] ].
 	^ out
 ]
 

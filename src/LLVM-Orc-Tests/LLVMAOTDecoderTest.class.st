@@ -24,6 +24,18 @@ LLVMAOTDecoderTest >> testSuccessorPcs [
 ]
 
 { #category : 'tests' }
+LLVMAOTDecoderTest >> testNumArgsOfEverySend [
+	"Literal sends, special selector sends and super sends all tell their argument count."
+
+	| dec |
+	"0 self; 1 push 0; 2 push 1; 3 at:put:; 4 size; 5 send0; 6 push 0; 7 send1; 8 push 0; 9 push 0; 10 super send2; 12 returnTop"
+	dec := LLVMSistaDecoder decodeBytecodes: #[ 76 80 81 113 114 128 80 144 80 80 235 2 92 ].
+	#( 3 2 4 0 5 0 7 1 10 2 ) pairsDo: [ :pc :numArgs |
+		self assert: (dec byPc at: pc) sendNumArgs equals: numArgs ].
+	self should: [ (dec byPc at: 0) sendNumArgs ] raise: Error
+]
+
+{ #category : 'tests' }
 LLVMAOTDecoderTest >> testRemoteTempAccessUsesTheTempVector [
 	"Opcodes 251 to 253 read the temp that holds the vector, so that temp is live before them."
 
