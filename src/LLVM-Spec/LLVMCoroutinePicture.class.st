@@ -244,6 +244,15 @@ LLVMCoroutinePicture >> linesIn: columns [
 ]
 
 { #category : 'accessing' }
+LLVMCoroutinePicture >> missingLibraryText [
+	"Nil, or what to show when this machine does not have the library that draws me."
+
+	[ CairoLibrary uniqueInstance libraryName ] on: Error do: [
+		^ String lf join: { 'The picture needs the library cairo, which is not on this machine. The program printed:'. '' } , self printedLines ].
+	^ nil
+]
+
+{ #category : 'accessing' }
 LLVMCoroutinePicture >> moves [
 	"The numbers of the events that another lane follows."
 
@@ -255,6 +264,12 @@ LLVMCoroutinePicture >> place: names and: labels in: columns [
 
 	names do: [ :each | each translateTo: (columns at: each model) center x @ (self rowOf: 0) ].
 	labels withIndexDo: [ :each :i | each translateTo: (columns at: each model key) center x @ (self rowOf: i) ]
+]
+
+{ #category : 'accessing' }
+LLVMCoroutinePicture >> printedLines [
+
+	^ events asArray collect: [ :each | each key , ': ' , each value ]
 ]
 
 { #category : 'colors' }

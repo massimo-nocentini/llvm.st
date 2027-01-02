@@ -15,7 +15,8 @@ LLVMCoroutinePictureTest >> boxesIn: aCanvas [
 { #category : 'helpers' }
 LLVMCoroutinePictureTest >> canvasOf: lines [
 
-	^ self ifCairo: [ (self pictureOf: lines) canvas ]
+	self skipWithoutCairo.
+	^ (self pictureOf: lines) canvas
 ]
 
 { #category : 'helpers' }
@@ -39,18 +40,12 @@ LLVMCoroutinePictureTest >> directoryDo: aBlock [
 { #category : 'helpers' }
 LLVMCoroutinePictureTest >> exportedFilesDo: aBlock [
 
-	self skipWithoutTools.
+	self
+		skipWithoutTools;
+		skipWithoutCairo.
 	self directoryDo: [ :directory |
-		self ifCairo: [ LLVMCoroutinePicture exportAllTo: directory ].
+		LLVMCoroutinePicture exportAllTo: directory.
 		aBlock value: (directory files asArray sort: [ :a :b | a basename <= b basename ]) ]
-]
-
-{ #category : 'helpers' }
-LLVMCoroutinePictureTest >> ifCairo: aBlock [
-
-	^ aBlock on: Error do: [ :error |
-		  (error messageText asString includesSubstring: 'libcairo') ifTrue: [ self skip: 'Cairo is not available' ].
-		  error pass ]
 ]
 
 { #category : 'helpers' }
@@ -107,6 +102,12 @@ LLVMCoroutinePictureTest >> numbersProgram [
 LLVMCoroutinePictureTest >> pictureOf: lines [
 
 	^ LLVMCoroutinePicture of: (String lf join: lines) title: 'test'
+]
+
+{ #category : 'helpers' }
+LLVMCoroutinePictureTest >> skipWithoutCairo [
+
+	(self pictureOf: #(  )) missingLibraryText ifNotNil: [ self skip: 'Cairo is not available' ]
 ]
 
 { #category : 'helpers' }
@@ -169,12 +170,17 @@ LLVMCoroutinePictureTest >> testCanvasIsAsLargeAsThePicture [
 	self assert: canvas visibleRectangle topLeft equals: 0 @ 0
 ]
 
-{ #category : 'tests - events' }
-LLVMCoroutinePictureTest >> testMovesBetweenLanes [
-	"Another lane follows the events 1 and 3. The event 2 goes on in its own lane."
+{ #category : 'tests - inspector' }
+LLVMCoroutinePictureTest >> testInspectorPrintsTheLinesWithoutCairo [
 
-	self assert: (self pictureOf: #( 'main: a' 'squares: b' 'squares: c' 'main: d' )) moves equals: #( 1 3 ).
-	self assert: (self pictureOf: #(  )) moves isEmpty
+	| presenter |
+	self skipWithoutTools.
+	presenter := self withoutCairoDo: [ self numbersProgram inspectionCoroutines: SpPresenter new ].
+	self assert: presenter class equals: SpTextPresenter.
+	self deny: presenter isEditable.
+	self
+		assert: presenter text asString lines asArray
+		equals: #( 'The picture needs the library cairo, which is not on this machine. The program printed:' '' 'numbers: yields 0' 'main: got 0' 'numbers: yields 1' 'main: got 1' )
 ]
 
 { #category : 'tests - events' }
@@ -280,8 +286,10 @@ LLVMCoroutinePictureTest >> testInspectorSaysWhichToolIsMissing [
 LLVMCoroutinePictureTest >> testInspectorShowsTheCoroutines [
 
 	| presenter |
-	self skipWithoutTools.
-	presenter := self ifCairo: [ self numbersProgram inspectionCoroutines: SpPresenter new ].
+	self
+		skipWithoutTools;
+		skipWithoutCairo.
+	presenter := self numbersProgram inspectionCoroutines: SpPresenter new.
 	self assert: ((self labelsOfEventsIn: presenter canvas) collect: [ :each | each text ]) equals: #( 'yields 0' 'got 0' 'yields 1' 'got 1' ).
 	self assert: presenter canvas controllerInteraction notNil
 ]
@@ -302,8 +310,10 @@ LLVMCoroutinePictureTest >> testInspectorShowsTheTextInItsNormalSize [
 	"A window smaller than the picture shows its start, also after the animations of the first moment."
 
 	| canvas |
-	self skipWithoutTools.
-	canvas := (self ifCairo: [ self numbersProgram inspectionCoroutines: SpPresenter new ]) canvas.
+	self
+		skipWithoutTools;
+		skipWithoutCairo.
+	canvas := (self numbersProgram inspectionCoroutines: SpPresenter new) canvas.
 	canvas extent: 300 @ 150.
 	2 timesRepeat: [
 		canvas asForm.
@@ -371,6 +381,14 @@ LLVMCoroutinePictureTest >> testMoreLanesThanColours [
 	self assert: (self boxesIn: canvas) size equals: 10
 ]
 
+{ #category : 'tests - events' }
+LLVMCoroutinePictureTest >> testMovesBetweenLanes [
+	"Another lane follows the events 1 and 3. The event 2 goes on in its own lane."
+
+	self assert: (self pictureOf: #( 'main: a' 'squares: b' 'squares: c' 'main: d' )) moves equals: #( 1 3 ).
+	self assert: (self pictureOf: #(  )) moves isEmpty
+]
+
 { #category : 'tests - modules' }
 LLVMCoroutinePictureTest >> testPictureLeavesNoFiles [
 	"Looks at the toolchains of this image, because others may work in the same directory for temporary files."
@@ -424,11 +442,12 @@ LLVMCoroutinePictureTest >> testSavePng [
 	"The file has the size of the canvas, a white background and something on it."
 
 	| picture |
+	self skipWithoutCairo.
 	picture := self pictureOf: #( 'main: a' 'squares: b' ).
 	self directoryDo: [ :directory |
 		| file form |
 		file := directory / 'picture.png'.
-		self ifCairo: [ picture savePngTo: file ].
+		picture savePngTo: file.
 		form := PNGReadWriter formFromFileNamed: file fullName.
 		self assert: form extent equals: picture canvas extent.
 		self assert: (form colorAt: 2 @ 2) equals: Color white.
@@ -439,11 +458,12 @@ LLVMCoroutinePictureTest >> testSavePng [
 LLVMCoroutinePictureTest >> testSavedPngReplacesALongerFile [
 	"Nothing of the old file stays at the end."
 
+	self skipWithoutCairo.
 	self directoryDo: [ :directory |
 		| file |
 		file := directory / 'picture.png'.
 		file writeStreamDo: [ :stream | stream nextPutAll: (String new: 200000 withAll: $x) ].
-		self ifCairo: [ (self pictureOf: #( 'main: a' )) savePngTo: file ].
+		(self pictureOf: #( 'main: a' )) savePngTo: file.
 		self deny: (file binaryReadStreamDo: [ :stream | stream upToEnd last ]) = $x asInteger description: 'The file has the end of the old one' ]
 ]
 
@@ -534,6 +554,16 @@ LLVMCoroutinePictureTest >> testTitleStandsApartFromTheLanes [
 	explanation := canvas shapes asArray detect: [ :each | each class = RSLabel and: [ each text beginsWith: 'Time goes down' ] ].
 	gap := (self labelOf: 'main' in: canvas) encompassingRectangle top - explanation encompassingRectangle bottom.
 	self assert: gap >= 14 description: 'only ' , gap rounded asString , ' pixels'
+]
+
+{ #category : 'helpers' }
+LLVMCoroutinePictureTest >> withoutCairoDo: aBlock [
+	"The library object that the drawing asks for the name of the file does not find one."
+
+	| old |
+	old := CairoLibrary instVarNamed: #uniqueInstance.
+	CairoLibrary instVarNamed: #uniqueInstance put: Object new.
+	^ aBlock ensure: [ CairoLibrary instVarNamed: #uniqueInstance put: old ]
 ]
 
 { #category : 'helpers' }
