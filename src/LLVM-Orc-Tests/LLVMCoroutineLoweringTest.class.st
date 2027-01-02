@@ -17,6 +17,14 @@ Class {
 	#package : 'LLVM-Orc-Tests'
 }
 
+{ #category : 'helpers - tools' }
+LLVMCoroutineLoweringTest >> assertNoCoroutineCallsIn: irString after: passes [
+
+	| left |
+	left := irString lines select: [ :each | (each includesSubstring: 'call ') and: [ each includesSubstring: '@llvm.coro.' ] ].
+	self assert: left isEmpty description: [ 'llvm.coro calls left by ' , passes , ': ' , left printString ]
+]
+
 { #category : 'helpers - running' }
 LLVMCoroutineLoweringTest >> assertOutput: aString [
 
@@ -176,16 +184,21 @@ LLVMCoroutineLoweringTest >> linesOf: aFunctionName in: irString [
 ]
 
 { #category : 'helpers - tools' }
-LLVMCoroutineLoweringTest >> lower: irString [
-	"The module after the coroutine passes."
+LLVMCoroutineLoweringTest >> lowered [
+	"The module after the coroutine passes, which leave no llvm.coro call."
 
-	| lowered left |
-	self run: 'opt' with: '-passes=verify -disable-output ' , (self write: irString to: 'input.ll').
-	self run: 'opt' with: '-passes="' , self coroutinePasses , '" -S ' , (self write: irString to: 'input.ll') , ' -o lowered.ll'.
-	lowered := (directory / 'lowered.ll') contents.
-	left := lowered lines select: [ :each | (each includesSubstring: 'call ') and: [ each includesSubstring: '@llvm.coro.' ] ].
-	self assert: left isEmpty description: [ 'llvm.coro calls left: ' , left printString ].
+	| lowered |
+	lowered := self loweredWith: self coroutinePasses.
+	self assertNoCoroutineCallsIn: lowered after: self coroutinePasses.
 	^ lowered
+]
+
+{ #category : 'helpers - tools' }
+LLVMCoroutineLoweringTest >> loweredWith: passes [
+	"The module after the verifier, which has to accept it, and these passes."
+
+	self run: 'opt' with: '-passes="verify,' , passes , '" -S ' , (self write: module printIR to: 'input.ll') , ' -o lowered.ll'.
+	^ (directory / 'lowered.ll') contents
 ]
 
 { #category : 'helpers - running' }
@@ -266,7 +279,7 @@ LLVMCoroutineLoweringTest >> testAllocaOutsideOfTheFrame [
 			finalSuspend;
 			endFreeingWith: 'free' ].
 	self assert: (module printIR includesSubstring: '%outside = alloca i32, align 4, !coro.outside.frame !0').
-	resume := self linesOf: 'f.resume' in: (self lower: module printIR).
+	resume := self linesOf: 'f.resume' in: self lowered.
 	self assert: (resume anySatisfy: [ :each | each includesSubstring: '%outside = alloca i32' ]).
 	self deny: (resume anySatisfy: [ :each | each includesSubstring: '%inside = alloca i32' ])
 ]
@@ -280,9 +293,7 @@ LLVMCoroutineLoweringTest >> testAsyncContextAllocIsLeftToOtherPasses [
 		b
 			coroAsyncContextDealloc: (b coroAsyncContextAlloc: pointer with: (function argumentAt: 1));
 			retVoid ].
-	self run: 'opt' with: '-passes=verify -disable-output ' , (self write: module printIR to: 'input.ll').
-	self run: 'opt' with: '-passes="' , self coroutinePasses , '" -S input.ll -o lowered.ll'.
-	lowered := (directory / 'lowered.ll') contents.
+	lowered := self loweredWith: self coroutinePasses.
 	self assert: (lowered includesSubstring: '= call ptr @llvm.coro.async.context.alloc(ptr @pointer, ptr %p1)').
 	self assert: (lowered includesSubstring: 'call void @llvm.coro.async.context.dealloc(ptr ')
 ]
@@ -346,7 +357,7 @@ LLVMCoroutineLoweringTest >> testAsyncSizeReplaceCopiesTheFinalSize [
 	first := module addAsyncFunctionPointerNamed: 'first' for: 'main' contextSize: 16.
 	second := module addAsyncFunctionPointerNamed: 'second' for: 'main' contextSize: 48.
 	self defineMain: [ :b | b coroAsyncSizeReplace: first from: second ].
-	lowered := self lower: module printIR.
+	lowered := self lowered.
 	size := [ :name |
 	        (lowered lines detect: [ :each | each beginsWith: '@' , name , ' = ' ]) substrings: ' ' ].
 	self assert: ((size value: 'first') last: 3) equals: #( 'i32' '48' '}>' ).
@@ -436,8 +447,7 @@ LLVMCoroutineLoweringTest >> testCustomAbiIsAcceptedUntilCoroSplit [
 			positionAtEnd: suspend;
 			coroEnd: nil unwind: false;
 			ret: handle ].
-	self run: 'opt' with: '-passes=coro-early,verify -S ' , (self write: module printIR to: 'input.ll') , ' -o lowered.ll'.
-	lowered := (directory / 'lowered.ll') contents.
+	lowered := self loweredWith: 'coro-early,verify'.
 	self assert: (lowered includesSubstring: '@llvm.coro.begin.custom.abi(token %id.0, ptr %p1, i32 0)')
 ]
 
@@ -620,7 +630,7 @@ LLVMCoroutineLoweringTest >> testGeneratorIsSplit [
 
 	| lowered |
 	self defineGenerator.
-	lowered := self lower: module printIR.
+	lowered := self lowered.
 	#( 'resume' 'destroy' 'cleanup' ) do: [ :each |
 		self assert: (lowered includesSubstring: 'define internal void @generator.' , each , '(ptr ') description: [ each ] ]
 ]
@@ -726,7 +736,7 @@ LLVMCoroutineLoweringTest >> testOnlyDestroyWhenComplete [
 	define value: 'marked' value: true.
 	define value: 'plain' value: false.
 	self deny: ((module functions detect: [ :each | each name = 'plain' ]) hasAttribute: 'coro_only_destroy_when_complete').
-	lowered := self lower: module printIR.
+	lowered := self lowered.
 	cleanups := #( 'marked' 'plain' ) collect: [ :name |
 		            (self linesOf: name , '.destroy' in: lowered) anySatisfy: [ :each | each includesSubstring: '@printf' ] ].
 	self assert: cleanups equals: #( false true )
@@ -735,19 +745,13 @@ LLVMCoroutineLoweringTest >> testOnlyDestroyWhenComplete [
 { #category : 'tests - pipelines' }
 LLVMCoroutineLoweringTest >> testPipelinesOfTheBuildsLowerCoroutines [
 
-	| input |
 	self defineTracingAllocator.
 	self defineGenerator.
-	input := self write: module printIR to: 'input.ll'.
 	#( 'default<O0>' 'default<O1>' 'default<O2>' 'default<O3>' 'thinlto-pre-link<O3>,thinlto<O3>' ) do: [ :passes |
 		| lowered |
-		self run: 'opt' with: '-passes="' , passes , '" -S ' , input , ' -o lowered.ll'.
-		lowered := (directory / 'lowered.ll') contents.
-		self
-			assert: ((lowered includesSubstring: '@generator.resume(') and: [
-					 (lowered lines anySatisfy: [ :each |
-						  (each includesSubstring: 'call ') and: [ each includesSubstring: '@llvm.coro.' ] ]) not ])
-			description: 'Calls of llvm.coro left by ' , passes ]
+		lowered := self loweredWith: passes.
+		self assert: (lowered includesSubstring: '@generator.resume(') description: 'Not split by ' , passes.
+		self assertNoCoroutineCallsIn: lowered after: passes ]
 ]
 
 { #category : 'tests - switched-resume' }
