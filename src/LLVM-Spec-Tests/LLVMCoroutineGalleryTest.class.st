@@ -20,3 +20,20 @@ LLVMCoroutineGalleryTest >> testMethodsOfAPattern [
 		assert: (selectorsOf value: #asyncAwait)
 		equals: #( #asyncAwait #defineAwaitIn: #defineFetchIn: #defineAsync:in:parameters:do: #definePageIn: #await:in:on: )
 ]
+
+{ #category : 'tests - text' }
+LLVMCoroutineGalleryTest >> testTextOfAPattern [
+	"A heading, the line of the class comment, the line to evaluate, the picture, and the code of all methods."
+
+	| text parts |
+	text := LLVMCoroutineGallery new textOf: #sameFringe.
+	parts := text splitOn: '```'.
+	self assert: parts size equals: 7.
+	self assert: parts first equals: (String lf join: #( '### `sameFringe`' '' 'Compare two such walks, one value of each at a time.' '' '' )).
+	self assert: parts second equals: (String lf join: #( 'smalltalk' 'LLVMCoroutinePatterns sameFringe inspect.' '' )).
+	self assert: parts third trimBoth equals: '![What the coroutines of sameFringe do, from top to bottom](images/coroutine-sameFringe.png)'.
+	#( 4 #sameFringe 6 #defineWalk:in: ) pairsDo: [ :i :selector |
+		self
+			assert: (parts at: i) lines asArray
+			equals: #( 'smalltalk' ) , (LLVMCoroutinePatterns class >> selector) sourceCode trimRight lines ]
+]
