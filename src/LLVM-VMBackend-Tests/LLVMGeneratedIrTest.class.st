@@ -95,6 +95,17 @@ LLVMGeneratedIrTest >> testPass1WithJitStubsIsWellFormed [
 			description: arch ]
 ]
 
+{ #category : 'tests' }
+LLVMGeneratedIrTest >> testPass2StencilsAreWellFormed [
+
+	#( 'x86_64' 'aarch64' ) do: [ :target |
+		self
+			assertWellFormed: (LLVMPass2StencilCompiler
+					 compileCanonicalString: LLVMPass2StencilCompilerTest new miniCanonicalIr
+					 target: target)
+			description: target ]
+]
+
 { #category : 'helpers' }
 LLVMGeneratedIrTest >> withoutStrings: line [
 

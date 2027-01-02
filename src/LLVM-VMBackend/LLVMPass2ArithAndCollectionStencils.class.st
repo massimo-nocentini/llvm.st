@@ -18,7 +18,7 @@ LLVMPass2ArithAndCollectionStencils class >> emitArithColdS1StencilNamed: stenci
 	 2. Dispatches non-numeric pointer receivers via hardware-RSB @llvmir_jit_mega_send_1.
 	 3. SmallInt overflow / BoxedFloat64 / immediate non-numeric -> @__vm_hole_thunk_arith_mixed_s1."
 
-	| fop spIdx tg bLines cip rsb cipFb |
+	| fop spIdx tg bLines cipFb |
 	opKind = 'add'
 		ifTrue: [
 			fop := 'fadd'.
@@ -85,28 +85,9 @@ LLVMPass2ArithAndCollectionStencils class >> emitArithColdS1StencilNamed: stenci
 		add: '  br label %do_fp';
 		add: 'do_fp:';
 		add: '  %yd = phi double [ %yd_sf, %dec_a_sf ], [ %yd_smi, %dec_a_smi ]';
-		add: '  %res_d = ' , fop , ' double %xd, %yd';
-		add: '  %dbits = bitcast double %res_d to i64';
-		add: '  %dlo = shl i64 %dbits, 1';
-		add: '  %dhi = lshr i64 %dbits, 63';
-		add: '  %drot = or i64 %dlo, %dhi';
-		add: '  %disz = icmp ule i64 %drot, 1';
-		add: '  br i1 %disz, label %enc_z, label %enc_nz, !prof !1';
-		add: 'enc_z:';
-		add: '  %ez0 = shl i64 %drot, 3';
-		add: '  %ez = or i64 %ez0, 4';
-		add: '  br label %finish_sf';
-		add: 'enc_nz:';
-		add: '  %drot2 = sub i64 %drot, 8070450532247928832';
-		add: '  %dchk = add i64 %drot2, -2';
-		add: '  %dfits = icmp ult i64 %dchk, 2305843009213693950';
-		add: '  br i1 %dfits, label %enc_f, label %fb, !prof !0';
-		add: 'enc_f:';
-		add: '  %ef0 = shl i64 %drot2, 3';
-		add: '  %ef = or i64 %ef0, 4';
-		add: '  br label %finish_sf';
-		add: 'finish_sf:';
-		add: '  %sf_oop = phi i64 [ %ez, %enc_z ], [ %ef, %enc_f ]';
+		add: '  %res_d = ' , fop , ' double %xd, %yd'.
+	self emitEncodeSmallFloat: '%res_d' into: bLines.
+	bLines
 		add: '  %nsp = getelementptr inbounds i64, ptr %sp, i64 1';
 		add: '  %rft = musttail call ' , ccStr
 			, 'i64 @__vm_hole_fallthrough(ptr %vm, ptr %ip, ptr %nsp, ptr %fp, i64 %sf_oop, i64 %method)';
@@ -124,37 +105,18 @@ LLVMPass2ArithAndCollectionStencils class >> emitArithColdS1StencilNamed: stenci
 		add: '  br i1 %ok_m, label %do_mega, label %fb, !prof !0';
 		add: 'do_mega:';
 		add: '  %sp_c = getelementptr inbounds i64, ptr %sp, i64 -1';
-		add: '  store i64 %tos, ptr %sp_c, align 8';
-		add: '  %p_s0 = getelementptr inbounds i8, ptr %vm, i64 '
-			, LLVMHotStateOffsets offJitScr0 printString;
-		add: '  %ci64 = zext i32 %ci to i64';
-		add: '  store i64 %ci64, ptr %p_s0, align 8';
-		add: '  %p_s1 = getelementptr inbounds i8, ptr %vm, i64 '
-			, LLVMHotStateOffsets offJitScr1 printString;
-		add: '  store ptr null, ptr %p_s1, align 8';
-		add: '  %p_spl = getelementptr inbounds i8, ptr %vm, i64 '
-			, LLVMHotStateOffsets offSplSels printString;
-		add: '  %spls = load i64, ptr %p_spl, align 8';
-		add: '  %splp = inttoptr i64 %spls to ptr';
-		add: '  %p_sel = getelementptr inbounds i8, ptr %splp, i64 '
-			, (8 + (spIdx * 16)) printString;
-		add: '  %sel = load i64, ptr %p_sel, align 8'.
-	cip := LLVMPass2HoleHelpers emitCurIpInto: bLines tg: tg target: target.
-	rsb := LLVMPass2HoleHelpers
-		       emitRsbCallInto: bLines
-		       tg: tg
-		       target: target
-		       entryPtr: '@__vm_hole_thunk_mega_send_1'
-		       cip: cip
-		       curSp: '%sp_c'
-		       rcvr: '%r'
-		       cm: '%sel'
-		       indirectReg: true.
-	bLines add:
-		'  %rmg = musttail call ' , ccStr
-		, 'i64 @__vm_hole_fallthrough(ptr %vm, ptr poison, ptr ' , (rsb at: 1)
-		, ', ptr ' , (rsb at: 2) , ', i64 ' , (rsb at: 3) , ', i64 ' , (rsb at: 4) , ')'.
-	bLines add: '  ret i64 %rmg'.
+		add: '  store i64 %tos, ptr %sp_c, align 8'.
+	self
+		emitMegaSend: spIdx
+		nargs: 1
+		curSp: '%sp_c'
+		rcvr: '%r'
+		dropResult: false
+		callerIp: 'cur_ip_off'
+		tg: tg
+		callingConvention: ccStr
+		target: target
+		into: bLines.
 	bLines add: 'fb:'.
 	cipFb := LLVMPass2HoleHelpers emitCurIpInto: bLines tg: tg target: target.
 	LLVMPass2HoleHelpers
@@ -180,7 +142,7 @@ LLVMPass2ArithAndCollectionStencils class >> emitAtColdS1StencilCallingConventio
 	 3. All other non-forwarded classes: direct RSB call to @llvmir_jit_mega_send_1.
 	 4. Array/ByteString/ByteArray misses: generic fallback."
 
-	| tg bLines cip rsb cipFb |
+	| tg bLines cipFb |
 	tg := LLVMTempNameGenerator prefix: 'atc_'.
 	bLines := OrderedCollection new: 100.
 	bLines
@@ -206,30 +168,9 @@ LLVMPass2ArithAndCollectionStencils class >> emitAtColdS1StencilCallingConventio
 		add: '  %is_ba = icmp eq i32 %ci, %bci';
 		add: '  %is_any_b = or i1 %is_str, %is_ba';
 		add: '  %do_b = and i1 %is_any_b, %ix_smi';
-		add: '  br i1 %do_b, label %b_ns, label %chk_i32';
-		add: 'b_ns:';
-		add: '  %p_bns = getelementptr inbounds i8, ptr %rp, i64 7';
-		add: '  %bns8 = load i8, ptr %p_bns, align 1';
-		add: '  %b_ovf = icmp eq i8 %bns8, -1';
-		add: '  br i1 %b_ovf, label %b_ovfb, label %b_smb, !prof !1';
-		add: 'b_ovfb:';
-		add: '  %p_bovf = getelementptr inbounds i8, ptr %rp, i64 -8';
-		add: '  %raw_bovf = load i64, ptr %p_bovf, align 8';
-		add: '  %bns_big = and i64 %raw_bovf, 72057594037927935';
-		add: '  br label %b_chk';
-		add: 'b_smb:';
-		add: '  %bns_sm = zext i8 %bns8 to i64';
-		add: '  br label %b_chk';
-		add: 'b_chk:';
-		add: '  %bns = phi i64 [ %bns_big, %b_ovfb ], [ %bns_sm, %b_smb ]';
-		add: '  %bns8x = shl i64 %bns, 3';
-		add: '  %bfmt0 = lshr i32 %hdr, 24';
-		add: '  %brem = and i32 %bfmt0, 7';
-		add: '  %brem64 = zext i32 %brem to i64';
-		add: '  %blen = sub i64 %bns8x, %brem64';
-		add: '  %bi_raw = ashr i64 %tos, 3';
-		add: '  %bi = add i64 %bi_raw, -1';
-		add: '  %b_inb = icmp ult i64 %bi, %blen';
+		add: '  br i1 %do_b, label %b_ns, label %chk_i32'.
+	self emitBoundsCheck: 'b' index: '%tos' elementShift: 3 into: bLines.
+	bLines
 		add: '  br i1 %b_inb, label %b_ld, label %fb, !prof !0';
 		add: 'b_ld:';
 		add: '  %boff = add i64 %bi, 8';
@@ -300,37 +241,18 @@ LLVMPass2ArithAndCollectionStencils class >> emitAtColdS1StencilCallingConventio
 		add: '  br i1 %ok_m, label %do_mega, label %fb, !prof !0';
 		add: 'do_mega:';
 		add: '  %sp_c = getelementptr inbounds i64, ptr %sp, i64 -1';
-		add: '  store i64 %tos, ptr %sp_c, align 8';
-		add: '  %p_s0 = getelementptr inbounds i8, ptr %vm, i64 '
-			, LLVMHotStateOffsets offJitScr0 printString;
-		add: '  %ci64 = zext i32 %ci to i64';
-		add: '  store i64 %ci64, ptr %p_s0, align 8';
-		add: '  %p_s1 = getelementptr inbounds i8, ptr %vm, i64 '
-			, LLVMHotStateOffsets offJitScr1 printString;
-		add: '  store ptr null, ptr %p_s1, align 8';
-		add: '  %p_spl = getelementptr inbounds i8, ptr %vm, i64 '
-			, LLVMHotStateOffsets offSplSels printString;
-		add: '  %spls = load i64, ptr %p_spl, align 8';
-		add: '  %splp = inttoptr i64 %spls to ptr';
-		add: '  %p_sel = getelementptr inbounds i8, ptr %splp, i64 '
-			, (8 + (16 * 16)) printString;
-		add: '  %sel = load i64, ptr %p_sel, align 8'.
-	cip := LLVMPass2HoleHelpers emitCurIpInto: bLines tg: tg target: target.
-	rsb := LLVMPass2HoleHelpers
-		       emitRsbCallInto: bLines
-		       tg: tg
-		       target: target
-		       entryPtr: '@__vm_hole_thunk_mega_send_1'
-		       cip: cip
-		       curSp: '%sp_c'
-		       rcvr: '%r'
-		       cm: '%sel'
-		       indirectReg: true.
-	bLines add:
-		'  %rmg = musttail call ' , ccStr
-		, 'i64 @__vm_hole_fallthrough(ptr %vm, ptr poison, ptr ' , (rsb at: 1)
-		, ', ptr ' , (rsb at: 2) , ', i64 ' , (rsb at: 3) , ', i64 ' , (rsb at: 4) , ')'.
-	bLines add: '  ret i64 %rmg'.
+		add: '  store i64 %tos, ptr %sp_c, align 8'.
+	self
+		emitMegaSend: 16
+		nargs: 1
+		curSp: '%sp_c'
+		rcvr: '%r'
+		dropResult: false
+		callerIp: 'cur_ip_off'
+		tg: tg
+		callingConvention: ccStr
+		target: target
+		into: bLines.
 	bLines add: 'fb:'.
 	cipFb := LLVMPass2HoleHelpers emitCurIpInto: bLines tg: tg target: target.
 	LLVMPass2HoleHelpers
@@ -356,7 +278,7 @@ LLVMPass2ArithAndCollectionStencils class >> emitAtPutColdS1StencilNamed: stenci
 	 3. All other non-forwarded classes: direct hardware-RSB call to @llvmir_jit_mega_send_2.
 	 4. Array/ByteString/ByteArray misses: generic fallback."
 
-	| tg retTos bLines cip rsb ftTos cipFb |
+	| tg retTos bLines cipFb |
 	tg := LLVMTempNameGenerator prefix: 'apc_' , stencilName , '_'.
 	retTos := popResultBoolean
 		          ifTrue: [ 'poison' ]
@@ -396,30 +318,9 @@ LLVMPass2ArithAndCollectionStencils class >> emitAtPutColdS1StencilNamed: stenci
 		add: '  %bval = lshr i64 %tos, 3';
 		add: '  %bv_ok = icmp ult i64 %bval, 256';
 		add: '  %v_ok = and i1 %vt_ok, %bv_ok';
-		add: '  br i1 %v_ok, label %b_ns, label %fb, !prof !0';
-		add: 'b_ns:';
-		add: '  %p_bns = getelementptr inbounds i8, ptr %rp, i64 7';
-		add: '  %bns8 = load i8, ptr %p_bns, align 1';
-		add: '  %b_ovf = icmp eq i8 %bns8, -1';
-		add: '  br i1 %b_ovf, label %b_ovfb, label %b_smb, !prof !1';
-		add: 'b_ovfb:';
-		add: '  %p_bovf = getelementptr inbounds i8, ptr %rp, i64 -8';
-		add: '  %raw_bovf = load i64, ptr %p_bovf, align 8';
-		add: '  %bns_big = and i64 %raw_bovf, 72057594037927935';
-		add: '  br label %b_chk';
-		add: 'b_smb:';
-		add: '  %bns_sm = zext i8 %bns8 to i64';
-		add: '  br label %b_chk';
-		add: 'b_chk:';
-		add: '  %bns = phi i64 [ %bns_big, %b_ovfb ], [ %bns_sm, %b_smb ]';
-		add: '  %bns8x = shl i64 %bns, 3';
-		add: '  %bfmt0 = lshr i32 %hdr, 24';
-		add: '  %brem = and i32 %bfmt0, 7';
-		add: '  %brem64 = zext i32 %brem to i64';
-		add: '  %blen = sub i64 %bns8x, %brem64';
-		add: '  %bi_raw = ashr i64 %ix, 3';
-		add: '  %bi = add i64 %bi_raw, -1';
-		add: '  %b_inb = icmp ult i64 %bi, %blen';
+		add: '  br i1 %v_ok, label %b_ns, label %fb, !prof !0'.
+	self emitBoundsCheck: 'b' index: '%ix' elementShift: 3 into: bLines.
+	bLines
 		add: '  br i1 %b_inb, label %b_st, label %fb, !prof !0';
 		add: 'b_st:';
 		add: '  %boff = add i64 %bi, 8';
@@ -495,40 +396,18 @@ LLVMPass2ArithAndCollectionStencils class >> emitAtPutColdS1StencilNamed: stenci
 		add: '  br i1 %ok_m, label %do_mega, label %fb, !prof !0';
 		add: 'do_mega:';
 		add: '  %sp_c = getelementptr inbounds i64, ptr %sp, i64 -1';
-		add: '  store i64 %tos, ptr %sp_c, align 8';
-		add: '  %p_s0 = getelementptr inbounds i8, ptr %vm, i64 '
-			, LLVMHotStateOffsets offJitScr0 printString;
-		add: '  %ci64 = zext i32 %ci to i64';
-		add: '  store i64 %ci64, ptr %p_s0, align 8';
-		add: '  %p_s1 = getelementptr inbounds i8, ptr %vm, i64 '
-			, LLVMHotStateOffsets offJitScr1 printString;
-		add: '  store ptr null, ptr %p_s1, align 8';
-		add: '  %p_spl = getelementptr inbounds i8, ptr %vm, i64 '
-			, LLVMHotStateOffsets offSplSels printString;
-		add: '  %spls = load i64, ptr %p_spl, align 8';
-		add: '  %splp = inttoptr i64 %spls to ptr';
-		add: '  %p_sel = getelementptr inbounds i8, ptr %splp, i64 '
-			, (8 + (17 * 16)) printString;
-		add: '  %sel = load i64, ptr %p_sel, align 8'.
-	cip := LLVMPass2HoleHelpers emitCurIpInto: bLines tg: tg target: target.
-	rsb := LLVMPass2HoleHelpers
-		       emitRsbCallInto: bLines
-		       tg: tg
-		       target: target
-		       entryPtr: '@__vm_hole_thunk_mega_send_2'
-		       cip: cip
-		       curSp: '%sp_c'
-		       rcvr: '%r'
-		       cm: '%sel'
-		       indirectReg: true.
-	ftTos := popResultBoolean
-		         ifTrue: [ 'poison' ]
-		         ifFalse: [ rsb at: 3 ].
-	bLines add:
-		'  %rmg = musttail call ' , ccStr
-		, 'i64 @__vm_hole_fallthrough(ptr %vm, ptr poison, ptr ' , (rsb at: 1)
-		, ', ptr ' , (rsb at: 2) , ', i64 ' , ftTos , ', i64 ' , (rsb at: 4) , ')'.
-	bLines add: '  ret i64 %rmg'.
+		add: '  store i64 %tos, ptr %sp_c, align 8'.
+	self
+		emitMegaSend: 17
+		nargs: 2
+		curSp: '%sp_c'
+		rcvr: '%r'
+		dropResult: popResultBoolean
+		callerIp: 'cur_ip_off'
+		tg: tg
+		callingConvention: ccStr
+		target: target
+		into: bLines.
 	bLines add: 'fb:'.
 	cipFb := LLVMPass2HoleHelpers emitCurIpInto: bLines tg: tg target: target.
 	LLVMPass2HoleHelpers
@@ -543,6 +422,67 @@ LLVMPass2ArithAndCollectionStencils class >> emitAtPutColdS1StencilNamed: stenci
 		method: '%method'.
 	bLines add: '}'.
 	^ String lf join: bLines
+]
+
+{ #category : 'private' }
+LLVMPass2ArithAndCollectionStencils class >> emitBoundsCheck: p index: index elementShift: elementShift into: bLines [
+	"Open the block <p>_ns. Read the size of %rp, whose slots hold 2^elementShift elements each, and compare the
+	 one-based SmallInteger index with it: %<p>i is the zero-based index and %<p>_inb says whether it is in bounds."
+
+	| elementsPerSlot |
+	elementsPerSlot := 1 << elementShift.
+	bLines
+		add: p , '_ns:';
+		add: '  %p_' , p , 'ns = getelementptr inbounds i8, ptr %rp, i64 7';
+		add: '  %' , p , 'ns8 = load i8, ptr %p_' , p , 'ns, align 1';
+		add: '  %' , p , '_ovf = icmp eq i8 %' , p , 'ns8, -1';
+		add: '  br i1 %' , p , '_ovf, label %' , p , '_ovfb, label %' , p , '_smb, !prof !1';
+		add: p , '_ovfb:';
+		add: '  %p_' , p , 'ovf = getelementptr inbounds i8, ptr %rp, i64 -8';
+		add: '  %raw_' , p , 'ovf = load i64, ptr %p_' , p , 'ovf, align 8';
+		add: '  %' , p , 'ns_big = and i64 %raw_' , p , 'ovf, 72057594037927935';
+		add: '  br label %' , p , '_chk';
+		add: p , '_smb:';
+		add: '  %' , p , 'ns_sm = zext i8 %' , p , 'ns8 to i64';
+		add: '  br label %' , p , '_chk';
+		add: p , '_chk:';
+		add: '  %' , p , 'ns = phi i64 [ %' , p , 'ns_big, %' , p , '_ovfb ], [ %' , p , 'ns_sm, %' , p , '_smb ]';
+		add: '  %' , p , 'ns' , elementsPerSlot printString , 'x = shl i64 %' , p , 'ns, ' , elementShift printString;
+		add: '  %' , p , 'fmt0 = lshr i32 %hdr, 24';
+		add: '  %' , p , 'rem = and i32 %' , p , 'fmt0, ' , (elementsPerSlot - 1) printString;
+		add: '  %' , p , 'rem64 = zext i32 %' , p , 'rem to i64';
+		add: '  %' , p , 'len = sub i64 %' , p , 'ns' , elementsPerSlot printString , 'x, %' , p , 'rem64';
+		add: '  %' , p , 'i_raw = ashr i64 ' , index , ', 3';
+		add: '  %' , p , 'i = add i64 %' , p , 'i_raw, -1';
+		add: '  %' , p , '_inb = icmp ult i64 %' , p , 'i, %' , p , 'len'
+]
+
+{ #category : 'private' }
+LLVMPass2ArithAndCollectionStencils class >> emitEncodeSmallFloat: double into: bLines [
+	"Box the double as the SmallFloat64 %sf_oop, in the block finish_sf. One that does not fit goes to fb."
+
+	bLines
+		add: '  %dbits = bitcast double ' , double , ' to i64';
+		add: '  %dlo = shl i64 %dbits, 1';
+		add: '  %dhi = lshr i64 %dbits, 63';
+		add: '  %drot = or i64 %dlo, %dhi';
+		add: '  %disz = icmp ule i64 %drot, 1';
+		add: '  br i1 %disz, label %enc_z, label %enc_nz, !prof !1';
+		add: 'enc_z:';
+		add: '  %ez0 = shl i64 %drot, 3';
+		add: '  %ez = or i64 %ez0, 4';
+		add: '  br label %finish_sf';
+		add: 'enc_nz:';
+		add: '  %drot2 = sub i64 %drot, 8070450532247928832';
+		add: '  %dchk = add i64 %drot2, -2';
+		add: '  %dfits = icmp ult i64 %dchk, 2305843009213693950';
+		add: '  br i1 %dfits, label %enc_f, label %fb, !prof !0';
+		add: 'enc_f:';
+		add: '  %ef0 = shl i64 %drot2, 3';
+		add: '  %ef = or i64 %ef0, 4';
+		add: '  br label %finish_sf';
+		add: 'finish_sf:';
+		add: '  %sf_oop = phi i64 [ %ez, %enc_z ], [ %ef, %enc_f ]'
 ]
 
 { #category : 'emitting' }
@@ -853,7 +793,7 @@ LLVMPass2ArithAndCollectionStencils class >> emitFusedTempFloatColdStencilNamed:
 	"Cold companion for fused_{add,sub}_temp_s1 and fused_add_temps_store_s0: handles SmallFloat64 inline before falling back to
 	 @__vm_hole_thunk_generic_s{0,1}."
 
-	| tg bLines o32 off0 o32b off1 pR rV pA aV fbTh fbTos notSfLbl fop spIdx cipM rsb cip |
+	| tg bLines o32 off0 o32b off1 pR rV pA aV fbTh fbTos notSfLbl fop spIdx cip |
 	tg := LLVMTempNameGenerator prefix: 'ftf_' , stencilName , '_'.
 	bLines := OrderedCollection new: 120.
 	bLines add:
@@ -931,28 +871,8 @@ LLVMPass2ArithAndCollectionStencils class >> emitFusedTempFloatColdStencilNamed:
 		       ifTrue: [ 'fsub' ]
 		       ifFalse: [ 'fadd' ].
 	bLines
-		add: '  %res_d = ' , fop , ' double %xd, %yd';
-		add: '  %dbits = bitcast double %res_d to i64';
-		add: '  %dlo = shl i64 %dbits, 1';
-		add: '  %dhi = lshr i64 %dbits, 63';
-		add: '  %drot = or i64 %dlo, %dhi';
-		add: '  %disz = icmp ule i64 %drot, 1';
-		add: '  br i1 %disz, label %enc_z, label %enc_nz, !prof !1';
-		add: 'enc_z:';
-		add: '  %ez0 = shl i64 %drot, 3';
-		add: '  %ez = or i64 %ez0, 4';
-		add: '  br label %finish_sf';
-		add: 'enc_nz:';
-		add: '  %drot2 = sub i64 %drot, 8070450532247928832';
-		add: '  %dchk = add i64 %drot2, -2';
-		add: '  %dfits = icmp ult i64 %dchk, 2305843009213693950';
-		add: '  br i1 %dfits, label %enc_f, label %fb, !prof !0';
-		add: 'enc_f:';
-		add: '  %ef0 = shl i64 %drot2, 3';
-		add: '  %ef = or i64 %ef0, 4';
-		add: '  br label %finish_sf';
-		add: 'finish_sf:';
-		add: '  %sf_oop = phi i64 [ %ez, %enc_z ], [ %ef, %enc_f ]'.
+		add: '  %res_d = ' , fop , ' double %xd, %yd'.
+	self emitEncodeSmallFloat: '%res_d' into: bLines.
 	kind = 'add_temps_store'
 		ifTrue: [
 			bLines add: '  store i64 %sf_oop, ptr ' , pR , ', align 8'.
@@ -984,42 +904,18 @@ LLVMPass2ArithAndCollectionStencils class >> emitFusedTempFloatColdStencilNamed:
 			add: '  %sp_r = getelementptr inbounds i64, ptr %sp, i64 -1';
 			add: '  store i64 ' , rV , ', ptr %sp_r, align 8';
 			add: '  %sp_c = getelementptr inbounds i64, ptr %sp, i64 -2';
-			add: '  store i64 ' , aV , ', ptr %sp_c, align 8';
-			add: '  %p_s0 = getelementptr inbounds i8, ptr %vm, i64 '
-				, LLVMHotStateOffsets offJitScr0 printString;
-			add: '  %ci64 = zext i32 %ci to i64';
-			add: '  store i64 %ci64, ptr %p_s0, align 8';
-			add: '  %p_s1 = getelementptr inbounds i8, ptr %vm, i64 '
-				, LLVMHotStateOffsets offJitScr1 printString;
-			add: '  store ptr null, ptr %p_s1, align 8';
-			add: '  %p_spl = getelementptr inbounds i8, ptr %vm, i64 '
-				, LLVMHotStateOffsets offSplSels printString;
-			add: '  %spls = load i64, ptr %p_spl, align 8';
-			add: '  %splp = inttoptr i64 %spls to ptr';
-			add: '  %p_sel = getelementptr inbounds i8, ptr %splp, i64 '
-				, (8 + (spIdx * 16)) printString;
-			add: '  %sel = load i64, ptr %p_sel, align 8'.
-		cipM := LLVMPass2HoleHelpers
-			        emitCurIpInto: bLines
-			        tg: tg
-			        target: target
-			        holeName: 'caller_ip_off'.
-		rsb := LLVMPass2HoleHelpers
-			       emitRsbCallInto: bLines
-			       tg: tg
-			       target: target
-			       entryPtr: '@__vm_hole_thunk_mega_send_1'
-			       cip: cipM
-			       curSp: '%sp_c'
-			       rcvr: rV
-			       cm: '%sel'
-			       indirectReg: true.
-		bLines add:
-			'  %rmg = musttail call ' , ccStr
-			, 'i64 @__vm_hole_fallthrough(ptr %vm, ptr poison, ptr ' , (rsb at: 1)
-			, ', ptr ' , (rsb at: 2) , ', i64 ' , (rsb at: 3) , ', i64 '
-			, (rsb at: 4) , ')'.
-		bLines add: '  ret i64 %rmg' ].
+			add: '  store i64 ' , aV , ', ptr %sp_c, align 8'.
+		self
+			emitMegaSend: spIdx
+			nargs: 1
+			curSp: '%sp_c'
+			rcvr: rV
+			dropResult: false
+			callerIp: 'caller_ip_off'
+			tg: tg
+			callingConvention: ccStr
+			target: target
+			into: bLines ].
 
 	bLines add: 'fb:'.
 	cip := LLVMPass2HoleHelpers emitCurIpInto: bLines tg: tg target: target.
@@ -1037,6 +933,52 @@ LLVMPass2ArithAndCollectionStencils class >> emitFusedTempFloatColdStencilNamed:
 	^ String lf join: bLines
 ]
 
+{ #category : 'private' }
+LLVMPass2ArithAndCollectionStencils class >> emitMegaSend: selectorIndex nargs: nargs curSp: curSp rcvr: rcvr dropResult: dropResult callerIp: callerIpHole tg: tg callingConvention: ccStr target: target into: bLines [
+	"Send the special selector at selectorIndex to rcvr, whose class index is in %ci, through the mega send of the
+	 runtime, and go on with the next stencil. The arguments are in memory at curSp."
+
+	| cip rsb resultTos |
+	bLines
+		add: '  %p_s0 = getelementptr inbounds i8, ptr %vm, i64 '
+			, LLVMHotStateOffsets offJitScr0 printString;
+		add: '  %ci64 = zext i32 %ci to i64';
+		add: '  store i64 %ci64, ptr %p_s0, align 8';
+		add: '  %p_s1 = getelementptr inbounds i8, ptr %vm, i64 '
+			, LLVMHotStateOffsets offJitScr1 printString;
+		add: '  store ptr null, ptr %p_s1, align 8';
+		add: '  %p_spl = getelementptr inbounds i8, ptr %vm, i64 '
+			, LLVMHotStateOffsets offSplSels printString;
+		add: '  %spls = load i64, ptr %p_spl, align 8';
+		add: '  %splp = inttoptr i64 %spls to ptr';
+		add: '  %p_sel = getelementptr inbounds i8, ptr %splp, i64 '
+			, (8 + (selectorIndex * 16)) printString;
+		add: '  %sel = load i64, ptr %p_sel, align 8'.
+	cip := LLVMPass2HoleHelpers
+		       emitCurIpInto: bLines
+		       tg: tg
+		       target: target
+		       holeName: callerIpHole.
+	rsb := LLVMPass2HoleHelpers
+		       emitRsbCallInto: bLines
+		       tg: tg
+		       target: target
+		       entryPtr: '@__vm_hole_thunk_mega_send_' , nargs printString
+		       cip: cip
+		       curSp: curSp
+		       rcvr: rcvr
+		       cm: '%sel'
+		       indirectReg: true.
+	resultTos := dropResult
+		             ifTrue: [ 'poison' ]
+		             ifFalse: [ rsb at: 3 ].
+	bLines add:
+		'  %rmg = musttail call ' , ccStr
+		, 'i64 @__vm_hole_fallthrough(ptr %vm, ptr poison, ptr ' , (rsb at: 1)
+		, ', ptr ' , (rsb at: 2) , ', i64 ' , resultTos , ', i64 ' , (rsb at: 4) , ')'.
+	bLines add: '  ret i64 %rmg'
+]
+
 { #category : 'emitting' }
 LLVMPass2ArithAndCollectionStencils class >> emitSizeColdStencilNamed: stencilName callingConvention: ccStr target: target inTos: inTos [
 	"Cold companion for send_size_fast_s{0,1}:
@@ -1044,7 +986,7 @@ LLVMPass2ArithAndCollectionStencils class >> emitSizeColdStencilNamed: stencilNa
 	 2. All other non-forwarded classes: direct hardware-RSB call to @llvmir_jit_mega_send_0.
 	 3. Unpromoted ByteArray or forwarded/immediate: generic fallback."
 
-	| tg bLines rV spPost fbTh fbTos cip rsb cipFb |
+	| tg bLines rV spPost fbTh fbTos cipFb |
 	tg := LLVMTempNameGenerator prefix: 'szc_' , stencilName , '_'.
 	bLines := OrderedCollection new: 85.
 	bLines add:
@@ -1117,37 +1059,18 @@ LLVMPass2ArithAndCollectionStencils class >> emitSizeColdStencilNamed: stencilNa
 		add: '  %ok2 = and i1 %n50, %n52';
 		add: '  %ok_m = and i1 %ok1, %ok2';
 		add: '  br i1 %ok_m, label %do_mega, label %fb, !prof !0';
-		add: 'do_mega:';
-		add: '  %p_s0 = getelementptr inbounds i8, ptr %vm, i64 '
-			, LLVMHotStateOffsets offJitScr0 printString;
-		add: '  %ci64 = zext i32 %ci to i64';
-		add: '  store i64 %ci64, ptr %p_s0, align 8';
-		add: '  %p_s1 = getelementptr inbounds i8, ptr %vm, i64 '
-			, LLVMHotStateOffsets offJitScr1 printString;
-		add: '  store ptr null, ptr %p_s1, align 8';
-		add: '  %p_spl = getelementptr inbounds i8, ptr %vm, i64 '
-			, LLVMHotStateOffsets offSplSels printString;
-		add: '  %spls = load i64, ptr %p_spl, align 8';
-		add: '  %splp = inttoptr i64 %spls to ptr';
-		add: '  %p_sel = getelementptr inbounds i8, ptr %splp, i64 '
-			, (8 + (18 * 16)) printString;
-		add: '  %sel = load i64, ptr %p_sel, align 8'.
-	cip := LLVMPass2HoleHelpers emitCurIpInto: bLines tg: tg target: target.
-	rsb := LLVMPass2HoleHelpers
-		       emitRsbCallInto: bLines
-		       tg: tg
-		       target: target
-		       entryPtr: '@__vm_hole_thunk_mega_send_0'
-		       cip: cip
-		       curSp: spPost
-		       rcvr: rV
-		       cm: '%sel'
-		       indirectReg: true.
-	bLines add:
-		'  %rmg = musttail call ' , ccStr
-		, 'i64 @__vm_hole_fallthrough(ptr %vm, ptr poison, ptr ' , (rsb at: 1)
-		, ', ptr ' , (rsb at: 2) , ', i64 ' , (rsb at: 3) , ', i64 ' , (rsb at: 4) , ')'.
-	bLines add: '  ret i64 %rmg'.
+		add: 'do_mega:'.
+	self
+		emitMegaSend: 18
+		nargs: 0
+		curSp: spPost
+		rcvr: rV
+		dropResult: false
+		callerIp: 'cur_ip_off'
+		tg: tg
+		callingConvention: ccStr
+		target: target
+		into: bLines.
 	bLines add: 'fb:'.
 	cipFb := LLVMPass2HoleHelpers emitCurIpInto: bLines tg: tg target: target.
 	LLVMPass2HoleHelpers
