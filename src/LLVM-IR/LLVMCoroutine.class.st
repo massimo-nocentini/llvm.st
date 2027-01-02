@@ -35,6 +35,49 @@ module
 ```
 
 `opt -O2` lowers coroutines like everything else. Alone their passes are `-passes=""coro-early,cgscc(coro-split),coro-cleanup""`, with coro-elide and coro-annotation-elide to avoid allocations. `LLVMCoroutineLoweringTest` has programs for all ABIs, `LLVMCoroutineWasmTest` runs them as WebAssembly.
+
+These are all intrinsics for coroutines of LLVM 23.1.7. The builder checks the arguments where LLVM only crashes or stops. The attributes presplitcoroutine, coro_only_destroy_when_complete and coro_elide_safe come from the coroId... messages, `destroyOnlyWhenComplete` and `LLVMIRBuilder>>callElideSafe:args:`, the metadata coro.outside.frame from `LLVMIRBuilder>>coroAllocaOutsideFrame:name:align:`.
+
+| Intrinsic | Messages to `LLVMIRBuilder` | Remarks |
+| --- | --- | --- |
+| `llvm.coro.id` | `coroIdAlign:promise:`, `coroIdAlign:promise:function:info:` | The function and the info of the second message are internal: the passes fill them in. |
+| `llvm.coro.alloc` | `coroAlloc:` | False when the allocation was elided. |
+| `llvm.coro.size` | `coroSize:` | |
+| `llvm.coro.align` | `coroAlign:` | |
+| `llvm.coro.begin` | `coroBegin:memory:` | |
+| `llvm.coro.begin.custom.abi` | `coroBegin:memory:customAbi:` | Needs an LLVM plugin with the ABI: a plain `opt` crashes in CoroSplit. |
+| `llvm.coro.free` | `coroFree:frame:` | Null when there is nothing to free. |
+| `llvm.coro.dead` | `coroDead:` | The frame is not used any more; lets LLVM elide it without a destroy. |
+| `llvm.coro.save` | `coroSave:` | |
+| `llvm.coro.suspend` | `coroSuspend:final:` | Answers -1 (suspended), 0 (resumed) or 1 (destroyed). |
+| `llvm.coro.end` | `coroEnd:unwind:`, `coroEnd:results:` | With `coroEndResults:` in coroutines of the kind retcon.once. |
+| `llvm.coro.is_in_ramp` | `coroIsInRamp` | False in the functions that continue the coroutine. |
+| `llvm.coro.await.suspend.void` | `coroAwaitSuspendVoid:awaiter:handle:` | |
+| `llvm.coro.await.suspend.bool` | `coroAwaitSuspendBool:awaiter:handle:` | False: go on without suspending. |
+| `llvm.coro.await.suspend.handle` | `coroAwaitSuspendHandle:awaiter:handle:` | Goes on with another coroutine, as a tail call. |
+| `llvm.coro.resume` | `coroResume:` | |
+| `llvm.coro.destroy` | `coroDestroy:` | |
+| `llvm.coro.done` | `coroDone:` | Only at a final suspend. |
+| `llvm.coro.promise` | `coroPromise:align:`, `coroHandleFromPromise:align:` | From the handle to the promise, and back. |
+| `llvm.coro.frame` | `coroFrame` | |
+| `llvm.coro.noop` | `coroNoop` | A coroutine that does nothing. |
+| `llvm.coro.subfn.addr` | `coroSubfunctionAddress:index:` | Internal: made by CoroEarly. |
+| `llvm.coro.id.retcon` | `coroIdRetcon:align:prototype:allocator:deallocator:size:` | |
+| `llvm.coro.id.retcon.once` | `coroIdRetconOnce:align:prototype:allocator:deallocator:size:` | |
+| `llvm.coro.suspend.retcon` | `coroSuspendRetcon:` | |
+| `llvm.coro.end.results` | `coroEndResults:` | |
+| `llvm.coro.prepare.retcon` | `coroPrepareRetcon:` | Every call from the same module has to go through it. |
+| `llvm.coro.alloca.alloc` | `coroAllocaAlloc:align:` | Across a suspend only in retcon coroutines. |
+| `llvm.coro.alloca.get` | `coroAllocaGet:` | |
+| `llvm.coro.alloca.free` | `coroAllocaFree:` | |
+| `llvm.coro.id.async` | `coroIdAsync:align:functionPointer:size:` | The struct comes from `LLVMModule>>addAsyncFunctionPointerNamed:for:contextSize:`. |
+| `llvm.coro.async.resume` | `coroAsyncResume` | |
+| `llvm.coro.suspend.async` | `coroSuspendAsync:projection:tailCall:args:resumedWith:contextIndex:` | |
+| `llvm.coro.end.async` | `coroEndAsync:unwind:`, `coroEndAsync:unwind:tailCall:args:` | |
+| `llvm.coro.prepare.async` | `coroPrepareAsync:` | As coro.prepare.retcon. |
+| `llvm.coro.async.context.alloc` | `coroAsyncContextAlloc:with:` | Internal: no pass of LLVM lowers it. |
+| `llvm.coro.async.context.dealloc` | `coroAsyncContextDealloc:` | Internal: no pass of LLVM lowers it. |
+| `llvm.coro.async.size.replace` | `coroAsyncSizeReplace:from:` | Internal to the Swift compiler: run by CoroCleanup. |
 "
 Class {
 	#name : 'LLVMCoroutine',

@@ -112,6 +112,17 @@ LLVMCoroutineIntrinsicsTest >> instructionsOf: aFunction [
 			  block instructions do: [ :each | s nextPutAll: each; lf ] ] ]
 ]
 
+{ #category : 'tests - documentation' }
+LLVMCoroutineIntrinsicsTest >> intrinsicNames [
+	"All of LLVM 23.1.7, from its IntrinsicEnums.inc."
+
+	^ ('align alloc alloca.alloc alloca.free alloca.get async.context.alloc async.context.dealloc
+	   async.resume async.size.replace await.suspend.bool await.suspend.handle await.suspend.void begin
+	   begin.custom.abi dead destroy done end end.async end.results frame free id id.async id.retcon
+	   id.retcon.once is_in_ramp noop prepare.async prepare.retcon promise resume save size subfn.addr
+	   suspend suspend.async suspend.retcon' substrings: String cr , String lf , String tab , ' ') collect: [ :each | 'llvm.coro.' , each ]
+]
+
 { #category : 'running' }
 LLVMCoroutineIntrinsicsTest >> setUp [
 	"A function ptr @f(ptr %a, i32 %n) with the builder at the end of its first block."
@@ -709,6 +720,28 @@ coro.dead:
 call void @llvm.coro.dead(ptr %hdl.5)
 br label %coro.suspend
 ' withUnixLineEndings
+]
+
+{ #category : 'tests - documentation' }
+LLVMCoroutineIntrinsicsTest >> testTableOfTheClassCommentIsComplete [
+	"The comment of each message has to name the intrinsic that it emits."
+
+	| rows |
+	rows := LLVMCoroutine comment lines select: [ :each | each beginsWith: '| `llvm.coro.' ] thenCollect: [ :each | each splitOn: '|' ].
+	self assert: self intrinsicNames size equals: 38.
+	self
+		assert: (rows collect: [ :each | each second trimBoth copyWithout: $` ]) asArray sort
+		equals: self intrinsicNames asArray sort.
+	rows do: [ :each |
+		| name selectors |
+		name := each second trimBoth copyWithout: $`.
+		selectors := (each third splitOn: ',') collect: [ :text | (text trimBoth copyWithout: $`) asSymbol ].
+		self deny: selectors isEmpty.
+		selectors do: [ :selector |
+			self assert: (LLVMIRBuilder includesSelector: selector) description: selector.
+			self
+				assert: (((LLVMIRBuilder >> selector) sourceCode splitOn: '`') includes: '@' , name)
+				description: selector , ' does not name ' , name ] ]
 ]
 
 { #category : 'tests - types' }
