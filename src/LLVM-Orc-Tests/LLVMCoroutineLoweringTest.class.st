@@ -629,6 +629,24 @@ LLVMCoroutineLoweringTest >> testOnlyDestroyWhenComplete [
 	self assert: cleanups equals: #( false true )
 ]
 
+{ #category : 'tests - pipelines' }
+LLVMCoroutineLoweringTest >> testPipelinesOfTheBuildsLowerCoroutines [
+
+	| input |
+	self defineTracingAllocator.
+	self defineGenerator.
+	input := self write: module printIR to: 'input.ll'.
+	#( 'default<O0>' 'default<O1>' 'default<O2>' 'default<O3>' 'thinlto-pre-link<O3>,thinlto<O3>' ) do: [ :passes |
+		| lowered |
+		self run: 'opt' with: '-passes="' , passes , '" -S ' , input , ' -o lowered.ll'.
+		lowered := (directory / 'lowered.ll') contents.
+		self
+			assert: ((lowered includesSubstring: '@generator.resume(') and: [
+					 (lowered lines anySatisfy: [ :each |
+						  (each includesSubstring: 'call ') and: [ each includesSubstring: '@llvm.coro.' ] ]) not ])
+			description: 'Calls of llvm.coro left by ' , passes ]
+]
+
 { #category : 'tests - returned continuation' }
 LLVMCoroutineLoweringTest >> testRetconGeneratorRuns [
 
