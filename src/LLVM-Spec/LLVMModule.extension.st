@@ -23,9 +23,7 @@ LLVMModule >> inspectionCoroutines: aBuilder [
 			             beNotEditable;
 			             yourself ].
 	^ (aBuilder instantiate: SpRoassalInspectorPresenter)
-		  canvas: (picture canvas
-				   @ RSCanvasController;
-				   yourself);
+		  canvas: picture canvasToScroll;
 		  yourself
 ]
 

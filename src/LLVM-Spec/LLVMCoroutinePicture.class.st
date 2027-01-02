@@ -95,6 +95,20 @@ LLVMCoroutinePicture >> canvas [
 	^ self fit: canvas
 ]
 
+{ #category : 'drawing' }
+LLVMCoroutinePicture >> canvasToScroll [
+	"For a window. It starts with the top left corner in the normal size; the space bar zooms until everything fits."
+
+	| canvas controller |
+	canvas := self canvas.
+	controller := RSCanvasController new.
+	controller zoomToFitInteraction noZoomToFitOnStart.
+	canvas
+		addInteraction: controller;
+		originTopLeft.
+	^ canvas
+]
+
 { #category : 'colors' }
 LLVMCoroutinePicture >> colorOf: aLane [
 	"main is grey. With more lanes than colours the names still tell them apart."

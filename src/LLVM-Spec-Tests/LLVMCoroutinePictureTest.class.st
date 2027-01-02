@@ -210,6 +210,22 @@ LLVMCoroutinePictureTest >> testInspectorShowsTheIR [
 	self deny: presenter isEditable
 ]
 
+{ #category : 'tests - inspector' }
+LLVMCoroutinePictureTest >> testInspectorShowsTheTextInItsNormalSize [
+	"A window smaller than the picture shows its start, also after the animations of the first moment."
+
+	| canvas |
+	self skipWithoutTools.
+	canvas := (self ifCairo: [ self numbersProgram inspectionCoroutines: SpPresenter new ]) canvas.
+	canvas extent: 300 @ 150.
+	2 timesRepeat: [
+		canvas asForm.
+		100 milliSeconds wait ].
+	canvas asForm.
+	self assert: canvas camera scale equals: 1.
+	self assert: canvas visibleRectangle equals: (0 @ 0 extent: 300 @ 150)
+]
+
 { #category : 'tests - picture' }
 LLVMCoroutinePictureTest >> testLanesAreVisible [
 	"A line under the name of each lane, from there to the last event, in a colour of its own."
