@@ -77,6 +77,16 @@ LLVMToolchainTest >> tearDown [
 	super tearDown
 ]
 
+{ #category : 'tests - documentation' }
+LLVMToolchainTest >> testExampleOfTheClassComment [
+
+	| parts |
+	self skipWithout: toolchain missingToolsToRun.
+	parts := LLVMToolchain comment splitOn: '```'.
+	self assert: parts size equals: 3.
+	self assert: (LLVMToolchain compiler evaluate: (parts second allButFirst: 'smalltalk' size)) equals: 'the answer is 42' , String lf
+]
+
 { #category : 'tests - lowering' }
 LLVMToolchainTest >> testFailingToolShowsItsErrorText [
 
