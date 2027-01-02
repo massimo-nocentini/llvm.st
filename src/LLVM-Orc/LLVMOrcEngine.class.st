@@ -320,6 +320,20 @@ LLVMOrcEngine >> revertOverrideAt: aKey unregister: unregisterBlock [
 		  removed == true or: [ override notNil ] ]
 ]
 
+{ #category : 'private' }
+LLVMOrcEngine >> trackUnitWithHandle: aUnitHandle name: aNameString optLevel: optLevel [
+	"Answer a new active unit for code that the plugin has just compiled (must be called under self lock)"
+
+	| unit |
+	unit := LLVMOrcCodeUnit
+		        engine: self
+		        handle: aUnitHandle
+		        name: aNameString
+		        optLevel: optLevel.
+	activeUnits at: aUnitHandle put: unit.
+	^ unit
+]
+
 { #category : 'accessing' }
 LLVMOrcEngine >> twoTierPromotion [
 	"Answer whether adaptive Tier-3 promotion uses two-tier fast -O1 warm compilation followed by automatic -O3 + cluster-inlining upgrade once slot hits cross adaptiveHotHitsThreshold (default true; opt-out via #twoTierPromotion: false or PHARO_LLVM_ORC_TWOTIER=0)."
@@ -1014,18 +1028,12 @@ LLVMOrcEngine >> compileBitcode: aByteArray name: aNameString optLevel: optLevel
 
 	self enableForExplicitCompile.
 	^ self lock critical: [
-		  | handle unit |
+		  | handle |
 		  handle := self
 			            primitiveCompileBitcode: aByteArray
 			            name: aNameString
 			            opt: optLevel.
-		  unit := LLVMOrcCodeUnit
-			          engine: self
-			          handle: handle
-			          name: aNameString
-			          optLevel: optLevel.
-		  activeUnits at: handle put: unit.
-		  unit ]
+		  self trackUnitWithHandle: handle name: aNameString optLevel: optLevel ]
 ]
 
 { #category : 'compiling' }
@@ -1038,13 +1046,8 @@ LLVMOrcEngine >> compileIR: anIRString name: aNameString optLevel: optLevel [
 			            primitiveCompile: anIRString
 			            name: aNameString
 			            opt: optLevel.
-		  unit := LLVMOrcCodeUnit
-			          engine: self
-			          handle: handle
-			          name: aNameString
-			          optLevel: optLevel.
+		  unit := self trackUnitWithHandle: handle name: aNameString optLevel: optLevel.
 		  unit isUffiStub: (anIRString includesSubstring: '!llvmir.orc.uffi').
-		  activeUnits at: handle put: unit.
 		  unit ]
 ]
 
@@ -1133,13 +1136,8 @@ LLVMOrcEngine >> compileIRAsync: anIRString name: aNameString optLevel: optLevel
 						| unitHandle |
 						unitHandle := pollResult at: 2.
 						self removeInFlightAsyncJob: jobHandle.
-						unit := LLVMOrcCodeUnit
-							        engine: self
-							        handle: unitHandle
-							        name: aNameString
-							        optLevel: optLevel.
+						unit := self trackUnitWithHandle: unitHandle name: aNameString optLevel: optLevel.
 						unit isUffiStub: (anIRString includesSubstring: '!llvmir.orc.uffi').
-						activeUnits at: unitHandle put: unit.
 						completed := true ].
 					status = -1 ifTrue: [
 						errMsg := (pollResult at: 3) ifNil: [ 'Async ORC compilation failed' ].
@@ -4093,21 +4091,18 @@ LLVMOrcEngine >> activePrimitiveOverrides [
 LLVMOrcEngine >> compilePrimitiveIR: anIRString symbol: symbolNameString name: unitNameString optLevel: optLevel [
 
 	^ self lock critical: [
-		  | handle unit |
+		  | handle |
 		  handle := self
 			            primitiveCompilePrimitive: anIRString
 			            symbol: symbolNameString asString
 			            name: (unitNameString ifNil: [ '' ]) asString
 			            opt: optLevel.
-		  unit := LLVMOrcCodeUnit
-			          engine: self
-			          handle: handle
-			          name: ((unitNameString isNil or: [ unitNameString isEmpty ])
-					           ifTrue: [ 'live_prim_' , symbolNameString asString ]
-					           ifFalse: [ unitNameString asString ])
-			          optLevel: optLevel.
-		  activeUnits at: handle put: unit.
-		  unit ]
+		  self
+			  trackUnitWithHandle: handle
+			  name: ((unitNameString isNil or: [ unitNameString isEmpty ])
+					   ifTrue: [ 'live_prim_' , symbolNameString asString ]
+					   ifFalse: [ unitNameString asString ])
+			  optLevel: optLevel ]
 ]
 
 { #category : 'live primitives' }
@@ -4475,12 +4470,10 @@ LLVMOrcEngine >> installGenericDispatcherId: dispatcherId epoch: descEpoch ir: a
 			                ir: anIRString
 			                symbol: symbolNameString asString
 			                opt: optLevel.
-		  unit := LLVMOrcCodeUnit
-			          engine: self
-			          handle: unitHandle
+		  unit := self
+			          trackUnitWithHandle: unitHandle
 			          name: 'gd_' , dispatcherId asString , '_e' , descEpoch asString
 			          optLevel: optLevel.
-		  activeUnits at: unitHandle put: unit.
 		  oldUnit := self genericDispatcherUnits at: dispatcherId ifAbsent: [ nil ].
 		  (oldUnit notNil and: [ oldUnit isValid and: [ oldUnit handle ~= unitHandle ] ]) ifTrue: [
 			  [ self retireCodeUnit: oldUnit ] on: Error do: [ :ignore | ] ].

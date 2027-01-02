@@ -570,6 +570,39 @@ LLVMOrcAsyncAndCacheTest >> testDiskObjectCacheHitAndClear [
 			[ engine disableDiskCache ] on: Error do: [ :ignore | ] ]
 ]
 
+{ #category : 'tests' }
+LLVMOrcAsyncAndCacheTest >> testEveryCompilationTracksItsUnit [
+	"Each way to compile answers a unit that the engine tracks as active, so that #retireAll and #activeUnits find it. Units of uFFI stubs are marked."
+
+	| eng uffiIR |
+	eng := self newMockEngineAvailable: true.
+	eng class
+		compile: 'isEnabled ^ true';
+		compile: 'primitiveCompile: ir name: name opt: opt ^ 1';
+		compile: 'primitiveCompileBitcode: bitcode name: name opt: opt ^ 2';
+		compile: 'primitiveCompileAsync: ir name: name opt: opt semaphoreIndex: index ^ 30';
+		compile: 'primitivePollAsync: job ^ #( 1 3 nil )';
+		compile: 'primitiveCompilePrimitive: ir symbol: symbol name: name opt: opt ^ 4';
+		compile: 'primitiveInstallGenericDispatcherId: id epoch: epoch ir: ir symbol: symbol opt: opt ^ 5'.
+	uffiIR := 'ir !llvmir.orc.uffi'.
+	{
+		{ [ eng compileIR: 'ir' name: 'a' optLevel: 1 ]. 1. 'a'. false }.
+		{ [ eng compileIR: uffiIR name: 'a' optLevel: 1 ]. 1. 'a'. true }.
+		{ [ eng compileBitcode: #[ 1 ] name: 'b' optLevel: 1 ]. 2. 'b'. false }.
+		{ [ eng compileIRAsync: 'ir' name: 'c' optLevel: 1 ]. 3. 'c'. false }.
+		{ [ eng compileIRAsync: uffiIR name: 'c' optLevel: 1 ]. 3. 'c'. true }.
+		{ [ eng compilePrimitiveIR: 'ir' symbol: 's' name: nil optLevel: 1 ]. 4. 'live_prim_s'. false }.
+		{ [ eng installGenericDispatcherId: 7 epoch: 8 ir: 'ir' symbol: 's' optLevel: 1 ]. 5. 'gd_7_e8'. false } }
+		do: [ :case |
+			| unit |
+			unit := case first value.
+			self assert: unit handle equals: case second.
+			self assert: unit name equals: case third.
+			self assert: unit optLevel equals: 1.
+			self assert: unit isUffiStub equals: case fourth.
+			self assert: (eng activeUnits identityIncludes: unit) ]
+]
+
 { #category : 'tests - unit' }
 LLVMOrcAsyncAndCacheTest >> testIdlePromoteUsesAsyncCompileWithoutHoldingLock [
 
