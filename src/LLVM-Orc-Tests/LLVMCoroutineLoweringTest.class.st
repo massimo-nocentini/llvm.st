@@ -515,6 +515,41 @@ LLVMCoroutineLoweringTest >> testNoopFrameRampAndSubfunction [
 	self assertOutput: '1 1 1 0 cleanup end'
 ]
 
+{ #category : 'tests - attributes' }
+LLVMCoroutineLoweringTest >> testOnlyDestroyWhenComplete [
+
+	| define cleanups |
+	define := [ :name :isMarked |
+	          self defineFunction: name returning: LLVMType ptr parameters: {  } do: [ :b :function |
+		          | coroutine early resume |
+		          coroutine := LLVMCoroutine on: b.
+		          isMarked ifTrue: [ coroutine destroyOnlyWhenComplete ].
+		          coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
+		          early := function appendBlock: 'early'.
+		          resume := function appendBlock: 'resume'.
+		          b
+			          switch: (b coroSuspend: nil final: false)
+			          default: coroutine suspendBlock
+			          cases: { 0 -> resume. 1 -> early };
+			          positionAtEnd: early.
+		          self print: 'early' on: b.
+		          b
+			          br: coroutine cleanupBlock;
+			          positionAtEnd: resume.
+		          coroutine
+			          finalSuspend;
+			          endFreeingWith: 'free' ] ].
+	define value: 'marked' value: true.
+	define value: 'plain' value: false.
+	self deny: ((module functions detect: [ :each | each name = 'plain' ]) hasAttribute: 'coro_only_destroy_when_complete').
+	cleanups := (self lower: module printIR) lines.
+	cleanups := #( 'marked' 'plain' ) collect: [ :name |
+		            | start |
+		            start := cleanups findFirst: [ :each | each includesSubstring: '@' , name , '.destroy(ptr' ].
+		            ((cleanups allButFirst: start) copyUpTo: '}') anySatisfy: [ :each | each includesSubstring: '@printf' ] ].
+	self assert: cleanups equals: #( false true )
+]
+
 { #category : 'tests - returned continuation' }
 LLVMCoroutineLoweringTest >> testRetconGeneratorRuns [
 

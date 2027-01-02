@@ -67,6 +67,14 @@ LLVMCoroutine >> cleanupBlock [
 ]
 
 { #category : 'building' }
+LLVMCoroutine >> destroyOnlyWhenComplete [
+	"Promise that the coroutine is destroyed at its final suspend and nowhere else. LLVM makes the destroy function
+	smaller then."
+
+	builder currentFunction addAttribute: 'coro_only_destroy_when_complete'
+]
+
+{ #category : 'building' }
 LLVMCoroutine >> endFreeingWith: deallocatorName [
 	"Emit the cleanup, which frees the frame unless its allocation was elided, and the end, which answers the handle to the
 	first caller. The deallocator is a function void (ptr). Nothing can be emitted after this."
