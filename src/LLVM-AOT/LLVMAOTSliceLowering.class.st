@@ -1477,11 +1477,11 @@ LLVMAOTSliceLowering >> lowerInstruction: ins inDepth: inDepth [
 			  nextBlock: (specializationPass postSafepointNextBlockAtPc: ins nextPc depth: outDepth) ].
 
 	"Jumps (176..199, 237..239)"
-	((op between: 176 and: 183) or: [ op = 237 ]) ifTrue: [
+	ins isUnconditionalJump ifTrue: [
 		^ self lowerUnconditionalJump: ins inDepth: inDepth ].
-	((op between: 184 and: 191) or: [ op = 238 ]) ifTrue: [
+	ins isJumpIfTrue ifTrue: [
 		^ self lowerConditionalJump: ins inDepth: inDepth wantTrue: true ].
-	((op between: 192 and: 199) or: [ op = 239 ]) ifTrue: [
+	ins isJumpIfFalse ifTrue: [
 		^ self lowerConditionalJump: ins inDepth: inDepth wantTrue: false ].
 
 	"Store / pop ivars, temps, arrays, closures, remote temps"

@@ -24,6 +24,22 @@ LLVMAOTDecoderTest >> testSuccessorPcs [
 ]
 
 { #category : 'tests' }
+LLVMAOTDecoderTest >> testKindsOfJumps [
+	"Each jump is of exactly one kind, short (176 to 199) or long (237 to 239)."
+
+	| dec kinds |
+	dec := LLVMSistaDecoder new.
+	dec decodeInstructionsOnlyFromBytecodes:
+		#[ 176 183 237 0 76 184 191 238 0 76 192 199 239 0 88 ].
+	kinds := dec instructions collect: [ :ins |
+		         { ins isUnconditionalJump. ins isJumpIfTrue. ins isJumpIfFalse } ].
+	self
+		assert: (kinds collect: [ :each | each indexOf: true ]) asArray
+		equals: #( 1 1 1 0 2 2 2 0 3 3 3 0 ).
+	self assert: (kinds allSatisfy: [ :each | (each occurrencesOf: true) <= 1 ])
+]
+
+{ #category : 'tests' }
 LLVMAOTDecoderTest >> testBytecodesOfAMethod [
 	"No header, no literals and no trailer, but the primitive call (248) belongs to them."
 

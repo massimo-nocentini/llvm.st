@@ -609,15 +609,15 @@ LLVMAOTSpeculativeInliner class >> normalizedInstructionsForMethod: aCompiledMet
 		(token isNil and: [ op = 245 ]) ifTrue: [
 			(ins hasExtA or: [ ins hasExtB ]) ifTrue: [ ^ nil ].
 			token := { #storeTemp. ins tempIndex } ].
-		(token isNil and: [ (op between: 176 and: 183) or: [ op = 237 ] ]) ifTrue: [
+		(token isNil and: [ ins isUnconditionalJump ]) ifTrue: [
 			| targetIdx |
 			targetIdx := pcToIdx at: ins jumpTarget ifAbsent: [ ^ nil ].
 			token := { #jump. targetIdx } ].
-		(token isNil and: [ (op between: 184 and: 191) or: [ op = 238 ] ]) ifTrue: [
+		(token isNil and: [ ins isJumpIfTrue ]) ifTrue: [
 			| targetIdx |
 			targetIdx := pcToIdx at: ins jumpTarget ifAbsent: [ ^ nil ].
 			token := { #jumpTrue. targetIdx } ].
-		(token isNil and: [ (op between: 192 and: 199) or: [ op = 239 ] ]) ifTrue: [
+		(token isNil and: [ ins isJumpIfFalse ]) ifTrue: [
 			| targetIdx |
 			targetIdx := pcToIdx at: ins jumpTarget ifAbsent: [ ^ nil ].
 			token := { #jumpFalse. targetIdx } ].
@@ -1770,11 +1770,11 @@ LLVMAOTSpeculativeInliner >> emitInlinedInstruction: cIns callee: callee rcvr: r
 	op = 216 ifTrue: [ ^ b br: cNextBlk ].
 
 	"Forward jumps (176..199, 237..239)"
-	((op between: 176 and: 183) or: [ op = 237 ]) ifTrue: [
+	cIns isUnconditionalJump ifTrue: [
 		^ b br: (calleePcBlocks at: cIns jumpTarget) ].
-	((op between: 184 and: 199) or: [ op = 238 or: [ op = 239 ] ]) ifTrue: [
+	cIns isConditionalJump ifTrue: [
 		| wantTrue cond matchVal otherVal chkOther isMatch isOther |
-		wantTrue := (op between: 184 and: 191) or: [ op = 238 ].
+		wantTrue := cIns isJumpIfTrue.
 		cond := b load: LLVMType i64 from: (inStackSlots at: cInDepth) align: 8.
 		matchVal := wantTrue ifTrue: [ self vmTrue ] ifFalse: [ self vmFalse ].
 		otherVal := wantTrue ifTrue: [ self vmFalse ] ifFalse: [ self vmTrue ].

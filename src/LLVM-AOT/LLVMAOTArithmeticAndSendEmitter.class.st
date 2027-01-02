@@ -128,15 +128,14 @@ LLVMAOTArithmeticAndSendEmitter >> isLoopExitJumpInstruction: jmpIns [
 LLVMAOTArithmeticAndSendEmitter >> tryEmitBranchlessFusedJumpForIns: insOrNil cond: condI1 [
 	"When `<llvmBranchless>` is active and comparison `insOrNil` is immediately followed by a non-loop-exit forward conditional jump, fuse the comparison directly into a `condBr:trueBlock:falseBlock:unpredictable: true` terminator."
 
-	| dec nextIns nextOp isJumpTrue isJumpFalse takenBlk fallBlk |
+	| dec nextIns isJumpTrue isJumpFalse takenBlk fallBlk |
 	(insOrNil notNil and: [ self isBranchlessEnabled ]) ifFalse: [ ^ false ].
 	(lowering forceBailSupport == true or: [ lowering forceBailAtPC notNil ]) ifTrue: [ ^ false ].
 	dec := self decoder.
 	dec ifNil: [ ^ false ].
 	nextIns := dec byPc at: insOrNil nextPc ifAbsent: [ ^ false ].
-	nextOp := nextIns opcode.
-	isJumpTrue := (nextOp between: 184 and: 191) or: [ nextOp = 238 ].
-	isJumpFalse := (nextOp between: 192 and: 199) or: [ nextOp = 239 ].
+	isJumpTrue := nextIns isJumpIfTrue.
+	isJumpFalse := nextIns isJumpIfFalse.
 	(isJumpTrue or: [ isJumpFalse ]) ifFalse: [ ^ false ].
 	nextIns isBackwardJump ifTrue: [ ^ false ].
 	(dec osrPCs includes: nextIns pc) ifTrue: [ ^ false ].

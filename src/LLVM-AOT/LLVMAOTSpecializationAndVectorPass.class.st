@@ -924,8 +924,8 @@ LLVMAOTSpecializationAndVectorPass >> stepTypeAnalysisInstruction: ins temps: tO
 			       argTypes: args.
 		sOut addLast: res.
 		^ { ins nextPc } ].
-	((op between: 176 and: 183) or: [ op = 237 ]) ifTrue: [ ^ { ins jumpTarget } ].
-	((op between: 184 and: 199) or: [ op = 238 or: [ op = 239 ] ]) ifTrue: [
+	ins isUnconditionalJump ifTrue: [ ^ { ins jumpTarget } ].
+	ins isConditionalJump ifTrue: [
 		sOut removeLast.
 		^ { ins nextPc. ins jumpTarget } ].
 	((op between: 200 and: 207) or: [ #( 216 240 253 ) includes: op ]) ifTrue: [
@@ -2335,10 +2335,10 @@ LLVMAOTSpecializationAndVectorPass >> symExecFrom: startPc stop: stopPc stk: stk
 		(self symExecSimpleOp: ins stk: stk env: env hdrDepth: hdrDepth ctx: ctx)
 			ifTrue: [ pc := ins nextPc ]
 			ifFalse: [
-				((op between: 176 and: 183) or: [ op = 237 ])
+				ins isUnconditionalJump
 					ifTrue: [ pc := ins jumpTarget ]
 					ifFalse: [
-						((op between: 184 and: 199) or: [ op = 238 or: [ op = 239 ] ])
+						ins isConditionalJump
 							ifTrue: [
 								| jRes |
 								jRes := self symExecBranchDiamond: ins stk: stk env: env depth: diamondDepth ctx: ctx.

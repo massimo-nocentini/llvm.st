@@ -146,10 +146,10 @@ LLVMSistaDecoder >> computeStackDepthsAndCFG [
 			d < 3 ifTrue: [
 				LLVMOrcUnsupportedMethod signal: 'Stack underflow on send2 at pc ' , cur asString ].
 			dOut := d - 2 ].
-		((op between: 176 and: 183) or: [ op = 237 ]) ifTrue: [
+		ins isUnconditionalJump ifTrue: [
 			dOut := d.
 			ins isBackwardJump ifTrue: [ targetsSet add: ins jumpTarget ] ].
-		((op between: 184 and: 199) or: [ op = 238 or: [ op = 239 ] ]) ifTrue: [
+		ins isConditionalJump ifTrue: [
 			d < 1 ifTrue: [
 				LLVMOrcUnsupportedMethod signal: 'Stack underflow on conditional jump at pc ' , cur asString ].
 			dOut := d - 1.

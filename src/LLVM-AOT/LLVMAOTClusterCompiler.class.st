@@ -451,9 +451,9 @@ LLVMAOTClusterCompiler >> analyzeAcyclicClusterCallee: calleeMethod nargs: expec
 			outStack := stack copyFrom: 1 to: inDepth - 1 ].
 
 		"Jumps & returns"
-		(outStack isNil and: [ (op between: 176 and: 183) or: [ op = 237 ] ]) ifTrue: [
+		(outStack isNil and: [ ins isUnconditionalJump ]) ifTrue: [
 			outStack := stack ].
-		(outStack isNil and: [ (op between: 184 and: 199) or: [ op = 238 or: [ op = 239 ] ] ]) ifTrue: [
+		(outStack isNil and: [ ins isConditionalJump ]) ifTrue: [
 			outStack := stack copyFrom: 1 to: inDepth - 1 ].
 		(outStack isNil and: [ op between: 88 and: 92 ]) ifTrue: [
 			hasReturn := true.
@@ -1146,9 +1146,9 @@ LLVMAOTClusterCompiler >> stepCallerVirtualIns: ins state: state inDepth: inDept
 		 (op between: 76 and: 82) or: [
 			 #( 226 227 228 232 233 251 ) includes: op ] ]) ifTrue: [
 		^ { temps. (self pushVal: #unknown on: stack depth: inDepth) } ].
-	(op = 95 or: [ (op between: 176 and: 183) or: [ op = 237 ] ]) ifTrue: [
+	(op = 95 or: [ ins isUnconditionalJump ]) ifTrue: [
 		^ { temps. stack } ].
-	((op between: 184 and: 199) or: [ op = 238 or: [ op = 239 ] ]) ifTrue: [
+	ins isConditionalJump ifTrue: [
 		self markVirtualEscaped: (stack at: inDepth) into: escaped.
 		^ { temps. (stack copyFrom: 1 to: inDepth - 1) } ].
 	op = 92 ifTrue: [
@@ -2246,9 +2246,9 @@ LLVMAOTClusterCompiler >> emitClusterInstruction: ins inDepth: inDepth context: 
 		^ cb br: nextBlk ].
 	op = 216 ifTrue: [ ^ cb br: nextBlk ].
 
-	((op between: 176 and: 183) or: [ op = 237 ]) ifTrue: [
+	ins isUnconditionalJump ifTrue: [
 		^ cb br: (pcBlocks at: ins jumpTarget) ].
-	((op between: 184 and: 199) or: [ op = 238 or: [ op = 239 ] ]) ifTrue: [
+	ins isConditionalJump ifTrue: [
 		^ self
 			  emitClusterConditionalJump: ins
 			  inDepth: inDepth
@@ -2327,7 +2327,7 @@ LLVMAOTClusterCompiler >> emitClusterConditionalJump: ins inDepth: inDepth nextB
 	stack := ctx at: #stack.
 	pcBlocks := ctx at: #pcBlocks.
 	failBlk := ctx at: #failBlk.
-	wantTrue := (op between: 184 and: 191) or: [ op = 238 ].
+	wantTrue := ins isJumpIfTrue.
 	cond := cb load: LLVMType i64 from: (stack at: inDepth) align: 8.
 	matchVal := wantTrue ifTrue: [ ctx at: #true ] ifFalse: [ ctx at: #false ].
 	otherVal := wantTrue ifTrue: [ ctx at: #false ] ifFalse: [ ctx at: #true ].

@@ -174,7 +174,7 @@ LLVMAOTEscapeAnalyzer >> canInstructionBailOut: ins abstractState: state inDepth
 	((op between: 76 and: 81) or: [ op = 83 or: [ op = 95 ] ]) ifTrue: [ ^ false ].
 	(op = 232 or: [ op = 233 ]) ifTrue: [ ^ false ].
 	((op between: 208 and: 216) or: [ op = 242 or: [ op = 245 ] ]) ifTrue: [ ^ false ].
-	(((op between: 176 and: 183) or: [ op = 237 ]) and: [ ins isBackwardJump not ]) ifTrue: [ ^ false ].
+	(ins isUnconditionalJump and: [ ins isBackwardJump not ]) ifTrue: [ ^ false ].
 	"Returns never bail out into a continuation of this method's body."
 	(op between: 88 and: 92) ifTrue: [ ^ false ].
 	"Scalarized Point makePoint @ (107) never bails if non-escaped AND both operands are proven SmallInteger/SmallFloat64 constants or typed args!"
@@ -635,11 +635,11 @@ LLVMAOTEscapeAnalyzer >> stepAbstractInstruction: ins state: state inDepth: inDe
 		^ { temps. (self pushAbstractValue: #unknown ontoStack: stack depth: inDepth) } ].
 
 	"Nop / unconditional jump"
-	(op = 95 or: [ (op between: 176 and: 183) or: [ op = 237 ] ]) ifTrue: [
+	(op = 95 or: [ ins isUnconditionalJump ]) ifTrue: [
 		^ { temps. stack } ].
 
 	"Conditional jump: consumes condition (must not be a scalarized object)"
-	((op between: 184 and: 199) or: [ op = 238 or: [ op = 239 ] ]) ifTrue: [
+	ins isConditionalJump ifTrue: [
 		self markAbstractValEscaped: (stack at: inDepth).
 		^ { temps. (stack copyFrom: 1 to: inDepth - 1) } ].
 

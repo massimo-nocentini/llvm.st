@@ -108,6 +108,18 @@ LLVMSistaInstruction >> isJump [
 	^ isJump == true
 ]
 
+{ #category : 'testing' }
+LLVMSistaInstruction >> isJumpIfFalse [
+
+	^ (opcode between: 192 and: 199) or: [ opcode = 239 ]
+]
+
+{ #category : 'testing' }
+LLVMSistaInstruction >> isJumpIfTrue [
+
+	^ (opcode between: 184 and: 191) or: [ opcode = 238 ]
+]
+
 { #category : 'accessing' }
 LLVMSistaInstruction >> isJump: aBoolean [
 
@@ -125,6 +137,12 @@ LLVMSistaInstruction >> isStore [
 	"Whether I store the top of the stack into an instance variable, a temp, a remote temp or a literal variable, with or without popping it."
 
 	^ (opcode between: 200 and: 215) or: [ #( 240 241 242 243 244 245 252 253 ) includes: opcode ]
+]
+
+{ #category : 'testing' }
+LLVMSistaInstruction >> isUnconditionalJump [
+
+	^ self isJump and: [ self isConditionalJump not ]
 ]
 
 { #category : 'testing' }
