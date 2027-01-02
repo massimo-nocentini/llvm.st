@@ -502,8 +502,16 @@ LLVMCoroutineIntrinsicsTest >> testCoroIdRetcon [
 { #category : 'tests - returned continuation' }
 LLVMCoroutineIntrinsicsTest >> testCoroIdRetconNeedsAPointerResult [
 
-	self beginRetconFunctionReturning: LLVMType i32 prototype: LLVMType i32 parameters: { LLVMType ptr. LLVMType i1 }.
-	self should: [ self idRetconWith: Dictionary new ] refuseWith: 'Function r must return a ptr, or a struct that starts with one'
+	{
+		LLVMType i32.
+		LLVMType void.
+		(LLVMType struct: {  }).
+		(LLVMType struct: { LLVMType i32. LLVMType ptr }) } do: [ :type |
+		module := LLVMModule named: 'coro'.
+		self beginRetconFunctionReturning: type prototype: type parameters: { LLVMType ptr. LLVMType i1 }.
+		self
+			should: [ self idRetconWith: Dictionary new ]
+			refuseWith: 'Function r must return a ptr, or a struct that starts with one, and not ' , type irString ]
 ]
 
 { #category : 'tests - returned continuation' }
