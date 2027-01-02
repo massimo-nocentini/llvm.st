@@ -310,6 +310,7 @@ LLVMCoroutineIntrinsicsTest >> testCoroDoneAndPromise [
 LLVMCoroutineIntrinsicsTest >> testCoroEnd [
 
 	self should: [ builder coroEnd: nil unwind: 0 ] refuseWith: 'must be true or false, got 0'.
+	self should: [ builder coroEnd: nil unwind: false ] refuseWith: 'llvm.coro.end needs a llvm.coro.id or '.
 	self beginSwitchedCoroutine.
 	self assert: (builder coroEnd: handle unwind: false) isNil.
 	self assertLast: 'call void @llvm.coro.end(ptr %hdl.1, i1 false, token none)'.
