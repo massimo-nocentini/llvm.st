@@ -15,6 +15,36 @@ Class {
 	#package : 'LLVM-VMBackend'
 }
 
+{ #category : 'private' }
+LLVMPass1JitRsbStubsEmitter class >> appendClassLookupFrom: firstLabel through: secondLabel to: lines [
+	"The two blocks that read the class at index %ci of the class table into %cls. A missing page goes to slow."
+
+	lines
+		add: firstLabel , ':';
+		add: '  %p_hr = getelementptr inbounds i8, ptr %vm, i64 '
+			, LLVMHotStateOffsets offHiddenRoots printString;
+		add: '  %hr = load i64, ptr %p_hr, align 8';
+		add: '  %hrp = inttoptr i64 %hr to ptr';
+		add: '  %ci64 = zext i32 %ci to i64';
+		add: '  %maj = lshr i64 %ci64, 10';
+		add: '  %maj8 = shl i64 %maj, 3';
+		add: '  %majoff = add i64 %maj8, 8';
+		add: '  %pagep = getelementptr inbounds i8, ptr %hrp, i64 %majoff';
+		add: '  %page = load i64, ptr %pagep, align 8';
+		add: '  %p_nil = getelementptr inbounds i8, ptr %vm, i64 '
+			, LLVMHotStateOffsets offNil printString;
+		add: '  %nil = load i64, ptr %p_nil, align 8';
+		add: '  %pg_ok = icmp ne i64 %page, %nil';
+		add: '  br i1 %pg_ok, label %' , secondLabel , ', label %slow, !prof !0';
+		add: secondLabel , ':';
+		add: '  %pageptr = inttoptr i64 %page to ptr';
+		add: '  %min = and i64 %ci64, 1023';
+		add: '  %min8 = shl i64 %min, 3';
+		add: '  %minoff = add i64 %min8, 8';
+		add: '  %clsp = getelementptr inbounds i8, ptr %pageptr, i64 %minoff';
+		add: '  %cls = load i64, ptr %clsp, align 8'
+]
+
 { #category : 'helpers' }
 LLVMPass1JitRsbStubsEmitter class >> appendRsbRetSp: spVar res: resVar retAsm: retAsm to: lines [
 
@@ -766,30 +796,9 @@ LLVMPass1JitRsbStubsEmitter class >> emitPrimBasicNewArgCallingConvention: cc re
 		add: '  %ci = and i32 %ci_raw, 4194303';
 		add: '  %ci_nz = icmp ne i32 %ci, 0';
 		add: '  %ok1 = and i1 %spec_smi, %ci_nz';
-		add: '  br i1 %ok1, label %chk_ctbl, label %slow, !prof !0';
-		add: 'chk_ctbl:';
-		add: '  %p_hr = getelementptr inbounds i8, ptr %vm, i64 '
-			, LLVMHotStateOffsets offHiddenRoots printString;
-		add: '  %hr = load i64, ptr %p_hr, align 8';
-		add: '  %hrp = inttoptr i64 %hr to ptr';
-		add: '  %ci64 = zext i32 %ci to i64';
-		add: '  %maj = lshr i64 %ci64, 10';
-		add: '  %maj8 = shl i64 %maj, 3';
-		add: '  %majoff = add i64 %maj8, 8';
-		add: '  %pagep = getelementptr inbounds i8, ptr %hrp, i64 %majoff';
-		add: '  %page = load i64, ptr %pagep, align 8';
-		add: '  %p_nil = getelementptr inbounds i8, ptr %vm, i64 '
-			, LLVMHotStateOffsets offNil printString;
-		add: '  %nil = load i64, ptr %p_nil, align 8';
-		add: '  %pg_ok = icmp ne i64 %page, %nil';
-		add: '  br i1 %pg_ok, label %chk_ctbl2, label %slow, !prof !0';
-		add: 'chk_ctbl2:';
-		add: '  %pageptr = inttoptr i64 %page to ptr';
-		add: '  %min = and i64 %ci64, 1023';
-		add: '  %min8 = shl i64 %min, 3';
-		add: '  %minoff = add i64 %min8, 8';
-		add: '  %clsp = getelementptr inbounds i8, ptr %pageptr, i64 %minoff';
-		add: '  %cls = load i64, ptr %clsp, align 8';
+		add: '  br i1 %ok1, label %chk_ctbl, label %slow, !prof !0'.
+	self appendClassLookupFrom: 'chk_ctbl' through: 'chk_ctbl2' to: lines.
+	lines
 		add: '  %cmatch = icmp eq i64 %cls, %rcvr';
 		add: '  br i1 %cmatch, label %dispatch_fmt, label %slow, !prof !0'.
 	self
@@ -837,30 +846,9 @@ LLVMPass1JitRsbStubsEmitter class >> emitPrimBasicNewCallingConvention: cc retAs
 		add: '  %ok1 = and i1 %spec_smi, %ci_nz';
 		add: '  %ok2 = and i1 %sp_ok, %nf_ok';
 		add: '  %ok_all = and i1 %ok1, %ok2';
-		add: '  br i1 %ok_all, label %chk_ctbl, label %slow, !prof !0';
-		add: 'chk_ctbl:';
-		add: '  %p_hr = getelementptr inbounds i8, ptr %vm, i64 '
-			, LLVMHotStateOffsets offHiddenRoots printString;
-		add: '  %hr = load i64, ptr %p_hr, align 8';
-		add: '  %hrp = inttoptr i64 %hr to ptr';
-		add: '  %ci64 = zext i32 %ci to i64';
-		add: '  %maj = lshr i64 %ci64, 10';
-		add: '  %maj8 = shl i64 %maj, 3';
-		add: '  %majoff = add i64 %maj8, 8';
-		add: '  %pagep = getelementptr inbounds i8, ptr %hrp, i64 %majoff';
-		add: '  %page = load i64, ptr %pagep, align 8';
-		add: '  %p_nil = getelementptr inbounds i8, ptr %vm, i64 '
-			, LLVMHotStateOffsets offNil printString;
-		add: '  %nil = load i64, ptr %p_nil, align 8';
-		add: '  %pg_ok = icmp ne i64 %page, %nil';
-		add: '  br i1 %pg_ok, label %chk_ctbl2, label %slow, !prof !0';
-		add: 'chk_ctbl2:';
-		add: '  %pageptr = inttoptr i64 %page to ptr';
-		add: '  %min = and i64 %ci64, 1023';
-		add: '  %min8 = shl i64 %min, 3';
-		add: '  %minoff = add i64 %min8, 8';
-		add: '  %clsp = getelementptr inbounds i8, ptr %pageptr, i64 %minoff';
-		add: '  %cls = load i64, ptr %clsp, align 8';
+		add: '  br i1 %ok_all, label %chk_ctbl, label %slow, !prof !0'.
+	self appendClassLookupFrom: 'chk_ctbl' through: 'chk_ctbl2' to: lines.
+	lines
 		add: '  %cmatch = icmp eq i64 %cls, %rcvr';
 		add: '  br i1 %cmatch, label %try_alloc, label %slow, !prof !0';
 		add: 'try_alloc:';

@@ -12,6 +12,36 @@ Class {
 }
 
 { #category : 'private' }
+LLVMPass1JitRsbCollectionClosureStubs class >> appendFixedFieldsTo: lines [
+	"From do_fixvar on: the number of named variables of the class of %rp, in %ff. Contexts and the hidden classes go to slow.
+	 The caller goes on in fv_spec, where %spec_smi and %ns_ge say whether the class format and the slot count make sense."
+
+	lines
+		add: 'do_fixvar:';
+		add: '  %ci = and i32 %hdr, 4194303';
+		add: '  %ci_ge32 = icmp uge i32 %ci, 32';
+		add: '  %ci_nctx = icmp ne i32 %ci, 36';
+		add: '  %ci_ok = and i1 %ci_ge32, %ci_nctx';
+		add: '  br i1 %ci_ok, label %fv_ctbl, label %slow, !prof !0'.
+	LLVMPass1JitRsbStubsEmitter
+		appendClassLookupFrom: 'fv_ctbl'
+		through: 'fv_ctbl2'
+		to: lines.
+	lines
+		add: '  %cls_ok = icmp ne i64 %cls, %nil';
+		add: '  br i1 %cls_ok, label %fv_spec, label %slow, !prof !0';
+		add: 'fv_spec:';
+		add: '  %clsptr = inttoptr i64 %cls to ptr';
+		add: '  %p_spec = getelementptr inbounds i8, ptr %clsptr, i64 24';
+		add: '  %spec = load i64, ptr %p_spec, align 8';
+		add: '  %spec_t = and i64 %spec, 1';
+		add: '  %spec_smi = icmp ne i64 %spec_t, 0';
+		add: '  %ff0 = lshr i64 %spec, 3';
+		add: '  %ff = and i64 %ff0, 65535';
+		add: '  %ns_ge = icmp uge i64 %ns, %ff'
+]
+
+{ #category : 'private' }
 LLVMPass1JitRsbCollectionClosureStubs class >> appendPicBlockCopyAndNilsNargs: na callingConvention: cc isNoContextSwitch: isNocs to: lines [
 
 	lines
@@ -116,47 +146,9 @@ LLVMPass1JitRsbCollectionClosureStubs class >> appendPrimAtFixVarAndBitsCallingC
 		add: '  %is_f3 = icmp eq i32 %fmt, 3';
 		add: '  %is_f4 = icmp eq i32 %fmt, 4';
 		add: '  %is_fv = or i1 %is_f3, %is_f4';
-		add: '  br i1 %is_fv, label %do_fixvar, label %chk_w32';
-		add: 'do_fixvar:';
-		add: '  %ci = and i32 %hdr, 4194303';
-		add: '  %ci_ge32 = icmp uge i32 %ci, 32';
-		add: '  %ci_nctx = icmp ne i32 %ci, 36';
-		add: '  %ci_ok = and i1 %ci_ge32, %ci_nctx';
-		add: '  br i1 %ci_ok, label %fv_ctbl, label %slow, !prof !0';
-		add: 'fv_ctbl:';
-		add: '  %p_hr = getelementptr inbounds i8, ptr %vm, i64 '
-			, LLVMHotStateOffsets offHiddenRoots printString;
-		add: '  %hr = load i64, ptr %p_hr, align 8';
-		add: '  %hrp = inttoptr i64 %hr to ptr';
-		add: '  %ci64 = zext i32 %ci to i64';
-		add: '  %maj = lshr i64 %ci64, 10';
-		add: '  %maj8 = shl i64 %maj, 3';
-		add: '  %majoff = add i64 %maj8, 8';
-		add: '  %pagep = getelementptr inbounds i8, ptr %hrp, i64 %majoff';
-		add: '  %page = load i64, ptr %pagep, align 8';
-		add: '  %p_nil = getelementptr inbounds i8, ptr %vm, i64 '
-			, LLVMHotStateOffsets offNil printString;
-		add: '  %nil = load i64, ptr %p_nil, align 8';
-		add: '  %pg_ok = icmp ne i64 %page, %nil';
-		add: '  br i1 %pg_ok, label %fv_ctbl2, label %slow, !prof !0';
-		add: 'fv_ctbl2:';
-		add: '  %pageptr = inttoptr i64 %page to ptr';
-		add: '  %min = and i64 %ci64, 1023';
-		add: '  %min8 = shl i64 %min, 3';
-		add: '  %minoff = add i64 %min8, 8';
-		add: '  %clsp = getelementptr inbounds i8, ptr %pageptr, i64 %minoff';
-		add: '  %cls = load i64, ptr %clsp, align 8';
-		add: '  %cls_ok = icmp ne i64 %cls, %nil';
-		add: '  br i1 %cls_ok, label %fv_spec, label %slow, !prof !0';
-		add: 'fv_spec:';
-		add: '  %clsptr = inttoptr i64 %cls to ptr';
-		add: '  %p_spec = getelementptr inbounds i8, ptr %clsptr, i64 24';
-		add: '  %spec = load i64, ptr %p_spec, align 8';
-		add: '  %spec_t = and i64 %spec, 1';
-		add: '  %spec_smi = icmp ne i64 %spec_t, 0';
-		add: '  %ff0 = lshr i64 %spec, 3';
-		add: '  %ff = and i64 %ff0, 65535';
-		add: '  %ns_ge = icmp uge i64 %ns, %ff';
+		add: '  br i1 %is_fv, label %do_fixvar, label %chk_w32'.
+	self appendFixedFieldsTo: lines.
+	lines
 		add: '  %stsz = sub i64 %ns, %ff';
 		add: '  %inb_fv = icmp ult i64 %ix, %stsz';
 		add: '  %fv_ok1 = and i1 %spec_smi, %ns_ge';
@@ -257,47 +249,9 @@ LLVMPass1JitRsbCollectionClosureStubs class >> appendPrimAtPutFixVarAndBitsCalli
 		add: '  %is_f3 = icmp eq i32 %fmt, 3';
 		add: '  %is_f4 = icmp eq i32 %fmt, 4';
 		add: '  %is_fv = or i1 %is_f3, %is_f4';
-		add: '  br i1 %is_fv, label %do_fixvar, label %chk_int';
-		add: 'do_fixvar:';
-		add: '  %ci = and i32 %hdr, 4194303';
-		add: '  %ci_ge32 = icmp uge i32 %ci, 32';
-		add: '  %ci_nctx = icmp ne i32 %ci, 36';
-		add: '  %ci_ok = and i1 %ci_ge32, %ci_nctx';
-		add: '  br i1 %ci_ok, label %fv_ctbl, label %slow, !prof !0';
-		add: 'fv_ctbl:';
-		add: '  %p_hr = getelementptr inbounds i8, ptr %vm, i64 '
-			, LLVMHotStateOffsets offHiddenRoots printString;
-		add: '  %hr = load i64, ptr %p_hr, align 8';
-		add: '  %hrp = inttoptr i64 %hr to ptr';
-		add: '  %ci64 = zext i32 %ci to i64';
-		add: '  %maj = lshr i64 %ci64, 10';
-		add: '  %maj8 = shl i64 %maj, 3';
-		add: '  %majoff = add i64 %maj8, 8';
-		add: '  %pagep = getelementptr inbounds i8, ptr %hrp, i64 %majoff';
-		add: '  %page = load i64, ptr %pagep, align 8';
-		add: '  %p_nil = getelementptr inbounds i8, ptr %vm, i64 '
-			, LLVMHotStateOffsets offNil printString;
-		add: '  %nil = load i64, ptr %p_nil, align 8';
-		add: '  %pg_ok = icmp ne i64 %page, %nil';
-		add: '  br i1 %pg_ok, label %fv_ctbl2, label %slow, !prof !0';
-		add: 'fv_ctbl2:';
-		add: '  %pageptr = inttoptr i64 %page to ptr';
-		add: '  %min = and i64 %ci64, 1023';
-		add: '  %min8 = shl i64 %min, 3';
-		add: '  %minoff = add i64 %min8, 8';
-		add: '  %clsp = getelementptr inbounds i8, ptr %pageptr, i64 %minoff';
-		add: '  %cls = load i64, ptr %clsp, align 8';
-		add: '  %cls_ok = icmp ne i64 %cls, %nil';
-		add: '  br i1 %cls_ok, label %fv_spec, label %slow, !prof !0';
-		add: 'fv_spec:';
-		add: '  %clsptr = inttoptr i64 %cls to ptr';
-		add: '  %p_spec = getelementptr inbounds i8, ptr %clsptr, i64 24';
-		add: '  %spec = load i64, ptr %p_spec, align 8';
-		add: '  %spec_t = and i64 %spec, 1';
-		add: '  %spec_smi = icmp ne i64 %spec_t, 0';
-		add: '  %ff0 = lshr i64 %spec, 3';
-		add: '  %ff = and i64 %ff0, 65535';
-		add: '  %ns_ge = icmp uge i64 %ns, %ff';
+		add: '  br i1 %is_fv, label %do_fixvar, label %chk_int'.
+	self appendFixedFieldsTo: lines.
+	lines
 		add: '  %stsz = sub i64 %ns, %ff';
 		add: '  %inb_fv = icmp ult i64 %ix, %stsz';
 		add: '  %fv_ok1 = and i1 %spec_smi, %ns_ge';
@@ -519,6 +473,27 @@ LLVMPass1JitRsbCollectionClosureStubs class >> appendPrimStringReplaceCopyPathsC
 	lines add: '}'
 ]
 
+{ #category : 'private' }
+LLVMPass1JitRsbCollectionClosureStubs class >> appendSlotCountOf: pointerString until: labelString to: lines [
+	"Read the number of slots of the object into %ns, which is known from the block labelString on."
+
+	lines
+		add: '  %p_ns = getelementptr inbounds i8, ptr ' , pointerString , ', i64 7';
+		add: '  %ns8 = load i8, ptr %p_ns, align 1';
+		add: '  %is_ovf = icmp eq i8 %ns8, -1';
+		add: '  br i1 %is_ovf, label %ovf_ns, label %sm_ns, !prof !1';
+		add: 'ovf_ns:';
+		add: '  %p_ovf = getelementptr inbounds i8, ptr ' , pointerString , ', i64 -8';
+		add: '  %raw_ovf = load i64, ptr %p_ovf, align 8';
+		add: '  %ns_big = and i64 %raw_ovf, 72057594037927935';
+		add: '  br label %' , labelString;
+		add: 'sm_ns:';
+		add: '  %ns_sm = zext i8 %ns8 to i64';
+		add: '  br label %' , labelString;
+		add: labelString , ':';
+		add: '  %ns = phi i64 [ %ns_big, %ovf_ns ], [ %ns_sm, %sm_ns ]'
+]
+
 { #category : 'emitting - closures' }
 LLVMPass1JitRsbCollectionClosureStubs class >> emitPicBlockSlowImplNargs: na callingConvention: cc into: lines [
 
@@ -717,21 +692,9 @@ LLVMPass1JitRsbCollectionClosureStubs class >> emitPrimAtCallingConvention: cc r
 		add: '  %rp = inttoptr i64 %rcvr to ptr';
 		add: '  %hdr = load i32, ptr %rp, align 4';
 		add: '  %fmt0 = lshr i32 %hdr, 24';
-		add: '  %fmt = and i32 %fmt0, 31';
-		add: '  %p_ns = getelementptr inbounds i8, ptr %rp, i64 7';
-		add: '  %ns8 = load i8, ptr %p_ns, align 1';
-		add: '  %is_ovf = icmp eq i8 %ns8, -1';
-		add: '  br i1 %is_ovf, label %ovf_ns, label %sm_ns, !prof !1';
-		add: 'ovf_ns:';
-		add: '  %p_ovf = getelementptr inbounds i8, ptr %rp, i64 -8';
-		add: '  %raw_ovf = load i64, ptr %p_ovf, align 8';
-		add: '  %ns_big = and i64 %raw_ovf, 72057594037927935';
-		add: '  br label %have_ns';
-		add: 'sm_ns:';
-		add: '  %ns_sm = zext i8 %ns8 to i64';
-		add: '  br label %have_ns';
-		add: 'have_ns:';
-		add: '  %ns = phi i64 [ %ns_big, %ovf_ns ], [ %ns_sm, %sm_ns ]';
+		add: '  %fmt = and i32 %fmt0, 31'.
+	self appendSlotCountOf: '%rp' until: 'have_ns' to: lines.
+	lines
 		add: '  %ix0 = ashr i64 %arg, 3';
 		add: '  %ix = add i64 %ix0, -1';
 		add: '  %is_arr = icmp eq i32 %fmt, 2';
@@ -827,21 +790,9 @@ LLVMPass1JitRsbCollectionClosureStubs class >> emitPrimAtPutCallingConvention: c
 		add: '  br i1 %mut, label %ld_ns, label %slow, !prof !0';
 		add: 'ld_ns:';
 		add: '  %fmt0 = lshr i32 %hdr, 24';
-		add: '  %fmt = and i32 %fmt0, 31';
-		add: '  %p_ns = getelementptr inbounds i8, ptr %rp, i64 7';
-		add: '  %ns8 = load i8, ptr %p_ns, align 1';
-		add: '  %is_ovf = icmp eq i8 %ns8, -1';
-		add: '  br i1 %is_ovf, label %ovf_ns, label %sm_ns, !prof !1';
-		add: 'ovf_ns:';
-		add: '  %p_ovf = getelementptr inbounds i8, ptr %rp, i64 -8';
-		add: '  %raw_ovf = load i64, ptr %p_ovf, align 8';
-		add: '  %ns_big = and i64 %raw_ovf, 72057594037927935';
-		add: '  br label %have_ns';
-		add: 'sm_ns:';
-		add: '  %ns_sm = zext i8 %ns8 to i64';
-		add: '  br label %have_ns';
-		add: 'have_ns:';
-		add: '  %ns = phi i64 [ %ns_big, %ovf_ns ], [ %ns_sm, %sm_ns ]';
+		add: '  %fmt = and i32 %fmt0, 31'.
+	self appendSlotCountOf: '%rp' until: 'have_ns' to: lines.
+	lines
 		add: '  %ix0 = ashr i64 %ix_o, 3';
 		add: '  %ix = add i64 %ix0, -1';
 		add: '  %is_arr = icmp eq i32 %fmt, 2';
@@ -930,21 +881,9 @@ LLVMPass1JitRsbCollectionClosureStubs class >> emitPrimIndexOfAsciiCallingConven
 		add: '  %fhi = and i32 %fmt, -8';
 		add: '  %is_b = icmp eq i32 %fhi, 16';
 		add: '  br i1 %is_b, label %ld_ns, label %slow, !prof !0';
-		add: 'ld_ns:';
-		add: '  %p_ns = getelementptr inbounds i8, ptr %sp_, i64 7';
-		add: '  %ns8 = load i8, ptr %p_ns, align 1';
-		add: '  %is_ovf = icmp eq i8 %ns8, -1';
-		add: '  br i1 %is_ovf, label %ovf_ns, label %sm_ns, !prof !1';
-		add: 'ovf_ns:';
-		add: '  %p_ovf = getelementptr inbounds i8, ptr %sp_, i64 -8';
-		add: '  %raw_ovf = load i64, ptr %p_ovf, align 8';
-		add: '  %ns_big = and i64 %raw_ovf, 72057594037927935';
-		add: '  br label %have_ns';
-		add: 'sm_ns:';
-		add: '  %ns_sm = zext i8 %ns8 to i64';
-		add: '  br label %have_ns';
-		add: 'have_ns:';
-		add: '  %ns = phi i64 [ %ns_big, %ovf_ns ], [ %ns_sm, %sm_ns ]';
+		add: 'ld_ns:'.
+	self appendSlotCountOf: '%sp_' until: 'have_ns' to: lines.
+	lines
 		add: '  %ns8x = shl i64 %ns, 3';
 		add: '  %flo = and i32 %fmt, 7';
 		add: '  %flo64 = zext i32 %flo to i64';
@@ -1018,21 +957,9 @@ LLVMPass1JitRsbCollectionClosureStubs class >> emitPrimIntAtCallingConvention: c
 		add: '  %rp = inttoptr i64 %rcvr to ptr';
 		add: '  %hdr = load i32, ptr %rp, align 4';
 		add: '  %fmt0 = lshr i32 %hdr, 24';
-		add: '  %fmt = and i32 %fmt0, 31';
-		add: '  %p_ns = getelementptr inbounds i8, ptr %rp, i64 7';
-		add: '  %ns8 = load i8, ptr %p_ns, align 1';
-		add: '  %is_ovf = icmp eq i8 %ns8, -1';
-		add: '  br i1 %is_ovf, label %ovf_ns, label %sm_ns, !prof !1';
-		add: 'ovf_ns:';
-		add: '  %p_ovf = getelementptr inbounds i8, ptr %rp, i64 -8';
-		add: '  %raw_ovf = load i64, ptr %p_ovf, align 8';
-		add: '  %ns_big = and i64 %raw_ovf, 72057594037927935';
-		add: '  br label %got_ns';
-		add: 'sm_ns:';
-		add: '  %ns_sm = zext i8 %ns8 to i64';
-		add: '  br label %got_ns';
-		add: 'got_ns:';
-		add: '  %ns = phi i64 [ %ns_big, %ovf_ns ], [ %ns_sm, %sm_ns ]';
+		add: '  %fmt = and i32 %fmt0, 31'.
+	self appendSlotCountOf: '%rp' until: 'got_ns' to: lines.
+	lines
 		add: '  %i_raw = ashr i64 %ix, 3';
 		add: '  %i = add i64 %i_raw, -1';
 		add: '  %is_l0 = icmp uge i32 %fmt, 10';
@@ -1114,21 +1041,9 @@ LLVMPass1JitRsbCollectionClosureStubs class >> emitPrimIntAtPutCallingConvention
 		add: '  br i1 %mut, label %ld_ns, label %slow, !prof !0';
 		add: 'ld_ns:';
 		add: '  %fmt0 = lshr i32 %hdr, 24';
-		add: '  %fmt = and i32 %fmt0, 31';
-		add: '  %p_ns = getelementptr inbounds i8, ptr %rp, i64 7';
-		add: '  %ns8 = load i8, ptr %p_ns, align 1';
-		add: '  %is_ovf = icmp eq i8 %ns8, -1';
-		add: '  br i1 %is_ovf, label %ovf_ns, label %sm_ns, !prof !1';
-		add: 'ovf_ns:';
-		add: '  %p_ovf = getelementptr inbounds i8, ptr %rp, i64 -8';
-		add: '  %raw_ovf = load i64, ptr %p_ovf, align 8';
-		add: '  %ns_big = and i64 %raw_ovf, 72057594037927935';
-		add: '  br label %got_ns';
-		add: 'sm_ns:';
-		add: '  %ns_sm = zext i8 %ns8 to i64';
-		add: '  br label %got_ns';
-		add: 'got_ns:';
-		add: '  %ns = phi i64 [ %ns_big, %ovf_ns ], [ %ns_sm, %sm_ns ]';
+		add: '  %fmt = and i32 %fmt0, 31'.
+	self appendSlotCountOf: '%rp' until: 'got_ns' to: lines.
+	lines
 		add: '  %i_raw = ashr i64 %ix, 3';
 		add: '  %i = add i64 %i_raw, -1';
 		add: '  %v = ashr i64 %val, 3';
@@ -1248,21 +1163,9 @@ LLVMPass1JitRsbCollectionClosureStubs class >> emitPrimSizeCallingConvention: cc
 		add: '  %rp = inttoptr i64 %rcvr to ptr';
 		add: '  %hdr = load i32, ptr %rp, align 4';
 		add: '  %fmt0 = lshr i32 %hdr, 24';
-		add: '  %fmt = and i32 %fmt0, 31';
-		add: '  %p_ns = getelementptr inbounds i8, ptr %rp, i64 7';
-		add: '  %ns8 = load i8, ptr %p_ns, align 1';
-		add: '  %is_ovf = icmp eq i8 %ns8, -1';
-		add: '  br i1 %is_ovf, label %ovf_ns, label %sm_ns, !prof !1';
-		add: 'ovf_ns:';
-		add: '  %p_ovf = getelementptr inbounds i8, ptr %rp, i64 -8';
-		add: '  %raw_ovf = load i64, ptr %p_ovf, align 8';
-		add: '  %ns_big = and i64 %raw_ovf, 72057594037927935';
-		add: '  br label %have_ns';
-		add: 'sm_ns:';
-		add: '  %ns_sm = zext i8 %ns8 to i64';
-		add: '  br label %have_ns';
-		add: 'have_ns:';
-		add: '  %ns = phi i64 [ %ns_big, %ovf_ns ], [ %ns_sm, %sm_ns ]';
+		add: '  %fmt = and i32 %fmt0, 31'.
+	self appendSlotCountOf: '%rp' until: 'have_ns' to: lines.
+	lines
 		add: '  %is_arr = icmp eq i32 %fmt, 2';
 		add: '  %is_64 = icmp eq i32 %fmt, 9';
 		add: '  %is_word = or i1 %is_arr, %is_64';
@@ -1280,47 +1183,9 @@ LLVMPass1JitRsbCollectionClosureStubs class >> emitPrimSizeCallingConvention: cc
 		add: '  %is_f3 = icmp eq i32 %fmt, 3';
 		add: '  %is_f4 = icmp eq i32 %fmt, 4';
 		add: '  %is_fv = or i1 %is_f3, %is_f4';
-		add: '  br i1 %is_fv, label %do_fixvar, label %chk_long';
-		add: 'do_fixvar:';
-		add: '  %ci = and i32 %hdr, 4194303';
-		add: '  %ci_ge32 = icmp uge i32 %ci, 32';
-		add: '  %ci_nctx = icmp ne i32 %ci, 36';
-		add: '  %ci_ok = and i1 %ci_ge32, %ci_nctx';
-		add: '  br i1 %ci_ok, label %fv_ctbl, label %slow, !prof !0';
-		add: 'fv_ctbl:';
-		add: '  %p_hr = getelementptr inbounds i8, ptr %vm, i64 '
-			, LLVMHotStateOffsets offHiddenRoots printString;
-		add: '  %hr = load i64, ptr %p_hr, align 8';
-		add: '  %hrp = inttoptr i64 %hr to ptr';
-		add: '  %ci64 = zext i32 %ci to i64';
-		add: '  %maj = lshr i64 %ci64, 10';
-		add: '  %maj8 = shl i64 %maj, 3';
-		add: '  %majoff = add i64 %maj8, 8';
-		add: '  %pagep = getelementptr inbounds i8, ptr %hrp, i64 %majoff';
-		add: '  %page = load i64, ptr %pagep, align 8';
-		add: '  %p_nil = getelementptr inbounds i8, ptr %vm, i64 '
-			, LLVMHotStateOffsets offNil printString;
-		add: '  %nil = load i64, ptr %p_nil, align 8';
-		add: '  %pg_ok = icmp ne i64 %page, %nil';
-		add: '  br i1 %pg_ok, label %fv_ctbl2, label %slow, !prof !0';
-		add: 'fv_ctbl2:';
-		add: '  %pageptr = inttoptr i64 %page to ptr';
-		add: '  %min = and i64 %ci64, 1023';
-		add: '  %min8 = shl i64 %min, 3';
-		add: '  %minoff = add i64 %min8, 8';
-		add: '  %clsp = getelementptr inbounds i8, ptr %pageptr, i64 %minoff';
-		add: '  %cls = load i64, ptr %clsp, align 8';
-		add: '  %cls_ok = icmp ne i64 %cls, %nil';
-		add: '  br i1 %cls_ok, label %fv_spec, label %slow, !prof !0';
-		add: 'fv_spec:';
-		add: '  %clsptr = inttoptr i64 %cls to ptr';
-		add: '  %p_spec = getelementptr inbounds i8, ptr %clsptr, i64 24';
-		add: '  %spec = load i64, ptr %p_spec, align 8';
-		add: '  %spec_t = and i64 %spec, 1';
-		add: '  %spec_smi = icmp ne i64 %spec_t, 0';
-		add: '  %ff0 = lshr i64 %spec, 3';
-		add: '  %ff = and i64 %ff0, 65535';
-		add: '  %ns_ge = icmp uge i64 %ns, %ff';
+		add: '  br i1 %is_fv, label %do_fixvar, label %chk_long'.
+	self appendFixedFieldsTo: lines.
+	lines
 		add: '  %fv_ok = and i1 %spec_smi, %ns_ge';
 		add: '  br i1 %fv_ok, label %fv_done, label %slow, !prof !0';
 		add: 'fv_done:';
@@ -1385,21 +1250,9 @@ LLVMPass1JitRsbCollectionClosureStubs class >> emitPrimStringAtCallingConvention
 		add: '  %fhi = and i32 %fmt, -8';
 		add: '  %is_b = icmp eq i32 %fhi, 16';
 		add: '  br i1 %is_b, label %ld_ns, label %slow, !prof !0';
-		add: 'ld_ns:';
-		add: '  %p_ns = getelementptr inbounds i8, ptr %rp, i64 7';
-		add: '  %ns8 = load i8, ptr %p_ns, align 1';
-		add: '  %is_ovf = icmp eq i8 %ns8, -1';
-		add: '  br i1 %is_ovf, label %ovf_ns, label %sm_ns, !prof !1';
-		add: 'ovf_ns:';
-		add: '  %p_ovf = getelementptr inbounds i8, ptr %rp, i64 -8';
-		add: '  %raw_ovf = load i64, ptr %p_ovf, align 8';
-		add: '  %ns_big = and i64 %raw_ovf, 72057594037927935';
-		add: '  br label %have_ns';
-		add: 'sm_ns:';
-		add: '  %ns_sm = zext i8 %ns8 to i64';
-		add: '  br label %have_ns';
-		add: 'have_ns:';
-		add: '  %ns = phi i64 [ %ns_big, %ovf_ns ], [ %ns_sm, %sm_ns ]';
+		add: 'ld_ns:'.
+	self appendSlotCountOf: '%rp' until: 'have_ns' to: lines.
+	lines
 		add: '  %ix0 = ashr i64 %arg, 3';
 		add: '  %ix = add i64 %ix0, -1';
 		add: '  %ns8x = shl i64 %ns, 3';
@@ -1462,21 +1315,9 @@ LLVMPass1JitRsbCollectionClosureStubs class >> emitPrimStringAtPutCallingConvent
 		add: '  %is_b = icmp eq i32 %fhi, 16';
 		add: '  %ok_h = and i1 %mut, %is_b';
 		add: '  br i1 %ok_h, label %ld_ns, label %slow, !prof !0';
-		add: 'ld_ns:';
-		add: '  %p_ns = getelementptr inbounds i8, ptr %rp, i64 7';
-		add: '  %ns8 = load i8, ptr %p_ns, align 1';
-		add: '  %is_ovf = icmp eq i8 %ns8, -1';
-		add: '  br i1 %is_ovf, label %ovf_ns, label %sm_ns, !prof !1';
-		add: 'ovf_ns:';
-		add: '  %p_ovf = getelementptr inbounds i8, ptr %rp, i64 -8';
-		add: '  %raw_ovf = load i64, ptr %p_ovf, align 8';
-		add: '  %ns_big = and i64 %raw_ovf, 72057594037927935';
-		add: '  br label %have_ns';
-		add: 'sm_ns:';
-		add: '  %ns_sm = zext i8 %ns8 to i64';
-		add: '  br label %have_ns';
-		add: 'have_ns:';
-		add: '  %ns = phi i64 [ %ns_big, %ovf_ns ], [ %ns_sm, %sm_ns ]';
+		add: 'ld_ns:'.
+	self appendSlotCountOf: '%rp' until: 'have_ns' to: lines.
+	lines
 		add: '  %ix0 = ashr i64 %ix_o, 3';
 		add: '  %ix = add i64 %ix0, -1';
 		add: '  %ns8x = shl i64 %ns, 3';
@@ -1639,21 +1480,9 @@ LLVMPass1JitRsbCollectionClosureStubs class >> emitPrimStringHashCallingConventi
 		add: '  %fhi = and i32 %fmt, -8';
 		add: '  %is_b = icmp eq i32 %fhi, 16';
 		add: '  br i1 %is_b, label %ld_ns, label %slow, !prof !0';
-		add: 'ld_ns:';
-		add: '  %p_ns = getelementptr inbounds i8, ptr %sp_, i64 7';
-		add: '  %ns8 = load i8, ptr %p_ns, align 1';
-		add: '  %is_ovf = icmp eq i8 %ns8, -1';
-		add: '  br i1 %is_ovf, label %ovf_ns, label %sm_ns, !prof !1';
-		add: 'ovf_ns:';
-		add: '  %p_ovf = getelementptr inbounds i8, ptr %sp_, i64 -8';
-		add: '  %raw_ovf = load i64, ptr %p_ovf, align 8';
-		add: '  %ns_big = and i64 %raw_ovf, 72057594037927935';
-		add: '  br label %have_ns';
-		add: 'sm_ns:';
-		add: '  %ns_sm = zext i8 %ns8 to i64';
-		add: '  br label %have_ns';
-		add: 'have_ns:';
-		add: '  %ns = phi i64 [ %ns_big, %ovf_ns ], [ %ns_sm, %sm_ns ]';
+		add: 'ld_ns:'.
+	self appendSlotCountOf: '%sp_' until: 'have_ns' to: lines.
+	lines
 		add: '  %ns8x = shl i64 %ns, 3';
 		add: '  %flo = and i32 %fmt, 7';
 		add: '  %flo64 = zext i32 %flo to i64';
