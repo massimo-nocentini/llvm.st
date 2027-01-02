@@ -283,6 +283,16 @@ LLVMXRayExamples openWorkbenchOnDotProductAB.
 
 ![Wave 2B Live 'spur64' ORC 297.4x Vectorized Dot Product A/B Benchmark](docs/images/phase2-wave2b-workbench-spur64.png)
 
+## Coroutines (`LLVM-IR`)
+
+`LLVMIRBuilder` emits all 38 `@llvm.coro.*` intrinsics of LLVM 23.1.7, for its four ABIs: switched-resume, returned-continuation (`retcon` and `retcon.once`), async and custom. `LLVMCoroutine` writes the fixed parts of a switched-resume coroutine. Its class comment has a complete example, which a test runs, and a table of the intrinsics with their messages.
+
+- `default<O0>` to `default<O3>` lower coroutines by themselves, so the builds need no other pass pipeline.
+- `LLVMCoroutineLoweringTest` runs coroutines of each ABI as native programs, except the custom one, which needs an LLVM plugin. It needs `opt`, `llc` and a C compiler to link.
+- `LLVMCoroutineWasmTest` runs the same ones as WebAssembly with `wasm-ld` and `node`. Without the feature `tail-call`, symmetric transfer and the async ABI work too, but each transfer then grows the stack.
+
+`<llvmGenerator>` and `<llvmCallCC>` do not use them.
+
 ## Packages & Groups
 
 - `LLVM-Compiler` (`Core`): `LLVMCompiler`, `LLVMPragmaPlugin`, `LLVMInlineSelfPlugin`, `LLVMTailRecursionPlugin`, `LLVMAOTPragmaPlugin`, `LLVMJitPragmaPlugin`, `LLVMAOTEligibility`, `LLVMAOTProfileExporter`, `LLVMAOTProfileAuditor`
