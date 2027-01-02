@@ -95,20 +95,6 @@ LLVMPass1HandlerLowerer >> emitCurIp [
 ]
 
 { #category : 'private - emitting' }
-LLVMPass1HandlerLowerer >> emitDispatchIp: ipVar sp: spVar fp: fpVar tos: tosVar method: mVar outTos: outTosInteger [
-
-	self class
-		emitDispatchInto: bLines
-		tg: tg
-		ip: ipVar
-		sp: spVar
-		fp: fpVar
-		tos: tosVar
-		method: mVar
-		outTos: outTosInteger
-]
-
-{ #category : 'private - emitting' }
 LLVMPass1HandlerLowerer >> emitDispatchIp: ipVar [
 	"Go on at ipVar with the present stack."
 
@@ -121,6 +107,20 @@ LLVMPass1HandlerLowerer >> emitDispatchIp: ipVar [
 		outTos: (hasTos
 				 ifTrue: [ 1 ]
 				 ifFalse: [ 0 ])
+]
+
+{ #category : 'private - emitting' }
+LLVMPass1HandlerLowerer >> emitDispatchIp: ipVar sp: spVar fp: fpVar tos: tosVar method: mVar outTos: outTosInteger [
+
+	self class
+		emitDispatchInto: bLines
+		tg: tg
+		ip: ipVar
+		sp: spVar
+		fp: fpVar
+		tos: tosVar
+		method: mVar
+		outTos: outTosInteger
 ]
 
 { #category : 'private - emitting' }
