@@ -34,6 +34,15 @@ LLVMFunction class >> named: aName returnType: aRetType paramTypes: aParamTypes 
 		  yourself
 ]
 
+{ #category : 'accessing' }
+LLVMFunction >> addAttribute: aString [
+
+	(self hasAttribute: aString) ifTrue: [ ^ self ].
+	attributes := attributes isEmptyOrNil
+		              ifTrue: [ aString ]
+		              ifFalse: [ attributes , ' ' , aString ]
+]
+
 { #category : 'blocks' }
 LLVMFunction >> appendBlock: aLabelString [
 
@@ -108,6 +117,12 @@ LLVMFunction >> debugSubprogramId [
 LLVMFunction >> debugSubprogramId: anIntegerOrNil [
 
 	debugSubprogramId := anIntegerOrNil
+]
+
+{ #category : 'testing' }
+LLVMFunction >> hasAttribute: aString [
+
+	^ attributes isNotNil and: [ attributes substrings includes: aString ]
 ]
 
 { #category : 'initialization' }

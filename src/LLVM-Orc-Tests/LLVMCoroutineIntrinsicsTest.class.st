@@ -11,6 +11,23 @@ Class {
 }
 
 { #category : 'tests - types' }
+LLVMCoroutineIntrinsicsTest >> testAddAttributeKeepsTheOthersAndAddsOnce [
+
+	| fn |
+	fn := (LLVMModule named: 'm') defineFunction: 'f' returnType: LLVMType void paramTypes: {  } paramNames: {  }.
+	fn addAttribute: 'presplitcoroutine'.
+	self assert: fn attributes equals: 'nounwind presplitcoroutine'.
+	self assert: (fn hasAttribute: 'presplitcoroutine').
+	self deny: (fn hasAttribute: 'presplit').
+	fn addAttribute: 'nounwind'.
+	self assert: fn attributes equals: 'nounwind presplitcoroutine'.
+	fn
+		attributes: nil;
+		addAttribute: 'noinline'.
+	self assert: fn attributes equals: 'noinline'
+]
+
+{ #category : 'tests - types' }
 LLVMCoroutineIntrinsicsTest >> testIntrinsicSuffixOfPointersAndAggregates [
 
 	self assert: LLVMType ptr intrinsicSuffix equals: 'p0'.
