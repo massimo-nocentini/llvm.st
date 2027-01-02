@@ -1225,6 +1225,23 @@ LLVMIRBuilder >> assumeSpurObjectPtr: ptrValue [
 	^ self assumeDereferenceable: ptrValue bytes: 8 align: 8
 ]
 
+{ #category : 'control flow - structured' }
+LLVMIRBuilder >> if: condValue then: aBlock [
+	"Emit code that runs only when the i1 is true, and go on behind it. aBlock may emit basic blocks of its own, but must
+	not end the last one: no ret: and no unreachable."
+
+	| then next |
+	then := self currentFunction appendBlock: 'then'.
+	next := self currentFunction appendBlock: 'next'.
+	self
+		condBr: condValue then: then else: next;
+		positionAtEnd: then.
+	aBlock value.
+	self
+		br: next;
+		positionAtEnd: next
+]
+
 { #category : 'intrinsics' }
 LLVMIRBuilder >> launderInvariantGroupPtr: ptrValue [
 	"Emit `@llvm.launder.invariant.group.p0(ptr)` when Spur64 header invariant groups are active; no-op otherwise."

@@ -379,15 +379,7 @@ LLVMCoroutineLoweringTest >> testCleanupWithABranch [
 			suspend;
 			finalSuspend;
 			endFreeingWith: 'free' after: [
-				| destroy next |
-				destroy := function appendBlock: 'destroy'.
-				next := function appendBlock: 'next'.
-				b
-					condBr: (b icmp: #ne lhs: inner rhs: LLVMValue nullPtr) then: destroy else: next;
-					positionAtEnd: destroy;
-					coroDestroy: inner;
-					br: next;
-					positionAtEnd: next.
+				b if: (b icmp: #ne lhs: inner rhs: LLVMValue nullPtr) then: [ b coroDestroy: inner ].
 				self print: 'closed' on: b ] ].
 	self defineMain: [ :b |
 		| inner |

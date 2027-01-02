@@ -244,6 +244,26 @@ LLVMIRBuilderTest >> linesOf: aFunction [
 ]
 
 { #category : 'tests' }
+LLVMIRBuilderTest >> testBranchWithItsBlocks [
+	"The inner branch ends in a block of its own, and the outer one goes on from there."
+
+	| fn |
+	fn := (LLVMModule named: 'm') defineFunction: 'f' returnType: LLVMType void paramTypes: { LLVMType i1. LLVMType ptr } do: [ :b :function |
+		      | condition store |
+		      condition := function argumentAt: 1.
+		      store := [ :number | b store: (LLVMValue i32: number) to: (function argumentAt: 2) align: 4 ].
+		      b if: condition then: [
+			      b if: condition then: [ store value: 1 ].
+			      store value: 2 ].
+		      b retVoid ].
+	self assert: (self linesOf: fn) equals: #( 'entry:' 'br i1 %p1, label %then, label %next'
+		   'then:' 'br i1 %p1, label %then.0, label %next.1'
+		   'next:' 'ret void'
+		   'then.0:' 'store i32 1, ptr %p2, align 4' 'br label %next.1'
+		   'next.1:' 'store i32 2, ptr %p2, align 4' 'br label %next' )
+]
+
+{ #category : 'tests' }
 LLVMIRBuilderTest >> testBuilderArithmeticOverflowAndSelect [
 
 	| mod fn entry b x y addV subV mulV divV andV orV xorV shlV ashrV lshrV sadd ssub smul ev0 ev1 cmp sel ir |
