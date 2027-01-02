@@ -11,7 +11,7 @@ Class {
 	#superclass : 'TestCase',
 	#instVars : [
 		'module',
-		'directory'
+		'toolchain'
 	],
 	#category : 'LLVM-Orc-Tests',
 	#package : 'LLVM-Orc-Tests'
@@ -35,24 +35,11 @@ LLVMCoroutineLoweringTest >> assertOutput: aString [
 LLVMCoroutineLoweringTest >> assertOutput: aString optimized: anotherString [
 	"Lower the module with the coroutine passes alone and with a whole pipeline, link a native program of each, run it."
 
-	{ self coroutinePasses -> aString. 'default<O2>' -> anotherString } do: [ :each |
+	{ toolchain coroutinePasses -> aString. 'default<O2>' -> anotherString } do: [ :each |
 		| output |
 		output := self outputWithPasses: each key.
 		self assert: output = each value description: [
 			'Expected ' , each value printString , ' with ' , each key , ', got ' , output printString ] ]
-]
-
-{ #category : 'helpers - tools' }
-LLVMCoroutineLoweringTest >> compilerName [
-	"Only to link, with the C library of this machine."
-
-	^ [ self toolNamed: 'clang' ] on: TestSkipped do: [ :skip | skip return: (self toolNamed: 'cc') ]
-]
-
-{ #category : 'helpers - tools' }
-LLVMCoroutineLoweringTest >> coroutinePasses [
-
-	^ 'coro-early,cgscc(coro-split),coro-cleanup'
 ]
 
 { #category : 'helpers - modules' }
@@ -188,35 +175,29 @@ LLVMCoroutineLoweringTest >> lowered [
 	"The module after the coroutine passes, which leave no llvm.coro call."
 
 	| lowered |
-	lowered := self loweredWith: self coroutinePasses.
-	self assertNoCoroutineCallsIn: lowered after: self coroutinePasses.
+	lowered := self loweredWith: toolchain coroutinePasses.
+	self assertNoCoroutineCallsIn: lowered after: toolchain coroutinePasses.
 	^ lowered
 ]
 
 { #category : 'helpers - tools' }
 LLVMCoroutineLoweringTest >> loweredWith: passes [
-	"The module after the verifier, which has to accept it, and these passes."
 
-	self run: 'opt' with: '-passes="verify,' , passes , '" -S ' , (self write: module printIR to: 'input.ll') , ' -o lowered.ll'.
-	^ (directory / 'lowered.ll') contents
+	^ toolchain lower: module passes: passes
+]
+
+{ #category : 'helpers - tools' }
+LLVMCoroutineLoweringTest >> newToolchain [
+
+	^ LLVMToolchain new
 ]
 
 { #category : 'helpers - running' }
 LLVMCoroutineLoweringTest >> outputWithPasses: passes [
 	"The lines that the program prints, separated by spaces."
 
-	self run: 'opt' with: '-passes="' , passes , '" ' , (self write: module printIR to: 'input.ll') , ' -o program.bc'.
-	self run: 'llc' with: '-O2 -relocation-model=pic -filetype=obj program.bc -o program.o'.
-	self run: self compilerName with: 'program.o -o program'.
-	(directory / 'output.txt') ensureDelete.
-	self run: (directory / 'program') fullName with: '> output.txt'.
-	^ ' ' join: (directory / 'output.txt') contents lines
-]
-
-{ #category : 'helpers - running' }
-LLVMCoroutineLoweringTest >> pointerSize [
-
-	^ 8
+	toolchain missingToolsToRun ifNotNil: [ :text | self skip: text ].
+	^ ' ' join: (toolchain outputOf: module passes: passes) lines
 ]
 
 { #category : 'helpers - modules' }
@@ -228,23 +209,13 @@ LLVMCoroutineLoweringTest >> print: aStringOrValue on: aBuilder [
 		ifFalse: [ aBuilder printLine: '%d' with: { aStringOrValue } ]
 ]
 
-{ #category : 'helpers - tools' }
-LLVMCoroutineLoweringTest >> run: aToolName with: arguments [
-	"Run a tool in the directory of this test and assert that it succeeds."
-
-	| tool status |
-	tool := self toolNamed: aToolName.
-	status := LibC uniqueInstance system: 'cd "' , directory fullName , '" && "' , tool , '" ' , arguments , ' 2>stderr.txt'.
-	self assert: status = 0 description: [ aToolName , ' ' , arguments , ' failed: ' , (directory / 'stderr.txt') contents ]
-]
-
 { #category : 'running' }
 LLVMCoroutineLoweringTest >> setUp [
 
 	super setUp.
 	module := LLVMModule named: 'coroutines'.
-	directory := FileLocator temp / ('llvm_coroutine_test_' , UUID new asString36).
-	directory ensureCreateDirectory
+	toolchain := self newToolchain.
+	toolchain missingTools ifNotNil: [ :text | self skip: text ]
 ]
 
 { #category : 'helpers - modules' }
@@ -257,7 +228,7 @@ LLVMCoroutineLoweringTest >> swap: aCoroutine in: cellValue on: aBuilder [
 { #category : 'running' }
 LLVMCoroutineLoweringTest >> tearDown [
 
-	directory ifNotNil: [ directory ensureDeleteAll ].
+	toolchain ifNotNil: [ toolchain release ].
 	super tearDown
 ]
 
@@ -293,7 +264,7 @@ LLVMCoroutineLoweringTest >> testAsyncContextAllocIsLeftToOtherPasses [
 		b
 			coroAsyncContextDealloc: (b coroAsyncContextAlloc: pointer with: (function argumentAt: 1));
 			retVoid ].
-	lowered := self loweredWith: self coroutinePasses.
+	lowered := self loweredWith: toolchain coroutinePasses.
 	self assert: (lowered includesSubstring: '= call ptr @llvm.coro.async.context.alloc(ptr @pointer, ptr %p1)').
 	self assert: (lowered includesSubstring: 'call void @llvm.coro.async.context.dealloc(ptr ')
 ]
@@ -602,7 +573,7 @@ LLVMCoroutineLoweringTest >> testFrameAlignment [
 			ret: handle ].
 	self defineMain: [ :b | b coroResume: (b call: 'aligned' returnType: LLVMType ptr args: {  }) ].
 	"Optimized, LLVM keeps the constant out of the frame."
-	self assertOutput: '64 42' optimized: self pointerSize printString , ' 42'
+	self assertOutput: '64 42' optimized: toolchain pointerSize printString , ' 42'
 ]
 
 { #category : 'tests - elision' }
@@ -852,7 +823,7 @@ LLVMCoroutineLoweringTest >> testRetconGeneratorRuns [
 		self print: (b icmp: #eq lhs: (b extractValue: answer index: 0) rhs: LLVMValue nullPtr) on: b ].
 	"With small pointers the frame can fit into the buffer, and only the alloca is allocated."
 	self
-		assertOutput: (self pointerSize = 8
+		assertOutput: (toolchain pointerSize = 8
 				 ifTrue: [ 'alloc alloc 1 11 111 unwind free free 1' ]
 				 ifFalse: [ 'alloc 1 11 111 unwind free 1' ])
 		optimized: 'alloc alloc 1 11 111 unwind free free 1'
@@ -969,27 +940,4 @@ LLVMCoroutineLoweringTest >> testUnwindingEndMarksTheCoroutineDone [
 		b coroResume: (b call: 'thrower' returnType: LLVMType ptr args: { LLVMValue i1: true }).
 		self print: 'not reached' on: b ].
 	self assertOutput: '0 1'
-]
-
-{ #category : 'helpers - tools' }
-LLVMCoroutineLoweringTest >> toolNamed: aToolName [
-	"A path, or the environment variable LLVMIR_<TOOL>, then the PATH, then the LLVM in the home directory."
-
-	| candidates |
-	(aToolName includes: $/) ifTrue: [ ^ aToolName ].
-	candidates := OrderedCollection new.
-	OSEnvironment current at: 'LLVMIR_' , aToolName asUppercase ifPresent: [ :path | candidates add: path asFileReference ].
-	((OSEnvironment current at: 'PATH' ifAbsent: [ '' ]) splitOn: $:) do: [ :each |
-		each ifNotEmpty: [ candidates add: each asFileReference / aToolName ] ].
-	OSEnvironment current at: 'HOME' ifPresent: [ :home |
-		candidates add: home asFileReference / '.local' / 'opt' / 'llvm-23.1.7' / 'bin' / aToolName ].
-	^ (candidates detect: [ :each | each isFile ] ifNone: [ self skip: 'opt/llc not available on PATH: no ' , aToolName ]) fullName
-]
-
-{ #category : 'helpers - tools' }
-LLVMCoroutineLoweringTest >> write: aString to: aFileName [
-
-	(directory / aFileName) ensureDelete.
-	(directory / aFileName) writeStreamDo: [ :stream | stream nextPutAll: aString ].
-	^ aFileName
 ]

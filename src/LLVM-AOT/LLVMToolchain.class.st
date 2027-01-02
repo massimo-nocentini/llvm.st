@@ -27,12 +27,27 @@ LLVMToolchain class >> toolNamed: aToolName [
 	^ candidates detect: [ :each | each isFile ] ifFound: [ :each | each fullName ] ifNone: [ nil ]
 ]
 
+{ #category : 'running' }
+LLVMToolchain >> assemblyOf: aModule passes: passes [
+	"The text that llc writes after these passes of opt."
+
+	self compile: aModule passes: passes to: 'asm'.
+	^ (directory / 'program.o') contents
+]
+
 { #category : 'private' }
 LLVMToolchain >> compile: aModule passes: passes to: aFileType [
 	"Lower the module and make program.o of it."
 
 	self run: 'opt' with: '-passes="' , passes , '"' , self targetFlags , ' ' , (self write: aModule printIR to: 'input.ll') , ' -o program.bc'.
 	self run: 'llc' with: '-O2' , self objectFlags , ' -filetype=' , aFileType , self targetFlags , ' program.bc -o program.o'
+]
+
+{ #category : 'accessing' }
+LLVMToolchain >> coroutinePasses [
+	"The smallest pipeline that lowers coroutines. default<O0> to default<O3> have these passes too."
+
+	^ 'coro-early,cgscc(coro-split),coro-cleanup'
 ]
 
 { #category : 'accessing' }
