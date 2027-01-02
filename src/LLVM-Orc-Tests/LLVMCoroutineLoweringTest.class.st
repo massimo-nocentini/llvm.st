@@ -654,15 +654,13 @@ LLVMCoroutineLoweringTest >> testNoopFrameRampAndSubfunction [
 			finalSuspend;
 			endFreeingWith: 'free' after: [ self print: 'cleanup' on: b ] ].
 	self defineMain: [ :b |
-		| handle promise isSame same call |
+		| handle promise isSame call |
 		b
 			coroResume: b coroNoop;
 			coroDestroy: b coroNoop.
 		handle := b call: 'co' returnType: LLVMType ptr args: {  }.
 		promise := b coroPromise: handle align: 8.
-		isSame := [ :pointer |
-		          same := b icmp: #eq lhs: pointer rhs: handle.
-		          self print: same on: b ].
+		isSame := [ :pointer | self print: (b icmp: #eq lhs: pointer rhs: handle) on: b ].
 		isSame value: (b load: LLVMType ptr from: promise align: 8).
 		isSame value: (b coroHandleFromPromise: promise align: 8).
 		call := [ :index |

@@ -573,6 +573,18 @@ LLVMIRBuilderTest >> testPrintLine [
 ]
 
 { #category : 'tests' }
+LLVMIRBuilderTest >> testPrintLineOfOtherCharacters [
+
+	| mod |
+	mod := LLVMModule named: 'm'.
+	mod defineFunction: 'show' returnType: LLVMType void paramTypes: {  } do: [ :b |
+		b
+			printLine: '"x" ' , (Character value: 233) asString with: {  };
+			retVoid ].
+	self assert: mod globals first equals: '@text.x = private constant [8 x i8] c"\22x\22 \C3\A9\0A\00"'
+]
+
+{ #category : 'tests' }
 LLVMIRBuilderTest >> testPrintLineShowsABooleanAsANumber [
 
 	| fn |

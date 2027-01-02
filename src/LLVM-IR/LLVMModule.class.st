@@ -400,14 +400,14 @@ LLVMModule >> functionTypeOf: aNameString ifAbsent: aBlock [
 
 { #category : 'declarations' }
 LLVMModule >> globalText: aString named: aName [
-	"The address of a private constant with the text and a zero byte. Equal texts of the same name share it, and another
-	text gets a number behind the name."
+	"The address of a private constant with the text in UTF-8 and a zero byte. Equal texts of the same name share it, and
+	another text gets a number behind the name."
 
 	| uniqueName line number |
 	uniqueName := aName.
 	number := 1.
 	[
-	line := '@' , uniqueName , ' = private constant [' , (aString size + 1) asString , ' x i8] c"'
+	line := '@' , uniqueName , ' = private constant [' , (aString utf8Encoded size + 1) asString , ' x i8] c"'
 	        , (LLVMIRPrinter escapeIRString: aString) , '\00"'.
 	(globalNames includes: uniqueName) and: [ (globals includes: line) not ] ] whileTrue: [
 		number := number + 1.

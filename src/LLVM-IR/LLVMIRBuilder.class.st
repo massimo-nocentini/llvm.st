@@ -1311,8 +1311,9 @@ LLVMIRBuilder >> load: anLLVMType fromPromiseOf: handleValue align: alignInteger
 LLVMIRBuilder >> printLine: aFormat with: aCollection [
 	"Emit a printf of the format and a line end. The values are i32, or i1 that show as 0 or 1, with a %d for each."
 
-	| text values |
-	text := self currentModule globalText: aFormat , String lf named: 'text.' , (aFormat select: #isAlphaNumeric).
+	| letters text values |
+	letters := aFormat select: [ :each | each isAlphaNumeric and: [ each asInteger < 128 ] ].
+	text := self currentModule globalText: aFormat , String lf named: 'text.' , letters.
 	values := aCollection collect: [ :each |
 		          each type = LLVMType i1 ifTrue: [ self zext: each to: LLVMType i32 ] ifFalse: [ each ] ].
 	self currentModule declareVariadicFunction: 'printf' returnType: LLVMType i32 paramTypes: { LLVMType ptr }.
