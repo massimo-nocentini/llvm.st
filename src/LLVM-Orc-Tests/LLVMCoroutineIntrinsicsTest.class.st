@@ -475,6 +475,7 @@ LLVMCoroutineIntrinsicsTest >> testCoroIdRetcon [
 	| pair |
 	pair := LLVMType struct: { LLVMType ptr. LLVMType i32 }.
 	module
+		declareFunction: 'aligned_alloc' returnType: LLVMType ptr paramTypes: { LLVMType i64. LLVMType i64 };
 		declareFunction: 'returnsInt' returnType: LLVMType i32 paramTypes: { LLVMType ptr. LLVMType i1 };
 		declareFunction: 'takesDouble' returnType: pair paramTypes: { LLVMType ptr. LLVMType double };
 		declareFunction: 'takesInt' returnType: pair paramTypes: { LLVMType i32. LLVMType i1 }.
@@ -488,6 +489,8 @@ LLVMCoroutineIntrinsicsTest >> testCoroIdRetcon [
 		should: [ self idRetconWith: { #prototype -> 'takesDouble' } asDictionary ] refuseWith: '@takesDouble must take a ptr and an integer first';
 		should: [ self idRetconWith: { #prototype -> 'takesInt' } asDictionary ] refuseWith: '@takesInt must take a ptr and an integer first';
 		should: [ self idRetconWith: { #allocator -> 'free' } asDictionary ] refuseWith: 'allocator @free must be a function ptr (integer), and not void (ptr)';
+		should: [ self idRetconWith: { #allocator -> 'aligned_alloc' } asDictionary ]
+		refuseWith: 'allocator @aligned_alloc must be a function ptr (integer), and not ptr (i64, i64)';
 		should: [ self idRetconWith: { #deallocator -> 'malloc' } asDictionary ] refuseWith: 'llvm.coro.id.retcon needs a function void (ptr), and @malloc is ptr (i64)'.
 	self deny: (function hasAttribute: 'presplitcoroutine').
 	self assert: (self idRetconWith: Dictionary new) type equals: LLVMType token.
