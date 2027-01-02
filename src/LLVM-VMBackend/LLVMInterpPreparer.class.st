@@ -301,14 +301,18 @@ LLVMInterpPreparer class >> hookJitInvalidationInTail: tailString andBody: bodyS
 		        in: tail
 		        missingMessage: 'primitiveFlushCacheBySelector not found'.
 	"Without flags the object was plain data, not a symbol, class, method or pointer object: the JIT caches
-	 do not refer to it. Every pinInMemory of a byte array comes here, so flush nothing for it."
+	 do not refer to it. Every pinInMemory of a byte array comes here, so flush nothing for it.
+	 Ordinary pointer objects have a flush of their own, which keeps the compiled code."
 	becomeNew := (aotBool
 			              ifTrue: [ 'llvmir_aot_clear_ksel();' , String lf , String tab ]
 			              ifFalse: [ '' ])
 	             , (self joinLines: #(
 			                'if (_theBecomeEffectsFlags != 0) {'
 			                '		llvmir_clean_closure_invalidate(1);'
-			                '		llvmir_jit_flush_all();' )).
+			                '		if (_theBecomeEffectsFlags & ~(BecamePointerObjectFlag | OldBecameNewFlag))'
+			                '			llvmir_jit_flush_all();'
+			                '		else'
+			                '			llvmir_jit_flush_plain_become();' )).
 	tail := self
 		        rewriteInFunction: (self joinLines: #( '' 'postBecomeAction(sqInt _theBecomeEffectsFlags)' '{' ))
 		        in: tail

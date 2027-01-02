@@ -942,6 +942,49 @@ LLVMFrontendPerformancePackTest >> tbaaTagIdsByLeafInIr: irString at: leafName i
 ]
 
 { #category : 'tests - workstream b2' }
+LLVMFrontendPerformancePackTest >> testWorkstreamB2BecomeDetachesOnlyExpiredSlotsFromCompiledCallers [
+	"A hot caller reaches native code through the caches of Pass 2 and of the methodCache. An unrelated
+	 become: must remove a slot with folded literals from them, and must not remove any other slot."
+
+	| cls inst folded plain callsOf |
+	LLVMOrcEngine isAvailable ifFalse: [ ^ self ].
+	engine enable.
+	engine useSpeculativePicFeedback: false.
+	cls := self newTempClassNamed: #LLVMPack3ExpiredSlotFixture slots: #(  ).
+	cls
+		compile: 'folded ^ 100000 + 0';
+		compile: 'plain: x | s | s := 0. 1 to: 30 do: [ :i | s := s + (i bitAnd: x) ]. ^ s';
+		compile: 'runFolded: n | r | 1 to: n do: [ :i | r := self folded ]. ^ r';
+		compile: 'runPlain: n | r | 1 to: n do: [ :i | r := self plain: 15 ]. ^ r'.
+	inst := cls new.
+	engine foldImmediateLiterals: true.
+	folded := engine compileAndInstall: cls >> #folded optLevel: 2.
+	engine foldImmediateLiterals: false.
+	plain := engine compileAndInstall: cls >> #plain: optLevel: 2.
+	self assert: (folded flags bitAnd: 32) equals: 32.
+	self assert: (plain flags bitAnd: 32) equals: 0.
+	callsOf := [ :installed :block |
+		| before |
+		before := installed hits.
+		block value.
+		installed hits - before ].
+	inst runFolded: 20000; runPlain: 20000.
+	self assert: (callsOf value: folded value: [ inst runFolded: 1000 ]) > 900.
+	self assert: (callsOf value: plain value: [ inst runPlain: 1000 ]) > 900.
+
+	"Ordinary objects: the code of Pass 2 stays"
+	Object new becomeForward: Object new.
+	self assert: (callsOf value: folded value: [
+			 self assert: (inst runFolded: 20000) equals: 100000 ]) equals: 0.
+	self assert: (callsOf value: plain value: [ inst runPlain: 1000 ]) > 900.
+
+	"A symbol: all code of Pass 2 goes"
+	(ByteSymbol basicNew: 24) becomeForward: (ByteSymbol basicNew: 24).
+	self assert: (callsOf value: folded value: [ inst runFolded: 1000 ]) equals: 0.
+	self assert: (callsOf value: plain value: [ inst runPlain: 1000 ]) > 900
+]
+
+{ #category : 'tests - workstream b2' }
 LLVMFrontendPerformancePackTest >> testWorkstreamB2DefaultFoldImmediateLiteralsFalseAndSurvivesBecome [
 
 	| cls cm inst lowering freshEngine art ir im hitsBefore a b |

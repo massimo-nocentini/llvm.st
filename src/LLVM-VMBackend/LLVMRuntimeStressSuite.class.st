@@ -4,7 +4,7 @@ Adversarial runtime hardening stress suite for Pharo's Unified LLVM-IR VM
 Stage 3 SIMD primitives), replacing `src/llvmir/tools/stress_runtime.py`
 with zero Python dependency.
 
-Covers all 13 release-VM adversarial stress cases (`s1`..`s13`):
+Covers all 14 release-VM adversarial stress cases (`s1`..`s14`):
   1. `s1_fork_memfd_atfork_isolation`: real OS `fork()` from inside a hot
      JIT-compiled method + grandchild fork-of-fork + concurrent parent/child
      arena flush and dynamic recompilation.
@@ -37,6 +37,8 @@ Covers all 13 release-VM adversarial stress cases (`s1`..`s13`):
      runtime operation that resumes in Pass 2 code.
  13. `s13_bitblt_count_of_empty_rectangle`: rule 32 of BitBlt on an empty rectangle, after a
      count and a 32-bit copy that the VM does without the plugin.
+ 14. `s14_plain_become`: `become:` of ordinary objects, which keeps the code of Pass 2: literals,
+     associations, clean closures, the target of super sends, objects as methods, method dictionaries.
 
 `LLVMIR_JIT_ARENA_KB` (see docs/LLVMIRInstructionRepresentation.md) makes the arena smaller,
 so that every case flushes it many times.
@@ -724,6 +726,125 @@ copy := [
 	(count value: 3) = 3 ifFalse: [ self error: ''part '' , i printString ] ].'
 ]
 
+{ #category : 'specs - cases' }
+LLVMRuntimeStressSuite >> caseS14PlainBecomeSpec [
+	"A become: of ordinary objects keeps the code of Pass 2. Everything that this code depends on and that
+	 such a become: can change must be read again: see llvmir_jit_flush_plain_become."
+
+	^ self
+		  buildExactSpecNamed: 's14_plain_become'
+		  passToken: 'PASS_S14_PLAIN_BECOME'
+		  body: '| check base mid top object sub other association proxy proxyClass first second dictionary literal storm random model bad |
+check := [ :name :found :wanted |
+	found = wanted ifFalse: [ self error: name , '': '' , found printString , '' instead of '' , wanted printString ] ].
+base := (Object << #LLVMIRPlainBase slots: { #a. #b }; sharedVariables: { #Shared }; package: ''Unclassified'') install.
+base
+	compile: ''a: anObject a := anObject'';
+	compile: ''a ^ a'';
+	compile: ''shared: anObject Shared := anObject'';
+	compile: ''literal ^ #( 1 2 3 )'';
+	compile: ''clean ^ [ :x | #( 7 8 ) at: x ]'';
+	compile: ''sum: n | s | s := 0. 1 to: n do: [ :i | s := s + (self literal at: 1) + Shared + (a at: 1) + (self clean value: 1) ]. ^ s'';
+	compile: ''swap: n with: x | s | s := 0. 1 to: n do: [ :i | i = (n // 2) ifTrue: [ self become: x ]. s := s + (a at: 1). b := i ]. ^ s'';
+	compile: ''hash: aString | h | 1 to: 100 do: [ :i | h := ByteArray hashBytes: aString startingWith: i ]. ^ h''.
+object := base new a: (Array with: 10); shared: 100; yourself.
+check value: ''before'' value: (object sum: 20000) value: 20000 * 118.
+
+"Objects that the code of the method reads: an instance variable, a literal, an association"
+object a becomeForward: (Array with: 20).
+check value: ''instance variable'' value: (object sum: 300) value: 300 * 128.
+object literal beWritableObject; becomeForward: (Array with: 2 with: 2 with: 3).
+check value: ''literal array'' value: (object sum: 300) value: 300 * 129.
+association := base classVariableNamed: #Shared.
+association becomeForward: (association copy write: 200; yourself).
+check value: ''association'' value: (object sum: 300) value: 300 * 229.
+base compile: ''late ^ [ :x | x + 1 ]''.
+literal := (base >> #clean) literals detect: [ :each | each class name includesSubstring: ''Closure'' ] ifNone: [ nil ].
+literal ifNotNil: [
+	literal beWritableObject.
+	literal becomeForward: ((base >> #late) literals detect: [ :each | each class name includesSubstring: ''Closure'' ]).
+	check value: ''clean closure'' value: (object sum: 300) value: 300 * 224 ].
+
+"The receiver of an active method"
+object := base new a: #( 1 ); yourself.
+object swap: 4000 with: (base new a: #( 1 ); yourself).
+check
+	value: ''receiver''
+	value: ((base new a: #( 1 ); yourself) swap: 2000 with: (base new a: #( 1000 ); yourself))
+	value: 999 + (1001 * 1000).
+
+"The target of a super send depends on the methodClass association of the method and on the
+ superclass of that class, and neither is a class in the class table, a method or a symbol"
+base compile: ''tag ^ 1 + a size''; compile: ''tag: x ^ x + 10''.
+other := (base << #LLVMIRPlainOther slots: {}; package: ''Unclassified'') install.
+other compile: ''tag ^ 2 + a size''; compile: ''tag: x ^ x + 20''.
+mid := (base << #LLVMIRPlainMid slots: {}; package: ''Unclassified'') install.
+mid compile: ''tag ^ super tag * 100''; compile: ''tag: x ^ (super tag: x) * 100''.
+top := (mid << #LLVMIRPlainTop slots: {}; package: ''Unclassified'') install.
+top compile: ''run: n | r | 1 to: n do: [ :i | r := self tag + (self tag: i) - (i * 100) ]. ^ r''.
+object := top new a: #(); yourself.
+check value: ''super before'' value: (object run: 5000) value: 1100.
+sub := (other << #LLVMIRPlainSub slots: {}; package: ''Unclassified'') install.
+{ mid >> #tag. mid >> #tag: } do: [ :method |
+	(method literalAt: method numLiterals) becomeForward: #LLVMIRPlainSub -> sub ].
+check value: ''super with another association'' value: (object run: 300) value: 2200.
+
+"A copy of a class is not in the class table, so its become: is one of an ordinary object"
+first := mid shallowCopy.
+second := mid shallowCopy.
+first instVarNamed: ''superclass'' put: other.
+base compile: ''copied ^ 5''.
+other compile: ''copied ^ 6''.
+mid compile: ''copied ^ super copied''.
+top compile: ''copied: n | r | 1 to: n do: [ :i | r := self copied ]. ^ r''.
+(mid >> #copied) literalAt: (mid >> #copied) numLiterals put: #none -> first.
+check value: ''super with a copied class'' value: (object copied: 5000) value: 6.
+first becomeForward: second.
+check value: ''super with another copied class'' value: (object copied: 300) value: 5.
+
+"An object in the place of a method, and a method dictionary"
+proxyClass := (Object << #LLVMIRPlainProxy slots: { #value }; package: ''Unclassified'') install.
+proxyClass
+	compile: ''value: anObject value := anObject'';
+	compile: ''run: aSelector with: arguments in: aReceiver ^ value'';
+	compile: ''methodClass: aClass'';
+	compile: ''selector: aSymbol'';
+	compile: ''pragmas ^ #()''.
+proxy := proxyClass new value: 1; yourself.
+top methodDict at: #proxied put: proxy.
+top compile: ''proxies: n | r | 1 to: n do: [ :i | r := self proxied ]. ^ r''.
+Object flushCache.
+check value: ''object as method'' value: (object proxies: 5000) value: 1.
+proxy becomeForward: (proxyClass new value: 2; yourself).
+check value: ''another object as method'' value: (object proxies: 300) value: 2.
+top methodDict removeKey: #proxied.
+dictionary := top methodDict.
+dictionary becomeForward: dictionary copy.
+check value: ''method dictionary'' value: (object copied: 300) value: 5.
+top compile: ''copied ^ 7''.
+check value: ''method in the new dictionary'' value: (object copied: 300) value: 7.
+
+"The special objects, and many objects that change places in hot code"
+Smalltalk recreateSpecialObjectsArray.
+check value: ''special objects'' value: (object copied: 300) value: 7.
+random := 42.
+storm := (1 to: 64) collect: [ :i | base new a: { i }; yourself ].
+model := (1 to: 64) asArray.
+bad := 0.
+1 to: 20000 do: [ :i |
+	| x y |
+	random := random * 1103515245 + 12345 bitAnd: 16r7FFFFFFF.
+	x := (random >> 8) \\ 64 + 1.
+	y := (random >> 16) \\ 64 + 1.
+	x = y ifFalse: [
+		(storm at: x) become: (storm at: y).
+		model swap: x with: y ].
+	((storm at: x) a at: 1) = (model at: x) ifFalse: [ bad := bad + 1 ].
+	i \\ 3 = 0 ifTrue: [ (storm at: x) a becomeForward: { model at: x } ].
+	(storm at: y) a first = (model at: y) ifFalse: [ bad := bad + 1 ] ].
+check value: ''storm'' value: bad value: 0.'
+]
+
 { #category : 'accessing' }
 LLVMRuntimeStressSuite >> caseSpecNamed: aString [
 
@@ -749,7 +870,8 @@ LLVMRuntimeStressSuite >> caseSpecs [
 			  nextPut: self caseS10ArenaFlushWithAotEntriesSpec;
 			  nextPut: self caseS11ObjectAsMethodSpec;
 			  nextPut: self caseS12AotRecursionLimitWithJitResumeSpec;
-			  nextPut: self caseS13BitBltCountOfEmptyRectangleSpec ]
+			  nextPut: self caseS13BitBltCountOfEmptyRectangleSpec;
+			  nextPut: self caseS14PlainBecomeSpec ]
 ]
 
 { #category : 'private - specs' }

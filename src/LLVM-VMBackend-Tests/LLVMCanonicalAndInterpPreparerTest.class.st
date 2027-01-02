@@ -662,7 +662,10 @@ LLVMCanonicalAndInterpPreparerTest >> testPrepareSyntheticInterpJitAndAot [
 				 'llvmir_aot_clear_ksel();'
 				 '	if (_theBecomeEffectsFlags != 0) {'
 				 '		llvmir_clean_closure_invalidate(1);'
-				 '		llvmir_jit_flush_all();' ))).
+				 '		if (_theBecomeEffectsFlags & ~(BecamePointerObjectFlag | OldBecameNewFlag))'
+				 '			llvmir_jit_flush_all();'
+				 '		else'
+				 '			llvmir_jit_flush_plain_become();' ))).
 	self assert: (out includesSubstring:
 			 'if (_index == 1 && (llvmir_jit_maybe_seen((Oop)_thisReceiver) || llvmir_aot_is_seen_or_old((Oop)_thisReceiver))) llvmirRefillMethodCache();').
 	self assert: (out includesSubstring: 'llvmir_jit_flush_method_on_write(_thisReceiver);').
@@ -688,7 +691,10 @@ LLVMCanonicalAndInterpPreparerTest >> testPrepareSyntheticInterpJitOnly [
 	self assert: (out includesSubstring: (self joinLines: #(
 				 'if (_theBecomeEffectsFlags != 0) {'
 				 '		llvmir_clean_closure_invalidate(1);'
-				 '		llvmir_jit_flush_all();' ))).
+				 '		if (_theBecomeEffectsFlags & ~(BecamePointerObjectFlag | OldBecameNewFlag))'
+				 '			llvmir_jit_flush_all();'
+				 '		else'
+				 '			llvmir_jit_flush_plain_become();' ))).
 	self
 		assert: (LLVMInterpPreparer
 				 countOccurrencesOf: 'llvmir_jit_flush_method_on_write(_rcvr);'
