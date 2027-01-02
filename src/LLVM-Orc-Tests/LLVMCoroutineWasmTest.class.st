@@ -93,6 +93,17 @@ LLVMCoroutineWasmTest >> testGeneratorRuns [
 	self assert: (directory / 'program.wasm') exists description: 'program.wasm is missing'
 ]
 
+{ #category : 'tests - tail calls' }
+LLVMCoroutineWasmTest >> testSymmetricTransferNeedsTailCalls [
+
+	features := '-tail-call'.
+	self
+		should: [ self testSymmetricTransferDoesNotGrowTheStack ]
+		raise: TestFailure
+		whoseDescriptionIncludes: 'Maximum call stack size exceeded'
+		description: 'no error without tail calls'
+]
+
 { #category : 'helpers - tools' }
 LLVMCoroutineWasmTest >> toolNamed: aToolName [
 
