@@ -34,7 +34,7 @@ LLVMAOTClusterTest >> irCalling: aSource [
 	caller := helperClass >> (helperClass compile: 'call: x ^ self ' , callee selector , ' x').
 	calleeBytes := LLVMAOTSpeculativeInliner extractBytecodesFrom: callee.
 	sendPc := ((LLVMSistaDecoder decodeMethod: caller) instructions detect: [ :ins |
-		           ins opcode between: 144 and: 159 ]) pc.
+		           (ins opcode between: 96 and: 175) and: [ ins sendNumArgs = 1 ] ]) pc.
 	site := LLVMOrcPicSite fromPrimitiveTuple: {
 			        sendPc.
 			        1.
@@ -54,6 +54,21 @@ LLVMAOTClusterTest >> irCalling: aSource [
 		   speculativeEpoch: 9;
 		   picFeedback: { sendPc -> site } asDictionary;
 		   lowerMethod: caller) irString
+]
+
+{ #category : 'tests' }
+LLVMAOTClusterTest >> testASpecialSelectorSendUsesItsRecordedClassLikeALiteralSend [
+	"#nextPut: has its own bytecode, #next: is a literal. Both sends merge a good callee, inline a tiny one, and otherwise leave no trace of the attempt."
+
+	#( nextPut: next: ) do: [ :selector |
+		| ir |
+		ir := self irCalling: selector , ' x ^ x min: 3'.
+		self assert: (ir includesSubstring: 'call i1 @orc_cluster_1(').
+		self assert: (ir includesSubstring: 'cluster_fb:').
+		ir := self irCalling: selector , ' x ^ x'.
+		self assert: (ir includesSubstring: 'spec_fb:').
+		ir := self irCalling: selector , ' x <primitive: 60> ^ x foo'.
+		self deny: (ir includesSubstring: '_fb:') ]
 ]
 
 { #category : 'tests' }

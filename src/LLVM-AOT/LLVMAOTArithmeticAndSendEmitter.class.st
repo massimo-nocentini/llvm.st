@@ -174,9 +174,7 @@ LLVMAOTArithmeticAndSendEmitter >> lowerLiteralSend: ins inDepth: inDepth nextBl
 LLVMAOTArithmeticAndSendEmitter >> lowerLiteralSend: ins inDepth: inDepth fastNextBlock: fastNextBlk nextBlock: nextBlk [
 	"Lower normal literal sends (`128..175`, `234`) via optional multi-method PIC cluster call or speculative MONO_QUICK/MONO_PURE fast path, falling back to receiver classTag + methodCache probe / `llvmir_rt_aot_send_miss`."
 
-	| nargs surviving curMethod methodPtr selPtr sel cc rcvr bailBlk ctag inliner fallbackBlk |
-	nargs := ins sendNumArgs.
-	surviving := inDepth - nargs - 1.
+	| curMethod methodPtr selPtr sel |
 	curMethod := self loadMethod.
 	methodPtr := self builder intToPtr: curMethod type: LLVMType ptr.
 	selPtr := self builder
@@ -184,64 +182,11 @@ LLVMAOTArithmeticAndSendEmitter >> lowerLiteralSend: ins inDepth: inDepth fastNe
 		          offset: (LLVMAOTFrameModel literalByteOffset: ins sendLiteralIndex).
 	sel := self builder load: LLVMType i64 from: selPtr align: 8 tbaa: self module tbaaSpurMethodLiteralId.
 
-	cc := self lowering ifNotNil: [ :l | l clusterCompiler ].
-	rcvr := (cc notNil and: [ cc isActive ])
-		        ifTrue: [ cc callerOperandAtStackIndex: surviving + 1 atPc: ins pc ]
-		        ifFalse: [ self loadStackAt: surviving + 1 ].
-	bailBlk := self bailBlockForPc: ins pc depth: inDepth.
-	ctag := self emitSendReceiverClassTag: rcvr bailBlock: bailBlk.
-
-	(cc notNil and: [ cc isActive and: [ (self lowering picSiteAtPc: ins pc) notNil ] ]) ifTrue: [
-		fallbackBlk := self function appendBlock: 'cluster_fb'.
-		(cc
-			 tryLowerClusterSend: ins
-			 rcvr: rcvr
-			 ctag: ctag
-			 sel: sel
-			 nargs: nargs
-			 inDepth: inDepth
-			 fastNextBlock: fastNextBlk
-			 safepointNextBlock: nextBlk
-			 fallbackBlock: fallbackBlk)
-			ifTrue: [
-				self builder positionAtEnd: fallbackBlk.
-				^ self
-					  emitSendWithSelector: sel
-					  classTag: ctag
-					  nargs: nargs
-					  ins: ins
-					  inDepth: inDepth
-					  nextBlock: nextBlk ]
-			ifFalse: [ self function blocks remove: fallbackBlk ] ].
-
-	inliner := self lowering ifNotNil: [ :l | l speculativeInliner ].
-	(inliner notNil and: [ (self lowering picSiteAtPc: ins pc) notNil ]) ifTrue: [
-		fallbackBlk := self function appendBlock: 'spec_fb'.
-		(inliner
-			 tryLowerSpeculativeSend: ins
-			 rcvr: rcvr
-			 ctag: ctag
-			 nargs: nargs
-			 inDepth: inDepth
-			 fastNextBlock: fastNextBlk
-			 fallbackBlock: fallbackBlk)
-			ifTrue: [
-				self builder positionAtEnd: fallbackBlk.
-				^ self
-					  emitSendWithSelector: sel
-					  classTag: ctag
-					  nargs: nargs
-					  ins: ins
-					  inDepth: inDepth
-					  nextBlock: nextBlk ]
-			ifFalse: [ self function blocks remove: fallbackBlk ] ].
-
 	self
-		emitSendWithSelector: sel
-		classTag: ctag
-		nargs: nargs
+		emitSendOf: sel
 		ins: ins
 		inDepth: inDepth
+		fastNextBlock: fastNextBlk
 		nextBlock: nextBlk
 ]
 
@@ -1283,11 +1228,9 @@ LLVMAOTArithmeticAndSendEmitter >> postNonSafepointResultNextBlockFor: ins outDe
 { #category : 'private - sends' }
 LLVMAOTArithmeticAndSendEmitter >> emitSendSpecialSelector: ins inDepth: inDepth fastNextBlock: fastNextBlk nextBlock: nextBlk [
 
-	| b spIdx nargs surviving splsOop splsPtr selPtr sel cc rcvr bailBlk ctag inliner fallbackBlk |
+	| b spIdx splsOop splsPtr selPtr sel |
 	b := self builder.
 	spIdx := ins opcode - 96.
-	nargs := ins sendNumArgs.
-	surviving := inDepth - nargs - 1.
 
 	splsOop := b
 		           load: LLVMType i64
@@ -1298,57 +1241,54 @@ LLVMAOTArithmeticAndSendEmitter >> emitSendSpecialSelector: ins inDepth: inDepth
 	selPtr := b gepI8: splsPtr offset: 8 + (spIdx * 16).
 	sel := b load: LLVMType i64 from: selPtr align: 8 tbaa: self module tbaaSpurPayloadId.
 
+	self
+		emitSendOf: sel
+		ins: ins
+		inDepth: inDepth
+		fastNextBlock: fastNextBlk
+		nextBlock: nextBlk
+]
+
+{ #category : 'private - sends' }
+LLVMAOTArithmeticAndSendEmitter >> emitSendOf: sel ins: ins inDepth: inDepth fastNextBlock: fastNextBlk nextBlock: nextBlk [
+	"Send the selector Oop sel. When the site has a recorded receiver class, first try a merged or an inlined callee; the full send is their fallback."
+
+	| nargs rcvrSlot cc ccIsActive inliner rcvr ctag hasPicSite isFastPathEmitted |
+	nargs := ins sendNumArgs.
+	rcvrSlot := inDepth - nargs.
 	cc := self lowering ifNotNil: [ :l | l clusterCompiler ].
-	rcvr := (cc notNil and: [ cc isActive ])
-		        ifTrue: [ cc callerOperandAtStackIndex: surviving + 1 atPc: ins pc ]
-		        ifFalse: [ self loadStackAt: surviving + 1 ].
-	bailBlk := self bailBlockForPc: ins pc depth: inDepth.
-	ctag := self emitSendReceiverClassTag: rcvr bailBlock: bailBlk.
-
-	(cc notNil and: [ cc isActive and: [ (self lowering picSiteAtPc: ins pc) notNil ] ]) ifTrue: [
-		fallbackBlk := self function appendBlock: 'cluster_fb'.
-		(cc
-			 tryLowerClusterSend: ins
-			 rcvr: rcvr
-			 ctag: ctag
-			 sel: sel
-			 nargs: nargs
-			 inDepth: inDepth
-			 fastNextBlock: fastNextBlk
-			 safepointNextBlock: nextBlk
-			 fallbackBlock: fallbackBlk)
-			ifTrue: [
-				b positionAtEnd: fallbackBlk.
-				^ self
-					  emitSendWithSelector: sel
-					  classTag: ctag
-					  nargs: nargs
-					  ins: ins
-					  inDepth: inDepth
-					  nextBlock: nextBlk ]
-			ifFalse: [ self function blocks remove: fallbackBlk ] ].
-
+	ccIsActive := cc notNil and: [ cc isActive ].
 	inliner := self lowering ifNotNil: [ :l | l speculativeInliner ].
-	(inliner notNil and: [ (self lowering picSiteAtPc: ins pc) notNil ]) ifTrue: [
-		fallbackBlk := self function appendBlock: 'spec_fb'.
-		(inliner
-			 tryLowerSpeculativeSend: ins
-			 rcvr: rcvr
-			 ctag: ctag
-			 nargs: nargs
-			 inDepth: inDepth
-			 fastNextBlock: fastNextBlk
-			 fallbackBlock: fallbackBlk)
-			ifTrue: [
-				b positionAtEnd: fallbackBlk.
-				^ self
-					  emitSendWithSelector: sel
-					  classTag: ctag
-					  nargs: nargs
-					  ins: ins
-					  inDepth: inDepth
-					  nextBlock: nextBlk ]
-			ifFalse: [ self function blocks remove: fallbackBlk ] ].
+	hasPicSite := self lowering notNil and: [ (self lowering picSiteAtPc: ins pc) notNil ].
+
+	rcvr := ccIsActive
+		        ifTrue: [ cc callerOperandAtStackIndex: rcvrSlot atPc: ins pc ]
+		        ifFalse: [ self loadStackAt: rcvrSlot ].
+	ctag := self emitSendReceiverClassTag: rcvr bailBlock: (self bailBlockForPc: ins pc depth: inDepth).
+
+	isFastPathEmitted := hasPicSite and: [
+		                     ccIsActive and: [
+			                     self emitFastPathWithFallback: 'cluster_fb' using: [ :fallbackBlk |
+				                     cc
+					                     tryLowerClusterSend: ins
+					                     rcvr: rcvr
+					                     ctag: ctag
+					                     sel: sel
+					                     nargs: nargs
+					                     inDepth: inDepth
+					                     fastNextBlock: fastNextBlk
+					                     safepointNextBlock: nextBlk
+					                     fallbackBlock: fallbackBlk ] ] ].
+	(isFastPathEmitted not and: [ hasPicSite and: [ inliner notNil ] ]) ifTrue: [
+		self emitFastPathWithFallback: 'spec_fb' using: [ :fallbackBlk |
+			inliner
+				tryLowerSpeculativeSend: ins
+				rcvr: rcvr
+				ctag: ctag
+				nargs: nargs
+				inDepth: inDepth
+				fastNextBlock: fastNextBlk
+				fallbackBlock: fallbackBlk ] ].
 
 	self
 		emitSendWithSelector: sel
@@ -1357,6 +1297,19 @@ LLVMAOTArithmeticAndSendEmitter >> emitSendSpecialSelector: ins inDepth: inDepth
 		ins: ins
 		inDepth: inDepth
 		nextBlock: nextBlk
+]
+
+{ #category : 'private - sends' }
+LLVMAOTArithmeticAndSendEmitter >> emitFastPathWithFallback: aLabel using: aBlock [
+	"aBlock gets a new fallback block and answers whether it emitted code. If it did, continue in the fallback block, else drop that block."
+
+	| fallbackBlk isEmitted |
+	fallbackBlk := self function appendBlock: aLabel.
+	isEmitted := aBlock value: fallbackBlk.
+	isEmitted
+		ifTrue: [ self builder positionAtEnd: fallbackBlk ]
+		ifFalse: [ self function blocks remove: fallbackBlk ].
+	^ isEmitted
 ]
 
 { #category : 'private - sends' }
