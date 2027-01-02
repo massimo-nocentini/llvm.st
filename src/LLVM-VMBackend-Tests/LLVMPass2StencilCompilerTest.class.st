@@ -7,7 +7,7 @@ SUnit test suite for `LLVMPass2StencilCompiler` and `LLVMPass2CanonicalLowerer`:
 - All returning, void, and terminating `@vm_*` canonical intrinsics;
 - Strict Copy-and-Patch W^X and stack invariants (zero raw heap oops and zero non-RSB C ABI calls inside every `@stencil_*` function);
 - Incremental UTF-8 LF file emission (`compileCanonicalFile:target:to:`);
-- Full `canonical.ll` compilation across all 403 canonical stencil specs for both `x86_64` and `aarch64` when `PHARO_VM_REPO_ROOT` points to a `pharo-vm` checkout containing `canonical.ll`.
+- Full `canonical.ll` compilation across all 403 canonical stencil specs for both `x86_64` and `aarch64` when `LLVMVMBuildFiles` finds a `canonical.ll`.
 "
 Class {
 	#name : 'LLVMPass2StencilCompilerTest',
@@ -75,20 +75,6 @@ LLVMPass2StencilCompilerTest >> assertZeroRawHeapOopsAndZeroNonRsbCCallsIn: irTe
 									assert: validSym
 									description: 'Unexpected global/C symbol @' , sym , ' inside stencil: ' , s ] ] ] ] ].
 	self assert: stencilCount > 0
-]
-
-{ #category : 'helpers - repo discovery' }
-LLVMPass2StencilCompilerTest >> canonicalLlFileOrNil [
-
-	| repoRoot candidates |
-	repoRoot := self pharoVmRepoRootOrNil.
-	repoRoot ifNil: [ ^ nil ].
-	candidates := {
-		              (repoRoot / 'build' / 'stack-llvm-jit-aot' / 'llvmir' / 'canonical.ll').
-		              (repoRoot / 'build' / 'stack-llvm' / 'llvmir' / 'canonical.ll').
-		              (repoRoot / 'build' / 'llvmir' / 'canonical.ll') }.
-	candidates do: [ :ref | ref exists ifTrue: [ ^ ref ] ].
-	^ nil
 ]
 
 { #category : 'running' }
@@ -300,31 +286,6 @@ define dso_local i64 @bc_push_full_closure() {
 !20 = !{!"branch_weights", i32 2000, i32 1}
 !21 = !{!"branch_weights", i32 1, i32 2000}
 '
-]
-
-{ #category : 'helpers - repo discovery' }
-LLVMPass2StencilCompilerTest >> pharoVmRepoRootForEnvValue: envVal workingDirectory: wdRef [
-
-	(envVal notNil and: [ envVal isNotEmpty ]) ifTrue: [
-		| ref |
-		ref := envVal asFileReference.
-		(ref / 'src' / 'llvmir' / 'src' / 'runtime_bridge.inc') exists ifFalse: [
-			self fail:
-				'PHARO_VM_REPO_ROOT does not contain src/llvmir/src/runtime_bridge.inc: ' , envVal ].
-		^ ref ].
-	#( '.' '..' '../../..' '../pharo-vm' '../../pharo-vm' ) do: [ :rel |
-		| cand |
-		cand := wdRef resolve: rel.
-		(cand / 'src' / 'llvmir' / 'src' / 'runtime_bridge.inc') exists ifTrue: [ ^ cand ] ].
-	^ nil
-]
-
-{ #category : 'helpers - repo discovery' }
-LLVMPass2StencilCompilerTest >> pharoVmRepoRootOrNil [
-
-	^ self
-		  pharoVmRepoRootForEnvValue: (OSEnvironment current at: 'PHARO_VM_REPO_ROOT' ifAbsent: [ nil ])
-		  workingDirectory: FileLocator workingDirectory asFileReference
 ]
 
 { #category : 'tests' }
@@ -704,8 +665,7 @@ LLVMPass2StencilCompilerTest >> testFlushOnBranchAndSplitColdGenericOptions [
 LLVMPass2StencilCompilerTest >> testFullCanonicalLlCompilationWhenPharoVmRepoPresent [
 
 	| canonRef mod specs x64Ir a64Ir x64Defs a64Defs |
-	canonRef := self canonicalLlFileOrNil.
-	canonRef ifNil: [ ^ self ].
+	canonRef := LLVMVMBuildFiles canonicalLl ifNil: [ self skip: 'No canonical.ll of a VM build' ].
 
 	mod := LLVMCanonicalModule fromFile: canonRef.
 	specs := LLVMPass2StencilCompiler buildStencilSpecs.

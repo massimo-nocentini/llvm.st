@@ -140,7 +140,8 @@ LLVMSimdBulkTest >> testInt32BulkOpsAndSignedBoundaries [
 LLVMSimdBulkTest >> testMatrix2x3Stage3TransformAndComposeParity [
 
 	| m1 m2 composed pt rect |
-	(Smalltalk globals includesKey: #MatrixTransform2x3) ifFalse: [ ^ self ].
+	(Smalltalk globals includesKey: #MatrixTransform2x3) ifFalse: [
+		self skip: 'MatrixTransform2x3 is not in this image' ].
 	m1 := (Smalltalk globals at: #MatrixTransform2x3) identity.
 	self assert: m1 isIdentity.
 	self assert: m1 isPureTranslation.

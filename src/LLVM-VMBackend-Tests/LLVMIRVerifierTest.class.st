@@ -25,18 +25,6 @@ LLVMIRVerifierTest >> buildSimdElf64Machine: eMachine codeBytes: codeBytes [
 				   yourself) }
 ]
 
-{ #category : 'private - helpers' }
-LLVMIRVerifierTest >> pharoVmRepoRootOrNil [
-
-	| val ref |
-	val := OSEnvironment current at: 'PHARO_VM_REPO_ROOT' ifAbsent: [ nil ].
-	(val isNil or: [ val isEmpty ]) ifTrue: [ ^ nil ].
-	ref := val asFileReference.
-	^ (ref exists and: [ ref isDirectory ])
-		  ifTrue: [ ref ]
-		  ifFalse: [ nil ]
-]
-
 { #category : 'tests' }
 LLVMIRVerifierTest >> testCommentStrippingAndParserInvariants [
 
@@ -84,78 +72,47 @@ LLVMIRVerifierTest >> testCommentStrippingAndParserInvariants [
 ]
 
 { #category : 'tests' }
-LLVMIRVerifierTest >> testOptionalRealRepoArtifactsWhenEnvProvided [
-	"When PHARO_VM_REPO_ROOT is set in the environment, verify real native & Wasm build artifacts."
+LLVMIRVerifierTest >> testFilesOfVMBuild [
+	"The modules that the build made from canonical.ll, for the architectures that are there"
 
-	| root nativeDir wasmDir silentOut silentErr |
-	root := self pharoVmRepoRootOrNil.
-	root ifNil: [ ^ self ].
-	silentOut := WriteStream on: String new.
-	silentErr := WriteStream on: String new.
-
-	nativeDir := root / 'build' / 'stack-llvm-jit-aot' / 'llvmir'.
-	(nativeDir / 'interp_pass1.ll') isFile ifTrue: [
-		| res mut |
-		res := LLVMIRVerifier
-			       runWithOptions: (Dictionary new
-					        at: #mode put: 'pass1-native';
-					        at: #arch put: 'x86_64';
-					        at: #canonicalPath put: (nativeDir / 'canonical.ll') pathString;
-					        at: #repoRoot put: root pathString;
-					        at: #inputPath put: (nativeDir / 'interp_pass1.ll') pathString;
-					        yourself)
-			       stdout: silentOut
-			       stderr: silentErr.
-		self assert: res first isEmpty.
-		mut := LLVMIRVerifier
-			       runMutateRealForMode: 'pass1-native'
-			       options: (Dictionary new
-					        at: #arch put: 'x86_64';
-					        at: #canonicalPath put: (nativeDir / 'canonical.ll') pathString;
-					        at: #repoRoot put: root pathString;
-					        at: #inputPath put: (nativeDir / 'interp_pass1.ll') pathString;
-					        yourself)
-			       stdout: silentOut
-			       stderr: silentErr.
-		self assert: mut second equals: 0 ].
-
-	wasmDir := root / 'build-wasm' / 'cmake' / 'llvmir'.
-	(wasmDir / 'interp_pass1_wasm.ll') isFile ifTrue: [
-		| mut |
-		mut := LLVMIRVerifier
-			       runMutateRealForMode: 'pass1-wasm'
-			       options: (Dictionary new
-					        at: #canonicalPath put: (wasmDir / 'canonical.ll') pathString;
-					        at: #repoRoot put: root pathString;
-					        at: #inputPath put: (wasmDir / 'interp_pass1_wasm.ll') pathString;
-					        yourself)
-			       stdout: silentOut
-			       stderr: silentErr.
-		self assert: mut equals: #( 5 0 ) ].
-
-	(nativeDir / 'simd_prims_x86_64.ll') isFile ifTrue: [
-		| res |
-		res := LLVMIRVerifier
-			       runWithOptions: (Dictionary new
-					        at: #mode put: 'simd-prims';
-					        at: #target put: 'x86_64';
-					        at: #inputPath put: (nativeDir / 'simd_prims_x86_64.ll') pathString;
-					        yourself)
-			       stdout: silentOut
-			       stderr: silentErr.
-		self assert: res first isEmpty ].
-
-	(wasmDir / 'simd_prims_wasm.ll') isFile ifTrue: [
-		| res |
-		res := LLVMIRVerifier
-			       runWithOptions: (Dictionary new
-					        at: #mode put: 'simd-prims';
-					        at: #target put: 'wasm64';
-					        at: #inputPath put: (wasmDir / 'simd_prims_wasm.ll') pathString;
-					        yourself)
-			       stdout: silentOut
-			       stderr: silentErr.
-		self assert: res first isEmpty ]
+	| root directory verified |
+	root := LLVMVMBuildFiles repositoryRoot ifNil: [ self skip: 'No pharo-vm checkout' ].
+	directory := (LLVMVMBuildFiles canonicalLl ifNil: [ self skip: 'No canonical.ll of a VM build' ]) parent.
+	verified := 0.
+	{
+		{ 'interp_pass1.ll'. 'pass1-native' }.
+		{ 'interp_pass1_wasm.ll'. 'pass1-wasm' }.
+		{ 'simd_prims_x86_64.ll'. 'simd-prims'. 'x86_64' }.
+		{ 'simd_prims_aarch64.ll'. 'simd-prims'. 'aarch64' }.
+		{ 'simd_prims_wasm.ll'. 'simd-prims'. 'wasm64' } } do: [ :each |
+		| file options mutations |
+		file := directory / each first.
+		file isFile ifTrue: [
+			verified := verified + 1.
+			options := Dictionary new
+				           at: #mode put: each second;
+				           at: #canonicalPath put: (directory / 'canonical.ll') pathString;
+				           at: #repoRoot put: root pathString;
+				           at: #inputPath put: file pathString;
+				           yourself.
+			each size > 2 ifTrue: [ options at: #target put: each third ].
+			each second = 'pass1-native' ifTrue: [
+				options at: #arch put: ((file contents includesSubstring: 'target triple = "x86_64')
+						 ifTrue: [ 'x86_64' ]
+						 ifFalse: [ 'aarch64' ]) ].
+			self assert: (LLVMIRVerifier
+					 runWithOptions: options
+					 stdout: (WriteStream on: String new)
+					 stderr: (WriteStream on: String new)) first isEmpty.
+			each second = 'simd-prims' ifFalse: [
+				mutations := LLVMIRVerifier
+					             runMutateRealForMode: each second
+					             options: options
+					             stdout: (WriteStream on: String new)
+					             stderr: (WriteStream on: String new).
+				self assert: mutations first > 0.
+				self assert: mutations second equals: 0 ] ] ].
+	self assert: verified > 0
 ]
 
 { #category : 'tests' }

@@ -1142,7 +1142,7 @@ LLVMFrontendPerformancePackTest >> testWorkstreamB2OptInFoldImmediateLiteralsIRA
 LLVMFrontendPerformancePackTest >> testWorkstreamB2LiveOrcTwinMethodsUffiSeparationTierUpAndObjectAtPutInvalidation [
 
 	| clsA clsB lambdaChar instA instB mMin mMax mNeg mChar mPosZero mNegZero mPi mTwin1 mTwin2 mMut imTwin1 imTwin2 imWarm imMut upgradeSummary upgradedIm uffiIm tcCls libCls |
-	LLVMOrcEngine isAvailable ifFalse: [ ^ self ].
+	LLVMOrcEngine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
 	engine enable.
 	engine foldImmediateLiterals: true.
 	engine useSpeculativePicFeedback: false.
@@ -1661,7 +1661,7 @@ LLVMFrontendPerformancePackTest >> testChallengeVector4SpecializationsPicFlags48
 LLVMFrontendPerformancePackTest >> testTurn2ReviewM1Path1AsyncCompileObjectAtPutRaceAndTwinProtection [
 
 	| cls twinCls m tw litIdx inst twinInst doneSem asyncIm |
-	LLVMOrcEngine isAvailable ifFalse: [ ^ self ].
+	LLVMOrcEngine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
 	engine enable.
 	engine disableDiskCache.
 	engine foldImmediateLiterals: true.
@@ -1718,7 +1718,7 @@ LLVMFrontendPerformancePackTest >> testTurn2ReviewM1Path1AsyncCompileObjectAtPut
 LLVMFrontendPerformancePackTest >> testTurn2ReviewM1Path2AsyncTierUpObjectAtPutRaceAndTwinProtection [
 
 	| cls twinCls m tw litIdx inst twinInst imWarm doneSem upgradeSummary |
-	LLVMOrcEngine isAvailable ifFalse: [ ^ self ].
+	LLVMOrcEngine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
 	engine enable.
 	engine disableDiskCache.
 	engine foldImmediateLiterals: true.

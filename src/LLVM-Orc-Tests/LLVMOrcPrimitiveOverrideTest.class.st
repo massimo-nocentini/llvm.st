@@ -131,7 +131,8 @@ LLVMOrcPrimitiveOverrideTest >> tearDown [
 LLVMOrcPrimitiveOverrideTest >> testInstallAndRevertNamedPrimitiveLive [
 
 	| obj override vmList |
-	engine isPrimitiveOverrideSupported ifFalse: [ ^ self skip ].
+	engine isPrimitiveOverrideSupported ifFalse: [
+		self skip: 'LLVMOrcPlugin with primitive overrides is not loaded in this VM' ].
 	obj := testClass new.
 	self assert: (obj namedAdd: 3 with: 4) equals: 7.
 
@@ -170,7 +171,8 @@ LLVMOrcPrimitiveOverrideTest >> testInstallAndRevertNamedPrimitiveLive [
 LLVMOrcPrimitiveOverrideTest >> testInstallAndRevertNumberedPrimitiveLive [
 
 	| obj override vmList |
-	engine isPrimitiveOverrideSupported ifFalse: [ ^ self skip ].
+	engine isPrimitiveOverrideSupported ifFalse: [
+		self skip: 'LLVMOrcPlugin with primitive overrides is not loaded in this VM' ].
 	obj := testClass new.
 	self assert: (obj numberedAdd: 10 with: 20) equals: 30.
 
@@ -197,7 +199,8 @@ LLVMOrcPrimitiveOverrideTest >> testInstallAndRevertNumberedPrimitiveLive [
 LLVMOrcPrimitiveOverrideTest >> testInstallAndRevertSimdKernelPrimitiveLive [
 
 	| obj override src dst expected |
-	engine isPrimitiveOverrideSupported ifFalse: [ ^ self skip ].
+	engine isPrimitiveOverrideSupported ifFalse: [
+		self skip: 'LLVMOrcPlugin with primitive overrides is not loaded in this VM' ].
 	obj := testClass new.
 	src := (1 to: 40) asByteArray.
 	dst := ByteArray new: 40.
@@ -223,7 +226,8 @@ LLVMOrcPrimitiveOverrideTest >> testInstallAndRevertSimdKernelPrimitiveLive [
 LLVMOrcPrimitiveOverrideTest >> testRevertAllPrimitivesClearsMultipleOverrides [
 
 	| obj o1 o2 |
-	engine isPrimitiveOverrideSupported ifFalse: [ ^ self skip ].
+	engine isPrimitiveOverrideSupported ifFalse: [
+		self skip: 'LLVMOrcPlugin with primitive overrides is not loaded in this VM' ].
 	obj := testClass new.
 	o1 := engine
 		      installNumberedPrimitive: 580
@@ -249,7 +253,8 @@ LLVMOrcPrimitiveOverrideTest >> testRevertAllPrimitivesClearsMultipleOverrides [
 LLVMOrcPrimitiveOverrideTest >> testUnregisterNumberedPrimitiveRejectsAnIndexOutOfRange [
 
 	| obj |
-	engine isPrimitiveOverrideSupported ifFalse: [ ^ self skip ].
+	engine isPrimitiveOverrideSupported ifFalse: [
+		self skip: 'LLVMOrcPlugin with primitive overrides is not loaded in this VM' ].
 	obj := testClass new.
 	engine
 		installNumberedPrimitive: 580

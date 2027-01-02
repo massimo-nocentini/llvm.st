@@ -1558,9 +1558,9 @@ LLVMAOTOfflineParityTest >> testM4CoreProfileValidationAndCompilation [
 		debugInfo: false.
 
 	repoRoot := self pharoVmRepoRootOrNil.
-	repoRoot ifNil: [ ^ self ].
+	repoRoot ifNil: [ self skip: 'No pharo-vm checkout' ].
 	coreRef := repoRoot / 'src' / 'llvmir' / 'profiles' / 'aot_core_profile.json'.
-	coreRef exists ifFalse: [ ^ self ].
+	self assert: coreRef exists.
 
 	[
 		| prof methods coreIr |
@@ -2245,9 +2245,9 @@ LLVMAOTOfflineParityTest >> testM9bRuntimeBridgeAtCacheLookupClassTagGuard [
 		raise: TestFailure.
 
 	repoRoot := self pharoVmRepoRootOrNil.
-	repoRoot ifNil: [ ^ self ].
+	repoRoot ifNil: [ self skip: 'No pharo-vm checkout' ].
 	rbRef := repoRoot / 'src' / 'llvmir' / 'src' / 'runtime_bridge.inc'.
-	rbRef exists ifFalse: [ ^ self ].
+	self assert: rbRef exists.
 
 	rbText := rbRef readStreamEncoded: 'utf8' do: [ :rs | rs contents ].
 	self assert: (rbText includesSubstring: 'llvmir_aot_populate_at_cache(Oop rcvr, Oop sel, sqIntptr_t pf, uint32_t lookup_class_tag)').
@@ -2789,9 +2789,9 @@ LLVMAOTOfflineParityTest >> testM7AutoPinPolicySelectivePinning [
 
 	"When aot_batteries_m6.json is readable, verify exact 8-method pinning set on the full 180-method M6 profile"
 	repoRoot := self pharoVmRepoRootOrNil.
-	repoRoot ifNil: [ ^ self ].
+	repoRoot ifNil: [ self skip: 'No pharo-vm checkout' ].
 	m6Ref := repoRoot / 'src' / 'llvmir' / 'profiles' / 'aot_batteries_m6.json'.
-	m6Ref exists ifFalse: [ ^ self ].
+	self assert: m6Ref exists.
 	[
 		| m6Prof m6Map m6Ir m6Tbl m6ByName expectedM6Pinned actualM6Pinned |
 		m6Prof := LLVMAOTProfileAuditor parseJSONString:
@@ -2857,7 +2857,7 @@ LLVMAOTOfflineParityTest >> testM7BackwardCompatExistingProfiles [
 	self assert: spec knownSendMap isEmpty.
 
 	repoRoot := self pharoVmRepoRootOrNil.
-	repoRoot ifNil: [ ^ self ].
+	repoRoot ifNil: [ self skip: 'No pharo-vm checkout' ].
 	#( 'aot_core_profile.json' 'aot_batteries_m6.json' ) do: [ :fname |
 		| ref |
 		ref := repoRoot / 'src' / 'llvmir' / 'profiles' / fname.
@@ -2919,9 +2919,9 @@ LLVMAOTOfflineParityTest >> testM7KnownSendKindsAndRuntimeBridgeCEnumParity [
 		self assert: colonCount equals: nargs ].
 
 	repoRoot := self pharoVmRepoRootOrNil.
-	repoRoot ifNil: [ ^ self ].
+	repoRoot ifNil: [ self skip: 'No pharo-vm checkout' ].
 	rbRef := repoRoot / 'src' / 'llvmir' / 'src' / 'runtime_bridge.inc'.
-	rbRef exists ifFalse: [ ^ self ].
+	self assert: rbRef exists.
 
 	cSrc := rbRef readStreamEncoded: 'utf8' do: [ :rs | rs contents ].
 	startIdx := cSrc findString: 'LLVMIR_KSEL_BYTE_AT'.
@@ -3174,9 +3174,9 @@ LLVMAOTOfflineParityTest >> testM7WasmAndNativeNoJitFlagsParityWithPinPolicies [
 		value: 8.
 
 	repoRoot := self pharoVmRepoRootOrNil.
-	repoRoot ifNil: [ ^ self ].
+	repoRoot ifNil: [ self skip: 'No pharo-vm checkout' ].
 	m6Ref := repoRoot / 'src' / 'llvmir' / 'profiles' / 'aot_batteries_m6.json'.
-	m6Ref exists ifFalse: [ ^ self ].
+	self assert: m6Ref exists.
 	checkProfile
 		value: (LLVMAOTProfileAuditor parseJSONString:
 				 (m6Ref readStreamEncoded: 'utf8' do: [ :rs | rs contents ]))

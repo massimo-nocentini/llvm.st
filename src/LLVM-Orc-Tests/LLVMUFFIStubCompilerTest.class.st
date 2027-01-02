@@ -59,11 +59,12 @@ LLVMUFFIStubCompilerTest >> tearDown [
 LLVMUFFIStubCompilerTest >> testAthensCairoChainedHandleCalloutsAndWrapperExclusion [
 
 	| surfCls surf summary installedMethods pathMove imMove pixelsBefore pixelsAfter |
-	surfCls := Smalltalk globals at: #AthensCairoSurface ifAbsent: [ ^ self ].
-	(engine isAvailable and: [ engine isUffiCalloutSupported ]) ifFalse: [ ^ self ].
+	surfCls := Smalltalk globals at: #AthensCairoSurface ifAbsent: [ self skip: 'AthensCairoSurface is not in this image' ].
+	(engine isAvailable and: [ engine isUffiCalloutSupported ]) ifFalse: [
+		self skip: 'LLVMOrcPlugin with uFFI callouts is not loaded in this VM' ].
 	surf := [ surfCls extent: 16 @ 16 ]
 		        on: Error
-		        do: [ ^ self ].
+		        do: [ self skip: 'Cairo is not available' ].
 	engine enable.
 	surf drawDuring: [ :canvas |
 		surf clear.
@@ -121,9 +122,10 @@ LLVMUFFIStubCompilerTest >> testAthensCairoChainedHandleCalloutsAndWrapperExclus
 LLVMUFFIStubCompilerTest >> testBasicScalarAndTwinBytecodeMarshalling [
 
 	| tcCls libCls tc sels installed scratchCls |
-	tcCls := Smalltalk globals at: #TFUFFIBasicTypeMarshallingTest ifAbsent: [ ^ self ].
-	libCls := Smalltalk globals at: #TFTestLibraryUsingSameThreadRunner ifAbsent: [ ^ self ].
-	(engine isAvailable and: [ engine isUffiCalloutSupported ]) ifFalse: [ ^ self ].
+	tcCls := Smalltalk globals at: #TFUFFIBasicTypeMarshallingTest ifAbsent: [ self skip: 'TFUFFIBasicTypeMarshallingTest is not in this image' ].
+	libCls := Smalltalk globals at: #TFTestLibraryUsingSameThreadRunner ifAbsent: [ self skip: 'TFTestLibraryUsingSameThreadRunner is not in this image' ].
+	(engine isAvailable and: [ engine isUffiCalloutSupported ]) ifFalse: [
+		self skip: 'LLVMOrcPlugin with uFFI callouts is not loaded in this VM' ].
 	engine enable.
 
 	tc := tcCls new.
@@ -184,10 +186,11 @@ LLVMUFFIStubCompilerTest >> testBasicScalarAndTwinBytecodeMarshalling [
 LLVMUFFIStubCompilerTest >> testCallbackAndGarbageCollectionDuringOrcFFICallout [
 
 	| tcCls libCls cbCls tc cb imSingle imLoop gcCount res workerLibCls pendingUnitsInCallback |
-	tcCls := Smalltalk globals at: #TFUFFICallbackTest ifAbsent: [ ^ self ].
-	libCls := Smalltalk globals at: #TFTestLibraryUsingSameThreadRunner ifAbsent: [ ^ self ].
-	cbCls := Smalltalk globals at: #FFICallback ifAbsent: [ ^ self ].
-	(engine isAvailable and: [ engine isUffiCalloutSupported ]) ifFalse: [ ^ self ].
+	tcCls := Smalltalk globals at: #TFUFFICallbackTest ifAbsent: [ self skip: 'TFUFFICallbackTest is not in this image' ].
+	libCls := Smalltalk globals at: #TFTestLibraryUsingSameThreadRunner ifAbsent: [ self skip: 'TFTestLibraryUsingSameThreadRunner is not in this image' ].
+	cbCls := Smalltalk globals at: #FFICallback ifAbsent: [ self skip: 'FFICallback is not in this image' ].
+	(engine isAvailable and: [ engine isUffiCalloutSupported ]) ifFalse: [
+		self skip: 'LLVMOrcPlugin with uFFI callouts is not loaded in this VM' ].
 	engine enable.
 
 	"Verify off-thread worker runner methods are excluded"
@@ -333,8 +336,8 @@ LLVMUFFIStubCompilerTest >> testCoreHashedCollectionHotspotsAndZeroDirtyPackages
 LLVMUFFIStubCompilerTest >> testCrossTripleCAbiAttributes [
 
 	| tcCls libCls tc m x64Ir appleArmIr linuxArmIr winIr longMethod |
-	tcCls := Smalltalk globals at: #TFUFFIBasicTypeMarshallingTest ifAbsent: [ ^ self ].
-	libCls := Smalltalk globals at: #TFTestLibraryUsingSameThreadRunner ifAbsent: [ ^ self ].
+	tcCls := Smalltalk globals at: #TFUFFIBasicTypeMarshallingTest ifAbsent: [ self skip: 'TFUFFIBasicTypeMarshallingTest is not in this image' ].
+	libCls := Smalltalk globals at: #TFTestLibraryUsingSameThreadRunner ifAbsent: [ self skip: 'TFTestLibraryUsingSameThreadRunner is not in this image' ].
 	tc := tcCls new.
 	tc ffiLibrary: libCls.
 	[
@@ -388,9 +391,10 @@ LLVMUFFIStubCompilerTest >> testCrossTripleCAbiAttributes [
 LLVMUFFIStubCompilerTest >> testDerivedPointerExternalAddressVs8BytePinnedByteArray [
 
 	| tcCls libCls tc imBoolToInt imIntToBool imFill imMemcpy unpinned src8 dst8 eaSrc eaDst |
-	tcCls := Smalltalk globals at: #TFUFFIDerivedTypeMarshallingTest ifAbsent: [ ^ self ].
-	libCls := Smalltalk globals at: #TFTestLibraryUsingSameThreadRunner ifAbsent: [ ^ self ].
-	(engine isAvailable and: [ engine isUffiCalloutSupported ]) ifFalse: [ ^ self ].
+	tcCls := Smalltalk globals at: #TFUFFIDerivedTypeMarshallingTest ifAbsent: [ self skip: 'TFUFFIDerivedTypeMarshallingTest is not in this image' ].
+	libCls := Smalltalk globals at: #TFTestLibraryUsingSameThreadRunner ifAbsent: [ self skip: 'TFTestLibraryUsingSameThreadRunner is not in this image' ].
+	(engine isAvailable and: [ engine isUffiCalloutSupported ]) ifFalse: [
+		self skip: 'LLVMOrcPlugin with uFFI callouts is not loaded in this VM' ].
 	engine enable.
 
 	tc := tcCls new.
@@ -465,9 +469,10 @@ LLVMUFFIStubCompilerTest >> testDerivedPointerExternalAddressVs8BytePinnedByteAr
 LLVMUFFIStubCompilerTest >> testEpochInvalidationReapingAndAutoRepromotion [
 
 	| tcCls libCls tc m im1 promo im2 rawArt rawUnit rawIm specCls specIm |
-	tcCls := Smalltalk globals at: #TFUFFIBasicTypeMarshallingTest ifAbsent: [ ^ self ].
-	libCls := Smalltalk globals at: #TFTestLibraryUsingSameThreadRunner ifAbsent: [ ^ self ].
-	(engine isAvailable and: [ engine isUffiCalloutSupported ]) ifFalse: [ ^ self ].
+	tcCls := Smalltalk globals at: #TFUFFIBasicTypeMarshallingTest ifAbsent: [ self skip: 'TFUFFIBasicTypeMarshallingTest is not in this image' ].
+	libCls := Smalltalk globals at: #TFTestLibraryUsingSameThreadRunner ifAbsent: [ self skip: 'TFTestLibraryUsingSameThreadRunner is not in this image' ].
+	(engine isAvailable and: [ engine isUffiCalloutSupported ]) ifFalse: [
+		self skip: 'LLVMOrcPlugin with uFFI callouts is not loaded in this VM' ].
 	engine enable.
 
 	tc := tcCls new.
@@ -533,7 +538,8 @@ LLVMUFFIStubCompilerTest >> testEpochInvalidationReapingAndAutoRepromotion [
 LLVMUFFIStubCompilerTest >> testInImageByteArrayBackedStructAndValueHolderCallouts [
 
 	| imMemcpy structCls sSrc sDst vhSrc vhDst matCls mat imMat |
-	(engine isAvailable and: [ engine isUffiCalloutSupported ]) ifFalse: [ ^ self ].
+	(engine isAvailable and: [ engine isUffiCalloutSupported ]) ifFalse: [
+		self skip: 'LLVMOrcPlugin with uFFI callouts is not loaded in this VM' ].
 	engine enable.
 	[
 		"1. Exercise LibC>>#memCopy:to:size: once to expand same-thread callout, then install ORC stub"
@@ -606,7 +612,7 @@ LLVMUFFIStubCompilerTest >> testInImageByteArrayBackedStructAndValueHolderCallou
 LLVMUFFIStubCompilerTest >> testSecurityRejectsUnmarkedVariadicAndOverwideIndirectCCalls [
 
 	| baseArt baseIr entryHook assertSecurityError unmarkedIr uffiMetaLine variadicIr wideParams wideArgs wideIr vecIr |
-	engine isAvailable ifFalse: [ ^ self ].
+	engine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
 	engine enable.
 	baseArt := LLVMAOTSliceLowering lowerMethod: self class >> #dummyMethod.
 	baseIr := baseArt irString.
@@ -674,7 +680,7 @@ LLVMUFFIStubCompilerTest >> testSpeculativeCollectionHashAndEqualityIntrinsicsLi
 		cls compile: 'probeSymEq: a with: b ^ a = b'.
 		cls compile: 'probeStrEq: a with: b ^ a = b'.
 
-		engine isAvailable ifFalse: [ ^ self ].
+		engine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
 		engine enable.
 
 		inst := cls basicNew.
@@ -784,9 +790,9 @@ LLVMUFFIStubCompilerTest >> testSpeculativeCollectionHashAndEqualityIntrinsicsLi
 LLVMUFFIStubCompilerTest >> testStructByValueDeclinedWithoutHangAndDiskCachePreservesLitKeyed [
 
 	| derivedCls basicCls libCls dtc btc structRetMethod cacheDir previousCacheDir im1 im2 |
-	derivedCls := Smalltalk globals at: #TFUFFIDerivedTypeMarshallingTest ifAbsent: [ ^ self ].
-	basicCls := Smalltalk globals at: #TFUFFIBasicTypeMarshallingTest ifAbsent: [ ^ self ].
-	libCls := Smalltalk globals at: #TFTestLibraryUsingSameThreadRunner ifAbsent: [ ^ self ].
+	derivedCls := Smalltalk globals at: #TFUFFIDerivedTypeMarshallingTest ifAbsent: [ self skip: 'TFUFFIDerivedTypeMarshallingTest is not in this image' ].
+	basicCls := Smalltalk globals at: #TFUFFIBasicTypeMarshallingTest ifAbsent: [ self skip: 'TFUFFIBasicTypeMarshallingTest is not in this image' ].
+	libCls := Smalltalk globals at: #TFTestLibraryUsingSameThreadRunner ifAbsent: [ self skip: 'TFTestLibraryUsingSameThreadRunner is not in this image' ].
 
 	dtc := derivedCls new.
 	dtc ffiLibrary: libCls.

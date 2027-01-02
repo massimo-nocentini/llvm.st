@@ -187,7 +187,7 @@ LLVMOrcExternCAndMathTest >> testCallVariadicEmitsSignatureTypeInCallInstruction
 LLVMOrcExternCAndMathTest >> testDirectInvokePrimitiveUnitZeroToThreeArgsAndFailure [
 
 	| ir epochBefore unit aotIr aotUnit |
-	engine isAvailable ifFalse: [ ^ self skip ].
+	engine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
 	self assert: engine isInvokePrimitiveUnitSupported.
 	epochBefore := engine registryStats at: #aotEpoch.
 	self assert: engine vmPrimitiveOverrides isEmpty.
@@ -298,7 +298,7 @@ entry:
 LLVMOrcExternCAndMathTest >> testInvokePrimitiveUnitGuardsMissingAndMismatchedPopThenPushWithoutStackCorruption [
 
 	| noopUnit overpopUnit underpopUnit zeroPopUnit doublePopUnit popThenFailUnit failThenPopUnit validUnit caught canaryA canaryB canaryC wrongSession outOfRange wrongKind |
-	engine isAvailable ifFalse: [ ^ self skip ].
+	engine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
 
 	canaryA := 'stack-canary-alpha' copy.
 	canaryB := #( 11 22 33 44 ) copy.
@@ -512,10 +512,10 @@ entry:
 LLVMOrcExternCAndMathTest >> testSelfRetireDuringActiveExternCCallbackDefersReclaimAndImmediatelyUnhooksOverrides [
 
 	| tfCallbackCls runnerCls sint64 unit cb callbackRan overridesDuring pendingDuring reclaimDuring nestedRes result reclaimedAfter |
-	engine isAvailable ifFalse: [ ^ self skip ].
-	tfCallbackCls := Smalltalk globals at: #TFCallback ifAbsent: [ ^ self skip ].
-	runnerCls := Smalltalk globals at: #TFSameThreadRunner ifAbsent: [ ^ self skip ].
-	sint64 := (Smalltalk globals at: #TFBasicType ifAbsent: [ ^ self skip ]) sint64.
+	engine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
+	tfCallbackCls := Smalltalk globals at: #TFCallback ifAbsent: [ self skip: 'TFCallback is not in this image' ].
+	runnerCls := Smalltalk globals at: #TFSameThreadRunner ifAbsent: [ self skip: 'TFSameThreadRunner is not in this image' ].
+	sint64 := (Smalltalk globals at: #TFBasicType ifAbsent: [ self skip: 'TFBasicType is not in this image' ]) sint64.
 
 	engine reclaim.
 	callbackRan := false.
@@ -615,7 +615,7 @@ entry:
 LLVMOrcExternCAndMathTest >> testExternCCallSiteExtensionMismatchAndAdditionalAbiAttributesRejected [
 
 	| metaSuffix |
-	engine isAvailable ifFalse: [ ^ self skip ].
+	engine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
 	metaSuffix := '!llvmir.orc.extern_c = !{!0}' , String lf , '!0 = !{i32 1}' , String lf.
 
 	"1. Declaration has signext on i8 return, but call site omits signext"
@@ -805,7 +805,7 @@ entry:
 LLVMOrcExternCAndMathTest >> testExternalAddressAndSymbolRegistrationBoundaryValidation [
 
 	| probeUnit addrBuf toupperAddrInt eaLive eaNull callEaIr uEa caught |
-	engine isAvailable ifFalse: [ ^ self skip ].
+	engine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
 
 	probeUnit := engine
 		             compilePrimitiveIR: '
@@ -935,7 +935,7 @@ entry:
 LLVMOrcExternCAndMathTest >> testExpandedC99MathAllowlistDoubleAndFloatExecution [
 
 	| isDarwin exp10D exp10F ir unit buf |
-	engine isAvailable ifFalse: [ ^ self skip ].
+	engine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
 	isDarwin := ((engine info at: #hostTriple ifAbsent: [ '' ]) asLowercase
 		             includesSubstring: 'darwin') or: [
 		            (engine info at: #hostTriple ifAbsent: [ '' ]) asLowercase
@@ -1189,7 +1189,7 @@ LLVMOrcExternCAndMathTest >> testExpandedC99MathAllowlistDoubleAndFloatExecution
 LLVMOrcExternCAndMathTest >> testExpandedMathAndSaturatingIntrinsicsAtO0AndO2AndForbiddenPowiExp10 [
 
 	| ir powiIr exp10Ir |
-	engine isAvailable ifFalse: [ ^ self skip ].
+	engine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
 	ir := '
 declare i32 @llvm.fptosi.sat.i32.f64(double)
 declare i32 @llvm.fptoui.sat.i32.f64(double)
@@ -1400,7 +1400,7 @@ entry:
 { #category : 'tests' }
 LLVMOrcExternCAndMathTest >> testRejectsControlCharactersAndEmptySymbolNamesBeforePrefixCheck [
 
-	engine isAvailable ifFalse: [ ^ self skip ].
+	engine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
 
 	"1. Verbatim \01 prefix on internal function (bypasses starts_with('__pharo_orc_') unless control chars are rejected first)"
 	self
@@ -1476,7 +1476,7 @@ entry:
 { #category : 'tests' }
 LLVMOrcExternCAndMathTest >> testRejectsExternWeakDeclarationsOnFunctionsAndGlobals [
 
-	engine isAvailable ifFalse: [ ^ self skip ].
+	engine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
 
 	self
 		assertCompilePrimitiveIR: '
@@ -1507,7 +1507,7 @@ entry:
 LLVMOrcExternCAndMathTest >> testExternCMetadataPermittedOnlyOnPrimitiveUnits [
 
 	| baseStrlenIr primExternCIr unit cstr aotCaught gdCaught |
-	engine isAvailable ifFalse: [ ^ self skip ].
+	engine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
 
 	baseStrlenIr := '
 declare i64 @strlen(ptr)
@@ -1612,7 +1612,7 @@ entry:
 LLVMOrcExternCAndMathTest >> testExternCStillEnforcesPrototypesForVmAndAllowlistedHelpers [
 
 	| metaSuffix |
-	engine isAvailable ifFalse: [ ^ self skip ].
+	engine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
 	metaSuffix := '!llvmir.orc.extern_c = !{!0}' , String lf , '!0 = !{i32 1}' , String lf.
 
 	"1. frexp with wrong parameter 1 type (double instead of ptr) must be rejected even in extern_c mode"
@@ -1671,7 +1671,7 @@ entry:
 LLVMOrcExternCAndMathTest >> testExternCCAbiTypeAttributeAndVariadicPromotionHardening [
 
 	| metaSuffix mod fn entry failBlk runBlk b bufOop fmtOop blen flen bptr fptr bnull fnull anyNull n sh res unit outBuf fmtBytes written |
-	engine isAvailable ifFalse: [ ^ self skip ].
+	engine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
 	metaSuffix := '!llvmir.orc.extern_c = !{!0}' , String lf , '!0 = !{i32 1}' , String lf.
 
 	"1. Non-C calling convention"
@@ -1968,7 +1968,7 @@ entry:
 LLVMOrcExternCAndMathTest >> testMissingExternalSymbolReportsExactSymbolNameViaErrorReporter [
 
 	| okIr unit |
-	engine isAvailable ifFalse: [ ^ self skip ].
+	engine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
 
 	self
 		assertCompilePrimitiveIR: '
@@ -2019,7 +2019,7 @@ entry:
 LLVMOrcExternCAndMathTest >> testRegisterUpdateUnregisterExternalSymbolAndShadowingProtection [
 
 	| probeIr probeUnit addrBuf toupperAddrInt tolowerAddrBytes callCustomIr callToupperIr u1 u2 uShadow uHost |
-	engine isAvailable ifFalse: [ ^ self skip ].
+	engine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
 
 	"Discover live process addresses of C toupper & tolower via an extern_c probe unit"
 	probeIr := '
@@ -2181,7 +2181,7 @@ entry:
 { #category : 'tests' }
 LLVMOrcExternCAndMathTest >> testLoadLibraryRtldLocalDeduplicationAndExactLinkOrderPriority [
 
-	engine isAvailable ifFalse: [ ^ self skip ].
+	engine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
 	self withSharedLibraryFixturesDo: [ :libAPath :libBPath |
 		| absIr atolIr prioIr libAOnlyIr rtldProbeIr grab333Ir cstr42 uHostAbs uPrio1 uAtolShadow uRtld uLibAOnly uPrio2 uPrioDedup uGrab addrBuf uCustomPrio uAfterUnreg |
 		"1. nil and empty string are valid no-ops (H7)"
@@ -2462,7 +2462,7 @@ int64_t ws1_is_lib_a_in_rtld_default(void) { return dlsym(RTLD_DEFAULT, "ws1_onl
 		rc := LibC runCommand:
 			      'cc -shared -fPIC "' , srcA fullName , '" -o "' , outA fullName
 			      , '" && cc -shared -fPIC "' , srcB fullName , '" -o "' , outB fullName , '" -ldl'.
-		rc = 0 ifFalse: [ ^ self skip ] ].
+		rc = 0 ifFalse: [ self skip: 'No C compiler for the test libraries' ] ].
 	^ aTwoArgBlock value: outA fullName value: outB fullName
 ]
 
@@ -2505,10 +2505,10 @@ LLVMOrcExternCAndMathTest >> ws1MockNamedOverride2Arg: a with: b [
 LLVMOrcExternCAndMathTest >> testInvokePrimitiveUnitIsolatesScopeAcrossNestedAndConcurrentNamedPrimitiveOverrides [
 
 	| tfCallbackCls runnerCls sint64 ov1 ov2 outerUnit fallbackCount mode res0Same res2Same res0Proc2 res2Proc2 proc2Err outerSameRes outerProc2Res |
-	engine isAvailable ifFalse: [ ^ self skip ].
-	tfCallbackCls := Smalltalk globals at: #TFCallback ifAbsent: [ ^ self skip ].
-	runnerCls := Smalltalk globals at: #TFSameThreadRunner ifAbsent: [ ^ self skip ].
-	sint64 := (Smalltalk globals at: #TFBasicType ifAbsent: [ ^ self skip ]) sint64.
+	engine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
+	tfCallbackCls := Smalltalk globals at: #TFCallback ifAbsent: [ self skip: 'TFCallback is not in this image' ].
+	runnerCls := Smalltalk globals at: #TFSameThreadRunner ifAbsent: [ self skip: 'TFSameThreadRunner is not in this image' ].
+	sint64 := (Smalltalk globals at: #TFBasicType ifAbsent: [ self skip: 'TFBasicType is not in this image' ]) sint64.
 
 	"1-arg named primitive override (nItems = 2, DIFFERENT pop count from outer invokePrimitiveUnit:with: which has nItems = 3)"
 	ov1 := engine
@@ -2638,7 +2638,7 @@ entry:
 LLVMOrcExternCAndMathTest >> testWritableBytesDataRejectsReadOnlyByteArrayAndNonByteArrayClasses [
 
 	| ir unit mut empty ro sym str largeInt extAddr caught |
-	engine isAvailable ifFalse: [ ^ self skip ].
+	engine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
 
 	ir := '
 declare i64 @llvmir_prim_stack_value(i64)
@@ -2712,7 +2712,7 @@ fail_ro:
 LLVMOrcExternCAndMathTest >> testAllowsUnnamedPrivateAndInternalGlobalsWhileRejectingUnnamedExternalsAndControlChars [
 
 	| ir unit |
-	engine isAvailable ifFalse: [ ^ self skip ].
+	engine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
 
 	ir := '
 @0 = private unnamed_addr constant [4 x i8] c"hi\0A\00", align 1
@@ -2788,7 +2788,7 @@ entry:
 LLVMOrcExternCAndMathTest >> testLookupLivePrimitiveUnitNeverEchoesStaleLastErrorOnOutOfBoundsOrRetiredHandle [
 
 	| unit sessionBits oobHandle badGenHandle seedStaleError checkHandle |
-	engine isAvailable ifFalse: [ ^ self skip ].
+	engine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
 
 	unit := engine
 		        compilePrimitiveIR: '
@@ -2855,7 +2855,7 @@ entry:
 LLVMOrcExternCAndMathTest >> testCompileObjectEmitsValidRelocatableObjectBytesAndRejectsInvalidIR [
 
 	| ir hostTriple bytesDefault bytesNil bytesExplicit isElf isMachO invalidErr inlineAsmErr instrAsmErr unsupportedErr hugeIR hugeErr disabledErr |
-	engine isAvailable ifFalse: [ ^ self skip ].
+	engine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
 	self assert: engine isCompileObjectSupported.
 
 	ir := '
@@ -3133,7 +3133,7 @@ LLVMOrcExternCAndMathTest >> testDwarfDebugMetadataBuilderEmitsValidDebugInfoAcc
 LLVMOrcExternCAndMathTest >> testCompileObjectEnforcesTypeAndConstructBoundsWhileAllowingExternalCSymbols [
 
 	| assertBad validExternIR validBytes validMatrixIR matrixBytes |
-	engine isAvailable ifFalse: [ ^ self skip ].
+	engine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
 
 	assertBad := [ :badIR :expectedSubstring |
 		             | caught |
@@ -3393,7 +3393,7 @@ LLVMOrcExternCAndMathTest >> testDwarfMetadataClampsZeroCoordinatesEmptyFilename
 LLVMOrcExternCAndMathTest >> testCompileObjectRejectsMismatchedBinaryFormatsUsesPortableBaselineCpuForExplicitTripleAndCapsGlobalAllocSize [
 
 	| baseIR dwarfMod fileId cuId dblId subTyId spId fn bb b dwarfIR fpIR hostTriple hostFeatures assertBadIR objdumpCandidates objdumpBin libC shellQuote |
-	engine isAvailable ifFalse: [ ^ self skip ].
+	engine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
 
 	baseIR := 'define double @f(double %x) nounwind { entry: ret double %x }'.
 
@@ -3767,7 +3767,7 @@ LLVMOrcExternCAndMathTest >> testDwarfLocationEmitsZeroColumnAbove65535AndCompil
 LLVMOrcExternCAndMathTest >> testCompileObjectRejectsInvalidOsEnvironmentsAndEmitsSmallCodeModelTextSection [
 
 	| extCallIR dwarfMod fileId cuId dblId subTyId spId fn bb b sinVal dwarfExtCallIR elf64SectionNames hostTriple hostFeatures archPrefix |
-	engine isAvailable ifFalse: [ ^ self skip ].
+	engine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
 
 	extCallIR := '
 declare double @sin(double)
@@ -4058,9 +4058,9 @@ LLVMOrcExternCAndMathTest >> registerCallback: aBlock [
 	"Register aBlock, a one-argument block from Integer to Integer, as the C function ws1_block_cb. Answer the callback: keep it while units may call it."
 
 	| tfCallbackCls runnerCls sint64 cb |
-	tfCallbackCls := Smalltalk globals at: #TFCallback ifAbsent: [ ^ self skip ].
-	runnerCls := Smalltalk globals at: #TFSameThreadRunner ifAbsent: [ ^ self skip ].
-	sint64 := (Smalltalk globals at: #TFBasicType ifAbsent: [ ^ self skip ]) sint64.
+	tfCallbackCls := Smalltalk globals at: #TFCallback ifAbsent: [ self skip: 'TFCallback is not in this image' ].
+	runnerCls := Smalltalk globals at: #TFSameThreadRunner ifAbsent: [ self skip: 'TFSameThreadRunner is not in this image' ].
+	sint64 := (Smalltalk globals at: #TFBasicType ifAbsent: [ self skip: 'TFBasicType is not in this image' ]) sint64.
 	cb := tfCallbackCls
 		      forCallback: aBlock
 		      parameters: { sint64 }
@@ -4130,7 +4130,7 @@ entry:
 LLVMOrcExternCAndMathTest >> testInvokedUnitResultSurvivesGarbageCollectionInCallback [
 
 	| cb unit |
-	engine isAvailable ifFalse: [ ^ self skip ].
+	engine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
 	cb := self registerCallback: [ :x |
 		      Smalltalk garbageCollectMost.
 		      (1 to: 2000) collect: [ :i | i printString ].
@@ -4152,7 +4152,7 @@ LLVMOrcExternCAndMathTest >> testManyNestedInvokedUnitsKeepTheirResults [
 	"More than the 25 entries of the remap buffer, where the results were kept."
 
 	| cb unit depth results |
-	engine isAvailable ifFalse: [ ^ self skip ].
+	engine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
 	depth := 0.
 	results := OrderedCollection new.
 	cb := self registerCallback: [ :x |
@@ -4175,7 +4175,7 @@ LLVMOrcExternCAndMathTest >> testManyNestedInvokedUnitsKeepTheirResults [
 LLVMOrcExternCAndMathTest >> testPluginIsNotUnloadedWhileAUnitRuns [
 
 	| cb unit refused |
-	engine isAvailable ifFalse: [ ^ self skip ].
+	engine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
 	refused := false.
 	cb := self registerCallback: [ :x |
 		      [ Smalltalk vm unloadModule: 'LLVMOrcPlugin' ]
@@ -4196,7 +4196,7 @@ LLVMOrcExternCAndMathTest >> testPluginIsNotUnloadedWhileAUnitRuns [
 LLVMOrcExternCAndMathTest >> testFailureOfAnInvokedUnitDoesNotShowTheMessageOfAHandledFailure [
 
 	| cb unit text |
-	engine isAvailable ifFalse: [ ^ self skip ].
+	engine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
 	cb := self registerCallback: [ :x |
 		      [ engine compilePrimitiveIR: 'ws1 nested garbage' symbol: 'x' name: 'x' optLevel: 0 ]
 			      on: LLVMOrcError
@@ -4225,7 +4225,7 @@ LLVMOrcExternCAndMathTest >> testCodeGeneratorLibcallsResolveWithoutBeingAllowli
 	"LLVM adds calls that the IR does not mention: 128-bit arithmetic of the compiler runtime, strlen for a loop."
 
 	| unit |
-	engine isAvailable ifFalse: [ ^ self skip ].
+	engine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
 	#( 0 2 ) do: [ :opt |
 		unit := self
 			        compileExternCPrimitive: '  %x = sext i64 %a to i128
@@ -4275,7 +4275,7 @@ LLVMOrcExternCAndMathTest >> testRegisteredSymbolReplacesALibraryFunctionAtEvery
 	"LLVM folded labs(-5) from optLevel 1 on."
 
 	| cb unit |
-	engine isAvailable ifFalse: [ ^ self skip ].
+	engine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
 	cb := self registerCallback: [ :x | 100 + x ].
 	self assert: (engine registerExternalSymbol: 'labs' address: cb tfPointerAddress).
 	0 to: 3 do: [ :opt |
@@ -4303,7 +4303,7 @@ LLVMOrcExternCAndMathTest >> testLibraryPathsWithAccentsAndRebuiltLibraries [
 	"The path is UTF-8 in C, also for a WideString. A library that was replaced on the disk cannot be loaded again under the same name."
 
 	| dir text |
-	engine isAvailable ifFalse: [ ^ self skip ].
+	engine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
 	self withSharedLibraryFixturesDo: [ :pathA :pathB |
 		dir := FileLocator temp / ('llvm_orc_ws1_' , UUID new asString36).
 		dir ensureCreateDirectory.
@@ -4335,7 +4335,7 @@ LLVMOrcExternCAndMathTest >> testConstructsThatAreFatalInLLVMAreRejectedBeforeCo
 	"Each of them ended the VM or poisoned the plugin, on this or another target."
 
 	| fine |
-	engine isAvailable ifFalse: [ ^ self skip ].
+	engine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
 	{
 		('define internal cc 11 void @h() { ret void }
 define void @f() { call cc 11 void @h() ret void }' -> 'calling convention 11').
@@ -4428,7 +4428,7 @@ LLVMOrcExternCAndMathTest >> testDwarfBuildersClampLinesAbove32Bits [
 	ids do: [ :id |
 		self assert: ((mod metadataNodes at: id + 1) includesSubstring: 'ine: 4294967295') ].
 
-	engine isAvailable ifFalse: [ ^ self skip ].
+	engine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
 	self
 		assert: (engine
 				 compileObjectIR: mod printIR , String lf , 'define double @line_fn() { ret double 1.0 }'

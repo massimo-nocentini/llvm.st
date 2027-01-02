@@ -15,8 +15,7 @@ SUnit test suite for `LLVMPass1NativeCompiler` and `LLVMPass1HandlerLowerer`:
 - Pass 3 AOT `emitAotExecHelperWithJIT:` (`jitOutEntry` clearing at entry and `bail_jit`)
   and `transformSharedRuntimeForAot:withJIT:` (`send_miss` 1st-call and `events` OSR hooks);
 - Incremental UTF-8 LF file emission (`compileCanonicalFile:arch:os:withJIT:withAOT:to:`);
-- Full `canonical.ll` compilation when `PHARO_VM_REPO_ROOT` (or relative repo discovery)
-  locates a `pharo-vm` checkout containing `canonical.ll`.
+- Full `canonical.ll` compilation when `LLVMVMBuildFiles` finds the one of a VM build.
 "
 Class {
 	#name : 'LLVMPass1NativeCompilerTest',
@@ -24,20 +23,6 @@ Class {
 	#category : 'LLVM-VMBackend-Tests',
 	#package : 'LLVM-VMBackend-Tests'
 }
-
-{ #category : 'helpers - repo discovery' }
-LLVMPass1NativeCompilerTest >> canonicalLlFileOrNil [
-
-	| repoRoot candidates |
-	repoRoot := self pharoVmRepoRootOrNil.
-	repoRoot ifNil: [ ^ nil ].
-	candidates := {
-		              (repoRoot / 'build' / 'stack-llvm-jit-aot' / 'llvmir' / 'canonical.ll').
-		              (repoRoot / 'build' / 'stack-llvm' / 'llvmir' / 'canonical.ll').
-		              (repoRoot / 'build' / 'llvmir' / 'canonical.ll') }.
-	candidates do: [ :ref | ref exists ifTrue: [ ^ ref ] ].
-	^ nil
-]
 
 { #category : 'running' }
 LLVMPass1NativeCompilerTest >> defaultTimeLimit [
@@ -204,31 +189,6 @@ LLVMPass1NativeCompilerTest >> miniCanonicalIr [
 	out add: '!20 = !{!"branch_weights", i32 2000, i32 1}'.
 	out add: '!21 = !{!"branch_weights", i32 1, i32 2000}'.
 	^ String lf join: out
-]
-
-{ #category : 'helpers - repo discovery' }
-LLVMPass1NativeCompilerTest >> pharoVmRepoRootForEnvValue: envVal workingDirectory: wdRef [
-
-	(envVal notNil and: [ envVal isNotEmpty ]) ifTrue: [
-		| ref |
-		ref := envVal asFileReference.
-		(ref / 'src' / 'llvmir' / 'src' / 'runtime_bridge.inc') exists ifFalse: [
-			self fail:
-				'PHARO_VM_REPO_ROOT does not contain src/llvmir/src/runtime_bridge.inc: ' , envVal ].
-		^ ref ].
-	#( '.' '..' '../../..' '../pharo-vm' '../../pharo-vm' ) do: [ :rel |
-		| cand |
-		cand := wdRef resolve: rel.
-		(cand / 'src' / 'llvmir' / 'src' / 'runtime_bridge.inc') exists ifTrue: [ ^ cand ] ].
-	^ nil
-]
-
-{ #category : 'helpers - repo discovery' }
-LLVMPass1NativeCompilerTest >> pharoVmRepoRootOrNil [
-
-	^ self
-		  pharoVmRepoRootForEnvValue: (OSEnvironment current at: 'PHARO_VM_REPO_ROOT' ifAbsent: [ nil ])
-		  workingDirectory: FileLocator workingDirectory asFileReference
 ]
 
 { #category : 'tests - intrinsics' }
@@ -492,8 +452,7 @@ join:
 LLVMPass1NativeCompilerTest >> testFullCanonicalLlCompilationWhenAvailable [
 
 	| canRef |
-	canRef := self canonicalLlFileOrNil.
-	canRef ifNil: [ ^ self ].
+	canRef := LLVMVMBuildFiles canonicalLl ifNil: [ self skip: 'No canonical.ll of a VM build' ].
 
 	#( 'x86_64' 'aarch64' ) do: [ :arch |
 		#( 'linux' 'darwin' ) do: [ :os |

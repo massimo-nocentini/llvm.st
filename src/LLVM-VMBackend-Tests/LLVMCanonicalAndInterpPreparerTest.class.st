@@ -1,7 +1,7 @@
 "
 Self-contained SUnit verification suite for `LLVMCanonicalModule` and `LLVMInterpPreparer`,
-plus conditional full-file parity tests when `PHARO_VM_REPO_ROOT` points to a `pharo-vm`
-checkout with generated `canonical.ll` / `interp.c`.
+plus parity tests with the whole `canonical.ll` / `interp.c` of a VM build, when `LLVMVMBuildFiles`
+finds them.
 "
 Class {
 	#name : 'LLVMCanonicalAndInterpPreparerTest',
@@ -11,31 +11,9 @@ Class {
 }
 
 { #category : 'private - fixtures' }
-LLVMCanonicalAndInterpPreparerTest >> findExistingRelativePath: candidatePaths in: rootDir [
-
-	candidatePaths do: [ :rel |
-		| ref |
-		ref := rootDir resolveString: rel.
-		ref exists ifTrue: [ ^ ref ] ].
-	^ nil
-]
-
-{ #category : 'private - fixtures' }
 LLVMCanonicalAndInterpPreparerTest >> joinLines: anArrayOfLines [
 
 	^ String lf join: anArrayOfLines
-]
-
-{ #category : 'private - fixtures' }
-LLVMCanonicalAndInterpPreparerTest >> pharoVmRepoRootOrNil [
-
-	| val ref |
-	val := OSEnvironment current at: 'PHARO_VM_REPO_ROOT' ifAbsent: [ nil ].
-	(val isNil or: [ val isEmpty ]) ifTrue: [ ^ nil ].
-	ref := val asFileReference.
-	^ (ref exists and: [ ref isDirectory ])
-		  ifTrue: [ ref ]
-		  ifFalse: [ nil ]
 ]
 
 { #category : 'private - fixtures' }
@@ -771,17 +749,8 @@ LLVMCanonicalAndInterpPreparerTest >> testPrepareSyntheticInterpPass1Only [
 { #category : 'tests - real repo parity' }
 LLVMCanonicalAndInterpPreparerTest >> testRealCanonicalLlFull126HandlerParseIfAvailable [
 
-	| repo canonFile mod termSet |
-	repo := self pharoVmRepoRootOrNil.
-	repo ifNil: [ ^ self ].
-	canonFile := self
-		             findExistingRelativePath: #(
-				             'build/stack-llvm-jit-aot/llvmir/canonical.ll'
-				             'build/llvmir/canonical.ll'
-				             'build-wasm/cmake/llvmir/canonical.ll' )
-		             in: repo.
-	canonFile ifNil: [ ^ self ].
-
+	| canonFile mod termSet |
+	canonFile := LLVMVMBuildFiles canonicalLl ifNil: [ self skip: 'No canonical.ll of a VM build' ].
 	mod := LLVMCanonicalModule fromFile: canonFile.
 	self assert: mod functions size equals: 126.
 	self assert: mod profMap isNotEmpty.
@@ -831,17 +800,8 @@ LLVMCanonicalAndInterpPreparerTest >> testRealCanonicalLlFull126HandlerParseIfAv
 LLVMCanonicalAndInterpPreparerTest >> testRealInterpCAllFourModesIfAvailable [
 
 	| repo interpFile bridgeDir src p1 jit aot jitAot cmakeOut |
-	repo := self pharoVmRepoRootOrNil.
-	repo ifNil: [ ^ self ].
-	interpFile := self
-		              findExistingRelativePath: #(
-				              'build-wasm/host/generated/64/vm/src/interp.c'
-				              'build/build/generated/64/vm/src/interp.c'
-				              'build/generated/64/vm/src/interp.c'
-				              'build-wasm/vmmaker/stackvm/generated/64/vm/src/interp.c' )
-		              in: repo.
-	interpFile ifNil: [ ^ self ].
-
+	repo := LLVMVMBuildFiles repositoryRoot ifNil: [ self skip: 'No pharo-vm checkout' ].
+	interpFile := LLVMVMBuildFiles interpC ifNil: [ self skip: 'No interp.c from VMMaker' ].
 	bridgeDir := (repo resolveString: 'src/llvmir/src') fullName.
 	src := interpFile readStreamEncoded: 'utf8' do: [ :s | s contents ].
 
@@ -874,8 +834,9 @@ LLVMCanonicalAndInterpPreparerTest >> testRealInterpCAllFourModesIfAvailable [
 	self assert: jit size > aot size.
 	self assert: aot size > p1 size.
 
-	cmakeOut := repo resolveString: 'build/stack-llvm-jit-aot/llvmir/interp_llvmir.c'.
-	cmakeOut exists ifTrue: [
+	cmakeOut := LLVMVMBuildFiles canonicalLl ifNotNil: [ :canonFile |
+		            canonFile parent / 'interp_llvmir.c' ].
+	(cmakeOut notNil and: [ cmakeOut exists ]) ifTrue: [
 		| expected |
 		expected := cmakeOut readStreamEncoded: 'utf8' do: [ :s | s contents ].
 		(expected includesSubstring: '#include "' , bridgeDir , '/runtime_bridge.inc"')

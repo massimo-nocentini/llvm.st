@@ -15,7 +15,7 @@ and `LLVMPass1WasmRuntimeHelpers`:
 - Multi-block CFG diamond `spphi`/`tosphi` insertion, internal `wbchk`/`allocok` `phi`
   remapping, and inconsistent-TOS error detection;
 - Incremental UTF-8 LF file writing and wasm64 target header inheritance;
-- Full `canonical.ll` lowering across all 4 combinations when `PHARO_VM_REPO_ROOT` is set.
+- Full `canonical.ll` lowering across all 4 combinations when `LLVMVMBuildFiles` finds the one of a VM build.
 "
 Class {
 	#name : 'LLVMPass1WasmCompilerTest',
@@ -140,19 +140,6 @@ LLVMPass1WasmCompilerTest >> assertPass1WasmInvariantsIn: irText address32: addr
 	fullSwitchBool ifTrue: [
 		self assert: (switchInfo at: #cases) size equals: 468.
 		self assert: s0Set size equals: 234 ]
-]
-
-{ #category : 'helpers - repo discovery' }
-LLVMPass1WasmCompilerTest >> canonicalLlFilesFromEnv [
-
-	| repoRoot candidates |
-	repoRoot := self pharoVmRepoRootOrNil.
-	repoRoot ifNil: [ ^ #(  ) ].
-	candidates := {
-		              (repoRoot / 'build-wasm' / 'cmake' / 'llvmir' / 'canonical.ll').
-		              (repoRoot / 'build' / 'stack-llvm-jit-aot' / 'llvmir' / 'canonical.ll').
-		              (repoRoot / 'build' / 'stack-llvm' / 'llvmir' / 'canonical.ll') }.
-	^ candidates select: [ :ref | ref exists ]
 ]
 
 { #category : 'helpers - verification' }
@@ -592,18 +579,6 @@ LLVMPass1WasmCompilerTest >> parseDispatchSwitchFrom: lines [
 	self fail: 'Unterminated switch in dispatch:'
 ]
 
-{ #category : 'helpers - repo discovery' }
-LLVMPass1WasmCompilerTest >> pharoVmRepoRootOrNil [
-
-	| val ref |
-	val := OSEnvironment current at: 'PHARO_VM_REPO_ROOT' ifAbsent: [ nil ].
-	(val isNil or: [ val isEmpty ]) ifTrue: [ ^ nil ].
-	ref := val asFileReference.
-	^ (ref exists and: [ ref isDirectory ])
-		  ifTrue: [ ref ]
-		  ifFalse: [ nil ]
-]
-
 { #category : 'helpers - verification' }
 LLVMPass1WasmCompilerTest >> stripQuotesFrom: aLine [
 
@@ -718,29 +693,27 @@ LLVMPass1WasmCompilerTest >> testFpBias128PositiveOffsetFolding [
 { #category : 'tests' }
 LLVMPass1WasmCompilerTest >> testFullCanonicalLlAllFourModesWhenRepoPresent [
 
-	| canonicalFiles |
-	canonicalFiles := self canonicalLlFilesFromEnv.
-	canonicalFiles isEmpty ifTrue: [ ^ self ].
+	| canonRef |
+	canonRef := LLVMVMBuildFiles canonicalLl ifNil: [ self skip: 'No canonical.ll of a VM build' ].
 
-	canonicalFiles do: [ :canonRef |
-		#(
-			#( false false )
-			#( true false )
-			#( false true )
-			#( true true )
-		) do: [ :combo |
-			| addr32 aot ir |
-			addr32 := combo first.
-			aot := combo second.
-			ir := LLVMPass1WasmCompiler
-				      compileCanonicalFile: canonRef
-				      address32: addr32
-				      withAOT: aot.
-			self
-				assertPass1WasmInvariantsIn: ir
-				address32: addr32
-				withAOT: aot
-				expectFullSwitch: true ] ]
+	#(
+		#( false false )
+		#( true false )
+		#( false true )
+		#( true true )
+	) do: [ :combo |
+		| addr32 aot ir |
+		addr32 := combo first.
+		aot := combo second.
+		ir := LLVMPass1WasmCompiler
+			      compileCanonicalFile: canonRef
+			      address32: addr32
+			      withAOT: aot.
+		self
+			assertPass1WasmInvariantsIn: ir
+			address32: addr32
+			withAOT: aot
+			expectFullSwitch: true ]
 ]
 
 { #category : 'tests' }
@@ -1097,4 +1070,3 @@ LLVMPass1WasmCompilerTest >> testZeroNounwindZeroNoreturnSjLjSafetyAndHeartbeatW
 		self deny: (ln includesSubstring: 'nsw').
 		self deny: (ln includesSubstring: 'nuw') ]
 ]
-

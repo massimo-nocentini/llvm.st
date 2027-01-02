@@ -910,7 +910,7 @@ LLVMOrcAsyncAndCacheTest >> testAsyncCompilationWorksInAForkedChild [
 
 	| call source poll pid status units kill |
 	self skipUnlessAsyncPluginAvailable.
-	Smalltalk os isWindows ifTrue: [ ^ self skip ].
+	Smalltalk os isWindows ifTrue: [ self skip: 'Not for Windows' ].
 	engine enable.
 	units := OrderedCollection new.
 	call := [ :declaration :expression |
@@ -1007,7 +1007,7 @@ LLVMOrcAsyncAndCacheTest >> testCacheDirectoryOfOtherUsersIsRefused [
 
 	| dir chmod mode refused |
 	self skipUnlessAsyncPluginAvailable.
-	Smalltalk os isWindows ifTrue: [ ^ self skip ].
+	Smalltalk os isWindows ifTrue: [ self skip: 'Not for Windows' ].
 	engine enable.
 	chmod := [ :modeString :aDir |
 	         self assert: (LibC runCommand: 'chmod ' , modeString , ' "' , aDir pathString , '"') equals: 0 ].
@@ -1045,7 +1045,7 @@ LLVMOrcAsyncAndCacheTest >> testOldTemporaryFilesOfTheCacheAreCountedAndRemoved 
 
 	| dir write cls old young stats |
 	self skipUnlessAsyncPluginAvailable.
-	Smalltalk os isWindows ifTrue: [ ^ self skip ].
+	Smalltalk os isWindows ifTrue: [ self skip: 'Not for Windows' ].
 	engine enable.
 	dir := self newTempCacheDir.
 	self assert: (engine enableDiskCacheIn: dir).

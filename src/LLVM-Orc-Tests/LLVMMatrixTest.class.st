@@ -2030,8 +2030,8 @@ LLVMMatrixTest >> trackKernel: aCompiledKernel [
 LLVMMatrixTest >> verifyMatrixIR: irString triples: triplesArray label: labelString [
 
 	| optPath llcPath dir inFile lowerFile opt3File rc |
-	optPath := self discoverLLVMToolNamed: 'opt' envVar: 'LLVM_OPT'.
-	llcPath := self discoverLLVMToolNamed: 'llc' envVar: 'LLVM_LLC'.
+	optPath := self discoverLLVMToolNamed: 'opt' envVar: 'LLVMIR_OPT'.
+	llcPath := self discoverLLVMToolNamed: 'llc' envVar: 'LLVMIR_LLC'.
 	(optPath isNil or: [ llcPath isNil ]) ifTrue: [
 		self skip: 'LLVM opt/llc tools not found in PATH or ~/.local/opt/llvm' ].
 	(Smalltalk globals includesKey: #LibC) ifFalse: [

@@ -16,18 +16,6 @@ LLVMSimCDiffHarnessTest >> makeResLineId: caseId cont: cont freeStart: fs stack:
 ]
 
 { #category : 'private - fixtures' }
-LLVMSimCDiffHarnessTest >> pharoVmRepoRootOrNil [
-
-	| val ref |
-	val := OSEnvironment current at: 'PHARO_VM_REPO_ROOT' ifAbsent: [ nil ].
-	(val isNil or: [ val isEmpty ]) ifTrue: [ ^ nil ].
-	ref := val asFileReference.
-	^ (ref exists and: [ ref isDirectory ])
-		  ifTrue: [ ref ]
-		  ifFalse: [ nil ]
-]
-
-{ #category : 'private - fixtures' }
 LLVMSimCDiffHarnessTest >> sampleZerosTemps [
 
 	^ ',' join: ((1 to: 32) collect: [ :i | '0' ])
@@ -179,10 +167,7 @@ LLVMSimCDiffHarnessTest >> testDesignInvariant3Detection [
 LLVMSimCDiffHarnessTest >> testFull559CaseGenerationAndDeterminismFromRepoIfPresent [
 
 	| repoRoot handlers cases1 cases2 text1 text2 |
-	repoRoot := self pharoVmRepoRootOrNil.
-	repoRoot ifNil: [ ^ self ].
-	(repoRoot / 'smalltalksrc' / 'VMMaker' / 'LLVMIRBytecodes.class.st') exists
-		ifFalse: [ ^ self ].
+	repoRoot := LLVMVMBuildFiles repositoryRoot ifNil: [ self skip: 'No pharo-vm checkout' ].
 
 	handlers := LLVMSimCDiffCaseBuilder parseHandlersFromRepoRoot: repoRoot.
 	self assert: handlers size equals: 126.
