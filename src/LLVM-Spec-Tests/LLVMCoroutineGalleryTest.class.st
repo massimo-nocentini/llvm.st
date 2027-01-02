@@ -65,9 +65,11 @@ LLVMCoroutineGalleryTest >> testTextOfAPattern [
 
 { #category : 'tests - files' }
 LLVMCoroutineGalleryTest >> testUpdateInADirectory [
-	"The file is UTF-8, and nothing of a longer one stays."
+	"The file is UTF-8, and nothing of a longer one stays. The pictures of all patterns need about ten seconds, because Pharo
+	compresses a PNG file slowly."
 
 	self
+		timeLimit: 60 seconds;
 		skipWithoutTools;
 		skipWithoutCairo.
 	self directoryDo: [ :directory |
