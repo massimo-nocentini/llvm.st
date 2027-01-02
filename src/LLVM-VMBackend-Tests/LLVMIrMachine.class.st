@@ -28,6 +28,86 @@ Class {
 	#package : 'LLVM-VMBackend-Tests'
 }
 
+{ #category : 'constants' }
+LLVMIrMachine class >> argumentCountAddress [
+
+	^ 16r4800
+]
+
+{ #category : 'instance creation' }
+LLVMIrMachine class >> atBytecodeWithStack: anArray tosInRegister: aBoolean [
+	"Answer a machine before a bytecode, with the values the handlers and the stencils are entered with."
+
+	| machine top |
+	machine := self new.
+	top := self stackBottom - (anArray size * 8).
+	anArray withIndexDo: [ :each :i | machine wordAt: top + (i - 1 * 8) put: each ].
+	aBoolean ifTrue: [
+		machine
+			wordAt: top put: 999;
+			valueOf: '%tos' put: anArray first ].
+	0 to: 15 do: [ :i | machine integerAt: self ipAddress + i size: 1 put: 100 + i ].
+	machine
+		valueOf: '%sp' put: (aBoolean
+				 ifTrue: [ top + 8 ]
+				 ifFalse: [ top ]);
+		valueOf: '%ip' put: self ipAddress;
+		valueOf: '%fp' put: 16r5000;
+		valueOf: '%fpb' put: 16r5000;
+		valueOf: '%method' put: self ipAddress - 16;
+		valueOf: '%vm' put: self vmAddress;
+		immediate: 'cur_ip_off' put: 16;
+		immediate: 'caller_ip_off' put: 18;
+		immediate: 'target_ip_off' put: 22;
+		vmFieldAt: LLVMHotStateOffsets offStackLimP put: self stackLimitAddress;
+		valueOf: '%vm_limp' put: self stackLimitAddress;
+		integerAt: (machine valueOf: '@ioHeartbeatPollCountdown') size: 4 put: 100;
+		vmFieldAt: LLVMHotStateOffsets offArgcP put: self argumentCountAddress;
+		valueOf: '%vm_true' put: self trueOop;
+		valueOf: '%vm_false' put: self falseOop;
+		vmFieldAt: LLVMHotStateOffsets offTrue put: self trueOop;
+		vmFieldAt: LLVMHotStateOffsets offFalse put: self falseOop.
+	aBoolean ifFalse: [ machine valueOf: '%tos' put: #poison ].
+	^ machine
+]
+
+{ #category : 'constants' }
+LLVMIrMachine class >> falseOop [
+
+	^ 16r7010
+]
+
+{ #category : 'constants' }
+LLVMIrMachine class >> ipAddress [
+
+	^ 16r6010
+]
+
+{ #category : 'constants' }
+LLVMIrMachine class >> stackBottom [
+	"The address after the last slot."
+
+	^ 16r3000
+]
+
+{ #category : 'constants' }
+LLVMIrMachine class >> stackLimitAddress [
+
+	^ 16r4900
+]
+
+{ #category : 'constants' }
+LLVMIrMachine class >> trueOop [
+
+	^ 16r7000
+]
+
+{ #category : 'constants' }
+LLVMIrMachine class >> vmAddress [
+
+	^ 16r4000
+]
+
 { #category : 'accessing' }
 LLVMIrMachine >> arguments [
 
@@ -315,6 +395,13 @@ LLVMIrMachine >> signed: anInteger bits: bits [
 		  ifFalse: [ anInteger ]
 ]
 
+{ #category : 'memory' }
+LLVMIrMachine >> stackFrom: sp [
+	"The words from sp to the bottom, top first."
+
+	^ (sp to: self class stackBottom - 8 by: 8) collect: [ :address | self wordAt: address ]
+]
+
 { #category : 'accessing' }
 LLVMIrMachine >> target [
 
@@ -354,6 +441,18 @@ LLVMIrMachine >> valueOf: aToken bits: bits [
 LLVMIrMachine >> valueOf: aName put: anInteger [
 
 	names at: aName put: anInteger
+]
+
+{ #category : 'memory' }
+LLVMIrMachine >> vmFieldAt: offset [
+
+	^ self wordAt: self class vmAddress + offset
+]
+
+{ #category : 'memory' }
+LLVMIrMachine >> vmFieldAt: offset put: anInteger [
+
+	self wordAt: self class vmAddress + offset put: anInteger
 ]
 
 { #category : 'memory' }

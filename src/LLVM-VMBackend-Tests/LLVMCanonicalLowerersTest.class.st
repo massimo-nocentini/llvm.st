@@ -10,12 +10,6 @@ Class {
 }
 
 { #category : 'helpers' }
-LLVMCanonicalLowerersTest >> argumentCountAddress [
-
-	^ 16r4800
-]
-
-{ #category : 'helpers' }
 LLVMCanonicalLowerersTest >> assertPhisNamePredecessorsIn: lines description: aString [
 	"Every phi must name exactly the blocks that branch to its own block."
 
@@ -59,20 +53,20 @@ LLVMCanonicalLowerersTest >> exitOf: machine compiler: aWasmCompilerOrNil [
 				self assert: state last \\ 256 equals: bytecode.
 				tosInRegister := state last >= 256 ]
 			ifFalse: [ self assert: (name copyAfter: $+) equals: (bytecode * 8) printString ].
-		kind := ip = (self ipAddress + 2)
+		kind := ip = (LLVMIrMachine ipAddress + 2)
 			        ifTrue: [ #next ]
 			        ifFalse: [
-				        ip = (self ipAddress + 6)
+				        ip = (LLVMIrMachine ipAddress + 6)
 					        ifTrue: [ #jump ]
 					        ifFalse: [ ip ] ] ].
 	{
-		('generic' -> self ipAddress).
-		('arith' -> self ipAddress).
-		('events' -> (self ipAddress + 6)) } do: [ :each |
+		('generic' -> LLVMIrMachine ipAddress).
+		('arith' -> LLVMIrMachine ipAddress).
+		('events' -> (LLVMIrMachine ipAddress + 6)) } do: [ :each |
 		(name includesSubstring: each key) ifTrue: [
 			self assert: ip equals: each value.
 			kind := each key asSymbol ] ].
-	stack := (sp to: self stackBottom - 8 by: 8) collect: [ :address | machine wordAt: address ].
+	stack := machine stackFrom: sp.
 	tosInRegister ifTrue: [ stack := { state third } , stack ].
 	^ kind -> stack
 ]
@@ -109,7 +103,7 @@ LLVMCanonicalLowerersTest >> exitsOf: irText function: fnName stack: anArray pre
 	self
 		lowerersDo: [ :lines :description :compilerOrNil |
 			| machine |
-			machine := self machineWithStack: anArray tosInRegister: (description endsWith: 's1').
+			machine := LLVMIrMachine atBytecodeWithStack: anArray tosInRegister: (description endsWith: 's1').
 			prepareBlock value: machine.
 			compilerOrNil
 				ifNil: [ machine run: lines ]
@@ -121,18 +115,6 @@ LLVMCanonicalLowerersTest >> exitsOf: irText function: fnName stack: anArray pre
 				cull: compilerOrNil ]
 		on: irText
 		function: fnName
-]
-
-{ #category : 'helpers' }
-LLVMCanonicalLowerersTest >> falseOop [
-
-	^ 16r7010
-]
-
-{ #category : 'helpers' }
-LLVMCanonicalLowerersTest >> ipAddress [
-
-	^ 16r6010
 ]
 
 { #category : 'helpers' }
@@ -191,42 +173,6 @@ LLVMCanonicalLowerersTest >> lowerersDo: aBlock on: irText function: fnName [
 ]
 
 { #category : 'helpers' }
-LLVMCanonicalLowerersTest >> machineWithStack: anArray tosInRegister: aBoolean [
-
-	| machine top |
-	machine := LLVMIrMachine new.
-	top := self stackBottom - (anArray size * 8).
-	anArray withIndexDo: [ :each :i | machine wordAt: top + (i - 1 * 8) put: each ].
-	aBoolean ifTrue: [
-		machine
-			wordAt: top put: 999;
-			valueOf: '%tos' put: anArray first ].
-	0 to: 15 do: [ :i | machine integerAt: self ipAddress + i size: 1 put: 100 + i ].
-	machine
-		valueOf: '%sp' put: (aBoolean
-				 ifTrue: [ top + 8 ]
-				 ifFalse: [ top ]);
-		valueOf: '%ip' put: self ipAddress;
-		valueOf: '%fp' put: 16r5000;
-		valueOf: '%fpb' put: 16r5000;
-		valueOf: '%method' put: self ipAddress - 16;
-		valueOf: '%vm' put: self vmAddress;
-		immediate: 'cur_ip_off' put: 16;
-		immediate: 'caller_ip_off' put: 18;
-		immediate: 'target_ip_off' put: 22;
-		wordAt: self vmAddress + LLVMHotStateOffsets offStackLimP put: self stackLimitAddress;
-		valueOf: '%vm_limp' put: self stackLimitAddress;
-		integerAt: (machine valueOf: '@ioHeartbeatPollCountdown') size: 4 put: 100;
-		wordAt: self vmAddress + LLVMHotStateOffsets offArgcP put: self argumentCountAddress;
-		valueOf: '%vm_true' put: self trueOop;
-		valueOf: '%vm_false' put: self falseOop;
-		wordAt: self vmAddress + LLVMHotStateOffsets offTrue put: self trueOop;
-		wordAt: self vmAddress + LLVMHotStateOffsets offFalse put: self falseOop.
-	aBoolean ifFalse: [ machine valueOf: '%tos' put: #poison ].
-	^ machine
-]
-
-{ #category : 'helpers' }
 LLVMCanonicalLowerersTest >> phiLabelsIn: line [
 
 	^ (line splitOn: $]) allButLast collect: [ :pair |
@@ -238,25 +184,12 @@ LLVMCanonicalLowerersTest >> stackAfter: lines startingWith: anArray tosInRegist
 	"Run lines on a stack that holds anArray, top first, and answer the stack at the tail call."
 
 	| machine stack |
-	machine := self machineWithStack: anArray tosInRegister: aBoolean.
+	machine := LLVMIrMachine atBytecodeWithStack: anArray tosInRegister: aBoolean.
 	machine run: lines.
-	stack := (machine arguments third to: self stackBottom - 8 by: 8) collect: [ :address | machine wordAt: address ].
+	stack := machine stackFrom: machine arguments third.
 	^ machine arguments fifth = #poison
 		  ifTrue: [ stack ]
 		  ifFalse: [ { machine arguments fifth } , stack ]
-]
-
-{ #category : 'helpers' }
-LLVMCanonicalLowerersTest >> stackBottom [
-	"The address after the last slot."
-
-	^ 16r3000
-]
-
-{ #category : 'helpers' }
-LLVMCanonicalLowerersTest >> stackLimitAddress [
-
-	^ 16r4900
 ]
 
 { #category : 'helpers' }
@@ -304,7 +237,7 @@ entry:
 }'
 				function: 'bc_entry'
 				stack: { receiver }
-				prepare: [ :machine | machine wordAt: self vmAddress + LLVMHotStateOffsets offAc put: 16r9000 ]
+				prepare: [ :machine | machine vmFieldAt: LLVMHotStateOffsets offAc put: 16r9000 ]
 				do: [ :exit :machine :description |
 					self
 						assert: description , ' ' , exit value first printString
@@ -326,9 +259,9 @@ entry:
 			function: 'bc_loop'
 			stack: #( 1001 1002 )
 			prepare: [ :machine |
-				machine wordAt: self stackLimitAddress put: (expected = #jump
+				machine wordAt: LLVMIrMachine stackLimitAddress put: (expected = #jump
 						 ifTrue: [ 0 ]
-						 ifFalse: [ self stackBottom ]) ]
+						 ifFalse: [ LLVMIrMachine stackBottom ]) ]
 			do: [ :exit :machine :description |
 				self assert: description , ' ' , exit printString equals: description , ' ' , (expected -> { 5. 1001. 1002 }) printString ] ]
 ]
@@ -447,8 +380,8 @@ LLVMCanonicalLowerersTest >> testConditionalJumpsDropTheirOperand [
 
 	#( 'vm_branch_if_true' 'vm_branch_if_false' ) do: [ :name |
 		{
-			(self trueOop -> (name = 'vm_branch_if_true')).
-			(self falseOop -> (name = 'vm_branch_if_false')).
+			(LLVMIrMachine trueOop -> (name = 'vm_branch_if_true')).
+			(LLVMIrMachine falseOop -> (name = 'vm_branch_if_false')).
 			(77 -> nil) } do: [ :each |
 			self
 				exitsOf: 'define dso_local i64 @bc_jump() {
@@ -490,8 +423,8 @@ entry:
 			stack: #( 1001 )
 			prepare: [ :machine |
 				machine
-					wordAt: self vmAddress + LLVMHotStateOffsets offFreeStartP put: 16r4A00;
-					wordAt: self vmAddress + LLVMHotStateOffsets offScavThrP put: 16r4A08;
+					vmFieldAt: LLVMHotStateOffsets offFreeStartP put: 16r4A00;
+					vmFieldAt: LLVMHotStateOffsets offScavThrP put: 16r4A08;
 					wordAt: 16r4A00 put: start;
 					wordAt: 16r4A08 put: start + each second ]
 			do: [ :exit :machine :description |
@@ -580,12 +513,12 @@ entry:
 							         machine arguments fifth.
 							         (machine target last isDigit
 								          ifTrue: [ machine target last digitValue ]
-								          ifFalse: [ machine wordAt: self argumentCountAddress ]).
-							         (each third ifNotNil: [ machine wordAt: self vmAddress + LLVMHotStateOffsets offOutTos ]) } ].
+								          ifFalse: [ machine wordAt: LLVMIrMachine argumentCountAddress ]).
+							         (each third ifNotNil: [ machine vmFieldAt: LLVMHotStateOffsets offOutTos ]) } ].
 				self
 					assert: description , ' ' , found printString
 					equals: description , ' ' , {
-							self ipAddress + 2.
+							LLVMIrMachine ipAddress + 2.
 							77.
 							each second.
 							each third } printString ] ]
@@ -691,14 +624,3 @@ entry:
 			self assert: recorded equals: branches ] ]
 ]
 
-{ #category : 'helpers' }
-LLVMCanonicalLowerersTest >> trueOop [
-
-	^ 16r7000
-]
-
-{ #category : 'helpers' }
-LLVMCanonicalLowerersTest >> vmAddress [
-
-	^ 16r4000
-]
