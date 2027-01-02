@@ -116,7 +116,6 @@ LLVMIRBuilder >> coroAlloc: idToken [
 	^ self
 		  callIntrinsic: 'llvm.coro.alloc'
 		  returnType: LLVMType i1
-		  paramTypes: { LLVMType token }
 		  args: { idToken }
 		  name: 'alloc'
 ]
@@ -128,7 +127,6 @@ LLVMIRBuilder >> coroAlloca: allocaToken intrinsic: aName returning: aType [
 	^ self
 		  callIntrinsic: aName
 		  returnType: aType
-		  paramTypes: { LLVMType token }
 		  args: { allocaToken }
 		  name: 'address'
 ]
@@ -149,9 +147,6 @@ LLVMIRBuilder >> coroAllocaAlloc: sizeValue align: alignInteger [
 	^ self
 		  callIntrinsic: name , '.' , sizeValue type intrinsicSuffix
 		  returnType: LLVMType token
-		  paramTypes: {
-				  sizeValue type.
-				  LLVMType i32 }
 		  args: {
 				  sizeValue.
 				  (LLVMValue i32: alignInteger) }
@@ -196,9 +191,6 @@ LLVMIRBuilder >> coroAsyncContextAlloc: aGlobal with: pointerValue [
 	^ self
 		  callIntrinsic: 'llvm.coro.async.context.alloc'
 		  returnType: LLVMType ptr
-		  paramTypes: {
-				  LLVMType ptr.
-				  LLVMType ptr }
 		  args: {
 				  aGlobal.
 				  pointerValue }
@@ -220,7 +212,7 @@ LLVMIRBuilder >> coroAsyncResume [
 	| name |
 	name := 'llvm.coro.async.resume'.
 	self coroCheckIn: #( 'llvm.coro.id.async' ) for: name.
-	^ self callIntrinsic: name returnType: LLVMType ptr paramTypes: {  } args: {  } name: 'resume'
+	^ self callIntrinsic: name returnType: LLVMType ptr args: {  } name: 'resume'
 ]
 
 { #category : 'coroutines - async' }
@@ -234,9 +226,6 @@ LLVMIRBuilder >> coroAsyncSizeReplace: aGlobal from: anotherGlobal [
 	^ self
 		  callIntrinsic: 'llvm.coro.async.size.replace'
 		  returnType: LLVMType void
-		  paramTypes: {
-				  LLVMType ptr.
-				  LLVMType ptr }
 		  args: {
 				  aGlobal.
 				  anotherGlobal }
@@ -259,10 +248,6 @@ LLVMIRBuilder >> coroAwaitSuspend: aSuffix returning: aType function: aNameOrVal
 	^ self
 		  callIntrinsic: name
 		  returnType: aType
-		  paramTypes: {
-				  LLVMType ptr.
-				  LLVMType ptr.
-				  LLVMType ptr }
 		  args: {
 				  awaiterValue.
 				  handleValue.
@@ -318,7 +303,7 @@ LLVMIRBuilder >> coroBegin: idToken memory: pointerOrNil [
 	"Emit `@llvm.coro.begin` and answer the handle of the coroutine, which is the address of its frame. The memory must have
 	the size coroSize: and the alignment coroAlign:. Returned-continuation and async coroutines ignore it: give nil."
 
-	^ self coroBegin: idToken memory: pointerOrNil intrinsic: 'llvm.coro.begin' extraTypes: {  } extraArgs: {  }
+	^ self coroBegin: idToken memory: pointerOrNil intrinsic: 'llvm.coro.begin' extraArgs: {  }
 ]
 
 { #category : 'coroutines - switched-resume' }
@@ -332,12 +317,11 @@ LLVMIRBuilder >> coroBegin: idToken memory: pointerOrNil customAbi: anInteger [
 		  coroBegin: idToken
 		  memory: pointerOrNil
 		  intrinsic: 'llvm.coro.begin.custom.abi'
-		  extraTypes: { LLVMType i32 }
 		  extraArgs: { (LLVMValue i32: anInteger) }
 ]
 
 { #category : 'private - coroutines' }
-LLVMIRBuilder >> coroBegin: idToken memory: pointerOrNil intrinsic: aName extraTypes: types extraArgs: args [
+LLVMIRBuilder >> coroBegin: idToken memory: pointerOrNil intrinsic: aName extraArgs: args [
 
 	self
 		coroCheckToken: idToken from: self coroIdNames for: aName;
@@ -346,9 +330,6 @@ LLVMIRBuilder >> coroBegin: idToken memory: pointerOrNil intrinsic: aName extraT
 	^ self
 		  callIntrinsic: aName
 		  returnType: LLVMType ptr
-		  paramTypes: {
-				  LLVMType token.
-				  LLVMType ptr } , types
 		  args: {
 				  idToken.
 				  (pointerOrNil ifNil: [ LLVMValue nullPtr ]) } , args
@@ -493,7 +474,6 @@ LLVMIRBuilder >> coroDone: handleValue [
 	^ self
 		  callIntrinsic: 'llvm.coro.done'
 		  returnType: LLVMType i1
-		  paramTypes: { LLVMType ptr }
 		  args: { handleValue }
 		  name: 'done'
 ]
@@ -533,10 +513,6 @@ LLVMIRBuilder >> coroEnd: handleOrNil unwind: aBoolean resultsToken: aToken [
 	^ self
 		  callIntrinsic: 'llvm.coro.end'
 		  returnType: LLVMType void
-		  paramTypes: {
-				  LLVMType ptr.
-				  LLVMType i1.
-				  LLVMType token }
 		  args: {
 				  (handleOrNil ifNil: [ LLVMValue nullPtr ]).
 				  (LLVMValue i1: aBoolean).
@@ -610,7 +586,6 @@ LLVMIRBuilder >> coroFrame [
 	^ self
 		  callIntrinsic: 'llvm.coro.frame'
 		  returnType: LLVMType ptr
-		  paramTypes: {  }
 		  args: {  }
 		  name: 'frame'
 ]
@@ -624,7 +599,6 @@ LLVMIRBuilder >> coroFrameConstant: aName type: anIntegerType [
 	^ self
 		  callIntrinsic: 'llvm.coro.' , aName , '.' , anIntegerType intrinsicSuffix
 		  returnType: anIntegerType
-		  paramTypes: {  }
 		  args: {  }
 		  name: aName
 ]
@@ -639,9 +613,6 @@ LLVMIRBuilder >> coroFree: idToken frame: frameValue [
 	^ self
 		  callIntrinsic: 'llvm.coro.free'
 		  returnType: LLVMType ptr
-		  paramTypes: {
-				  LLVMType token.
-				  LLVMType ptr }
 		  args: {
 				  idToken.
 				  frameValue }
@@ -715,11 +686,6 @@ LLVMIRBuilder >> coroIdAlign: alignInteger promise: allocaOrNil function: functi
 	^ self
 		  callIntrinsic: 'llvm.coro.id'
 		  returnType: LLVMType token
-		  paramTypes: {
-				  LLVMType i32.
-				  LLVMType ptr.
-				  LLVMType ptr.
-				  LLVMType ptr }
 		  args: {
 				  (LLVMValue i32: alignInteger).
 				  (allocaOrNil ifNil: [ LLVMValue nullPtr ]).
@@ -751,7 +717,6 @@ LLVMIRBuilder >> coroIdAsync: contextValue align: alignInteger functionPointer: 
 	id := self
 		      callIntrinsic: name
 		      returnType: LLVMType token
-		      paramTypes: { LLVMType i32. LLVMType i32. LLVMType i32. LLVMType ptr }
 		      args: {
 				      (LLVMValue i32: bytesInteger).
 				      (LLVMValue i32: alignInteger).
@@ -821,7 +786,6 @@ LLVMIRBuilder >> coroIdRetcon: aName buffer: bufferValue align: alignInteger pro
 	id := self
 		      callIntrinsic: aName
 		      returnType: LLVMType token
-		      paramTypes: { LLVMType i32. LLVMType i32. LLVMType ptr. LLVMType ptr. LLVMType ptr. LLVMType ptr }
 		      args: {
 				      (LLVMValue i32: bytesInteger).
 				      (LLVMValue i32: alignInteger).
@@ -862,7 +826,6 @@ LLVMIRBuilder >> coroIsInRamp [
 	^ self
 		  callIntrinsic: 'llvm.coro.is_in_ramp'
 		  returnType: LLVMType i1
-		  paramTypes: {  }
 		  args: {  }
 		  name: 'ramp'
 ]
@@ -874,7 +837,6 @@ LLVMIRBuilder >> coroNoop [
 	^ self
 		  callIntrinsic: 'llvm.coro.noop'
 		  returnType: LLVMType ptr
-		  paramTypes: {  }
 		  args: {  }
 		  name: 'noop'
 ]
@@ -888,7 +850,6 @@ LLVMIRBuilder >> coroPrepare: aFunctionNameOrValue for: aName [
 	^ self
 		  callIntrinsic: aName
 		  returnType: LLVMType ptr
-		  paramTypes: { LLVMType ptr }
 		  args: { function }
 		  name: 'prepared'
 ]
@@ -927,10 +888,6 @@ LLVMIRBuilder >> coroPromise: pointerValue align: alignInteger from: aBoolean na
 	^ self
 		  callIntrinsic: 'llvm.coro.promise'
 		  returnType: LLVMType ptr
-		  paramTypes: {
-				  LLVMType ptr.
-				  LLVMType i32.
-				  LLVMType i1 }
 		  args: {
 				  pointerValue.
 				  (LLVMValue i32: alignInteger).
@@ -956,7 +913,6 @@ LLVMIRBuilder >> coroSave: handleValue [
 	^ self
 		  callIntrinsic: 'llvm.coro.save'
 		  returnType: LLVMType token
-		  paramTypes: { LLVMType ptr }
 		  args: { handleValue }
 		  name: 'save'
 ]
@@ -979,9 +935,6 @@ LLVMIRBuilder >> coroSubfunctionAddress: handleValue index: anInteger [
 	^ self
 		  callIntrinsic: 'llvm.coro.subfn.addr'
 		  returnType: LLVMType ptr
-		  paramTypes: {
-				  LLVMType ptr.
-				  LLVMType i8 }
 		  args: {
 				  handleValue.
 				  (LLVMValue i8: anInteger) }
@@ -1004,9 +957,6 @@ LLVMIRBuilder >> coroSuspend: saveTokenOrNil final: aBoolean [
 	^ self
 		  callIntrinsic: 'llvm.coro.suspend'
 		  returnType: LLVMType i8
-		  paramTypes: {
-				  LLVMType token.
-				  LLVMType i1 }
 		  args: {
 				  (saveTokenOrNil ifNil: [ LLVMValue noneToken ]).
 				  (LLVMValue i1: aBoolean) }
@@ -1082,7 +1032,6 @@ LLVMIRBuilder >> coroVoidIntrinsic: aName pointer: aValue [
 	^ self
 		  callIntrinsic: aName
 		  returnType: LLVMType void
-		  paramTypes: { LLVMType ptr }
 		  args: { aValue }
 		  name: ''
 ]
@@ -1474,6 +1423,18 @@ LLVMIRBuilder >> callIndirect: fnPtrValue returnType: aReturnType paramTypes: aP
 		  paramTypes: aParamTypesArray
 		  args: argsArray
 		  name: prefixString
+]
+
+{ #category : 'private' }
+LLVMIRBuilder >> callIntrinsic: aName returnType: aType args: args name: aPrefix [
+	"The parameters of the intrinsic have the types of the arguments."
+
+	^ self
+		  callIntrinsic: aName
+		  returnType: aType
+		  paramTypes: (args collect: [ :each | each type ])
+		  args: args
+		  name: aPrefix
 ]
 
 { #category : 'private' }
