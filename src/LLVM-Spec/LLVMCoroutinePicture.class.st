@@ -1,5 +1,5 @@
 "
-I show what the coroutines of a program do and when. My text is the output of the program, where each line says `who: what`; a line without a colon is of main. Everyone who does something has a lane, time goes down, and an arrow shows where control moves to another lane.
+I show what the coroutines of a program do and when. My text is the output of the program, where each line says `who: what`; a line without a colon is of main. Everyone who does something has a lane, time goes down, and an arrow leads to the next line when another lane prints it. Who prints nothing is not seen: control may pass through a coroutine between two lines.
 
 `LLVMModule>>coroutinePicture` runs a module and answers me, and the inspector shows me in its tab Coroutines. I can also draw any text:
 
@@ -202,7 +202,7 @@ LLVMCoroutinePicture >> explanation [
 
 	^ events
 		  ifEmpty: [ 'The program printed nothing.' ]
-		  ifNotEmpty: [ 'Time goes down. An arrow shows where control moves to another lane.' ]
+		  ifNotEmpty: [ 'Time goes down. An arrow leads to the next line when another lane prints it.' ]
 ]
 
 { #category : 'private' }
@@ -245,7 +245,7 @@ LLVMCoroutinePicture >> linesIn: columns [
 
 { #category : 'accessing' }
 LLVMCoroutinePicture >> moves [
-	"The numbers of the events after which control is in another lane."
+	"The numbers of the events that another lane follows."
 
 	^ (1 to: events size - 1) select: [ :i | (events at: i) key ~= (events at: i + 1) key ]
 ]

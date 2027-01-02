@@ -130,7 +130,7 @@ LLVMCoroutinePictureTest >> testArrowHeadsAreNotHidden [
 ]
 
 { #category : 'tests - picture' }
-LLVMCoroutinePictureTest >> testArrowsWhereControlMoves [
+LLVMCoroutinePictureTest >> testArrowsBetweenLanes [
 	"From the side of a box down to the top of the next one, to the right and to the left."
 
 	| canvas boxes arrows |
@@ -170,8 +170,8 @@ LLVMCoroutinePictureTest >> testCanvasIsAsLargeAsThePicture [
 ]
 
 { #category : 'tests - events' }
-LLVMCoroutinePictureTest >> testControlMovesBetweenLanes [
-	"Control is somewhere else after the events 1 and 3. The event 2 goes on in its own lane."
+LLVMCoroutinePictureTest >> testMovesBetweenLanes [
+	"Another lane follows the events 1 and 3. The event 2 goes on in its own lane."
 
 	self assert: (self pictureOf: #( 'main: a' 'squares: b' 'squares: c' 'main: d' )) moves equals: #( 1 3 ).
 	self assert: (self pictureOf: #(  )) moves isEmpty
@@ -519,7 +519,7 @@ LLVMCoroutinePictureTest >> testTitleIsOnTop [
 	| canvas title explanation name |
 	canvas := self canvasOf: #( 'main: a' ).
 	title := self labelOf: 'test' in: canvas.
-	explanation := self labelOf: 'Time goes down. An arrow shows where control moves to another lane.' in: canvas.
+	explanation := self labelOf: 'Time goes down. An arrow leads to the next line when another lane prints it.' in: canvas.
 	name := self labelOf: 'main' in: canvas.
 	self assert: title encompassingRectangle bottom <= explanation encompassingRectangle top.
 	self assert: explanation encompassingRectangle bottom < name encompassingRectangle top.
