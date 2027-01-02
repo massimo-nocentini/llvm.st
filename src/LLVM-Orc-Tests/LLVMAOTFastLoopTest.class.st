@@ -352,6 +352,41 @@ LLVMAOTFastLoopTest >> testEveryLoopPollsForEventsEach256Turns [
 	self assert: strides equals: 9
 ]
 
+{ #category : 'tests' }
+LLVMAOTFastLoopTest >> testPollsOfLoopsLeaveTheLoopWhenEventsWait [
+	"A gate with an untagged index skips index 0 only, and its _hb block goes on with the body unless events wait. Then it goes to the block that handles them, or back to the start of the method."
+
+	| gates |
+	gates := 0.
+	{
+		(Collection >> #inject:into:).
+		(SequenceableCollection >> #do:).
+		(Dictionary >> #associationsDo:).
+		(Dictionary >> #keysAndValuesDo:).
+		(Number >> #to:do:) } do: [ :method |
+		| lines targetsOf |
+		lines := (LLVMAOTSliceLowering new lowerMethod: method) irString lines asArray.
+		targetsOf := [ :branch | (branch substrings: ', ') select: [ :each | each beginsWith: '%' ] ].
+		lines withIndexDo: [ :line :i |
+			(line endsWith: '_hb:') ifTrue: [
+				| gate gateAt body poll |
+				gates := gates + 1.
+				gateAt := lines findFirst: [ :each |
+					          (each beginsWith: '  br i1 ') and: [
+						          each includesSubstring: ', label %' , line allButLast , ', ' ] ].
+				gate := targetsOf value: (lines at: gateAt).
+				body := gate third.
+				poll := targetsOf value: (lines at: i + 3).
+				self assert: poll third equals: body.
+				self assert: ((poll second endsWith: '_hb_call') or: [ poll second = '%pc_0_entry' ]).
+				method selector = #to:do: ifFalse: [
+					self assert: ((lines at: gateAt - 4) matchesRegex: '  %cmp\.\d+ = icmp ne i64 %phi\.\d+, 0').
+					self assert: ((lines at: gateAt - 3) matchesRegex: '  %and\.\d+ = and i64 %phi\.\d+, 255').
+					self assert: ((lines at: gateAt - 2) matchesRegex: '  %cmp\.\d+ = icmp eq i64 %and\.\d+, 0').
+					self assert: ((lines at: gateAt - 1) matchesRegex: '  %and\.\d+ = and i1 %cmp\.\d+, %cmp\.\d+') ] ] ] ].
+	self assert: gates equals: 9
+]
+
 { #category : 'tests - tier-up' }
 LLVMAOTFastLoopTest >> testOrcEngineOptInTierUpQueueAndPromotion [
 
