@@ -117,6 +117,15 @@ LLVMToolchain >> outputOf: aModule passes: passes [
 	^ (directory / 'output.txt') contents
 ]
 
+{ #category : 'private' }
+LLVMToolchain >> problemOf: exitCode [
+	"Of a program that failed. SIGXCPU is signal 24 and SIGXFSZ 25, on Linux and macOS."
+
+	exitCode = (128 + 24) ifTrue: [ ^ 'was stopped after ' , secondsToRun printString , ' s of processor time' ].
+	exitCode = (128 + 25) ifTrue: [ ^ 'was stopped because it printed too much' ].
+	^ 'failed with exit code ' , exitCode printString , ': ' , self errorText
+]
+
 { #category : 'initialize-release' }
 LLVMToolchain >> release [
 	"Delete my files. I cannot be used after that."
@@ -136,15 +145,13 @@ LLVMToolchain >> run: aToolName with: arguments [
 
 { #category : 'private' }
 LLVMToolchain >> runProgram [
-	"The shell sets the limit of processor time. macOS has no command for a limit, but every shell has ulimit. SIGXCPU is
-	signal 24 on both."
+	"The shell sets the limits of processor time and of the size of a file, here 10 MB in blocks of 512 bytes. macOS has no
+	command for a limit, but every shell has ulimit."
 
 	| exitCode |
-	exitCode := self exitCodeOf: 'ulimit -c 0 && ulimit -S -t ' , secondsToRun printString , ' && ./program > output.txt'.
-	exitCode = 0 ifTrue: [ ^ self ].
-	exitCode = (128 + 24) ifTrue: [
-		self error: 'The program was stopped after ' , secondsToRun printString , ' s of processor time' ].
-	self error: 'The program failed with exit code ' , exitCode printString , ': ' , self errorText
+	exitCode := self exitCodeOf: 'ulimit -c 0 && ulimit -S -f 20000 && ulimit -S -t ' , secondsToRun printString
+		            , ' && ./program > output.txt'.
+	exitCode = 0 ifFalse: [ self error: 'The program ' , (self problemOf: exitCode) ]
 ]
 
 { #category : 'accessing' }

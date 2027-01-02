@@ -28,11 +28,39 @@ LLVMToolchainTest >> programDoing: aBlock [
 		  yourself
 ]
 
+{ #category : 'helpers' }
+LLVMToolchainTest >> programRepeating: anInteger do: aBlock [
+	"The code of the block in a loop. The counter is volatile, so the loop stays."
+
+	^ self programDoing: [ :b |
+		  | counter value |
+		  counter := b alloca: LLVMType i64 name: 'counter' align: 8.
+		  b store: (LLVMValue i64: 0) to: counter align: 8.
+		  b
+			  while: [
+				  value := b loadVolatile: LLVMType i64 from: counter align: 8.
+				  b icmp: #ult lhs: value rhs: (LLVMValue i64: anInteger) ]
+			  do: [
+				  aBlock value: b.
+				  b store: (b add: value and: (LLVMValue i64: 1)) to: counter align: 8 ] ]
+]
+
 { #category : 'running' }
 LLVMToolchainTest >> setUp [
 
 	super setUp.
 	toolchain := self newToolchain
+]
+
+{ #category : 'helpers' }
+LLVMToolchainTest >> shouldRun: aModule failWith: aString [
+
+	self skipWithout: toolchain missingToolsToRun.
+	self
+		should: [ toolchain outputOf: aModule passes: 'default<O2>' ]
+		raise: Error
+		whoseDescriptionIncludes: 'The program ' , aString
+		description: 'no error with "' , aString , '"'
 ]
 
 { #category : 'helpers' }
@@ -64,23 +92,8 @@ LLVMToolchainTest >> testFailingToolShowsItsErrorText [
 LLVMToolchainTest >> testLongProgramIsStopped [
 	"The program needs several seconds, and would end."
 
-	| module |
-	self skipWithout: toolchain missingToolsToRun.
-	module := self programDoing: [ :b |
-		          | counter value |
-		          counter := b alloca: LLVMType i64 name: 'counter' align: 8.
-		          b store: (LLVMValue i64: 0) to: counter align: 8.
-		          b
-			          while: [
-				          value := b loadVolatile: LLVMType i64 from: counter align: 8.
-				          b icmp: #ult lhs: value rhs: (LLVMValue i64: 4000000000) ]
-			          do: [ b store: (b add: value and: (LLVMValue i64: 1)) to: counter align: 8 ] ].
 	toolchain secondsToRun: 1.
-	self
-		should: [ toolchain outputOf: module passes: 'default<O2>' ]
-		raise: Error
-		whoseDescriptionIncludes: 'The program was stopped after 1 s of processor time'
-		description: 'no error'
+	self shouldRun: (self programRepeating: 4000000000 do: [ :b |  ]) failWith: 'was stopped after 1 s of processor time'
 ]
 
 { #category : 'tests - lowering' }
@@ -119,14 +132,19 @@ LLVMToolchainTest >> testMissingToolIsReported [
 { #category : 'tests - running' }
 LLVMToolchainTest >> testProgramThatFails [
 
-	| module |
-	self skipWithout: toolchain missingToolsToRun.
-	module := self programDoing: [ :b | b callIntrinsic: 'llvm.trap' returnType: LLVMType void paramTypes: {  } args: {  } name: '' ].
 	self
-		should: [ toolchain outputOf: module passes: 'default<O0>' ]
-		raise: Error
-		whoseDescriptionIncludes: 'The program failed with exit code 1'
-		description: 'no error'
+		shouldRun: (self programDoing: [ :b |
+				 b callIntrinsic: 'llvm.trap' returnType: LLVMType void paramTypes: {  } args: {  } name: '' ])
+		failWith: 'failed with exit code 1'
+]
+
+{ #category : 'tests - running' }
+LLVMToolchainTest >> testProgramThatPrintsTooMuchIsStopped [
+	"The program would print 20 MB."
+
+	self
+		shouldRun: (self programRepeating: 1000000 do: [ :b | b printLine: 'this is a longer line' with: {  } ])
+		failWith: 'was stopped because it printed too much'
 ]
 
 { #category : 'tests - lowering' }
