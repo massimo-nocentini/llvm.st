@@ -180,8 +180,9 @@ LLVMCoroutinePictureTest >> testEventsHaveTheColourOfTheirLane [
 LLVMCoroutinePictureTest >> testIRHasItsCoroutineLinesMarked [
 	"Exactly the lines with a coroutine intrinsic have a background, from their first to their last character."
 
-	| text marked start |
+	| text marked start isMarkedAt |
 	text := (self numbersProgram inspectionLLVMIR: SpPresenter new) text.
+	isMarkedAt := [ :i | (text attributesAt: i) anySatisfy: [ :each | each isKindOf: TextBackgroundColor ] ].
 	marked := 0.
 	start := 1.
 	text asString lines do: [ :line |
@@ -190,11 +191,10 @@ LLVMCoroutinePictureTest >> testIRHasItsCoroutineLinesMarked [
 		isMarked := line includesSubstring: '@llvm.coro.'.
 		isMarked ifTrue: [ marked := marked + 1 ].
 		start to: end do: [ :i |
-			self
-				assert: ((text attributesAt: i) anySatisfy: [ :each | each isKindOf: TextBackgroundColor ]) = isMarked
-				description: (isMarked
-						 ifTrue: [ 'no marked lines: ' ]
-						 ifFalse: [ 'marked: ' ]) , line ].
+			self assert: (isMarkedAt value: i) = isMarked description: (isMarked
+					 ifTrue: [ 'no marked lines: ' ]
+					 ifFalse: [ 'marked: ' ]) , line ].
+		end < text size ifTrue: [ self deny: (isMarkedAt value: end + 1) description: 'the mark goes on after ' , line ].
 		start := end + 2 ].
 	self assert: marked > 5
 ]
