@@ -683,9 +683,10 @@ LLVMAOTClusterCompiler >> analyzeLiteralSendInCallee: ins calleeMethod: calleeMe
 				  at: #stack put: (self replaceTop: na + 1 on: stack depth: inDepth with: #immediate);
 				  yourself ] ].
 
-	"3. Resolve target method via PIC site or statically known rcvrCi"
+	"3. Take the target method from the PIC site when that saw exactly the class rcvrCi, else look it up. The child guards on rcvrCi, and the site of an inherited method often saw another subclass."
 	targetMethod := nil.
-	(site notNil and: [ site isMonomorphic and: [ site nargs = na ] ]) ifTrue: [
+	(site notNil and: [
+		 site isMonomorphic and: [ site nargs = na and: [ site rcvrClassIdx = rcvrCi ] ] ]) ifTrue: [
 		site isMonomorphicQuick ifTrue: [
 			((LLVMAOTSpeculativeInliner isEligibleQuickSite: site nargs: na) and: [
 				 site calleePrimIdx between: 256 and: 519 ]) ifTrue: [

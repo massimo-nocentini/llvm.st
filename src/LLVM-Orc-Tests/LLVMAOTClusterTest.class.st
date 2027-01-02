@@ -21,7 +21,9 @@ LLVMAOTClusterTest >> setUp [
 { #category : 'running' }
 LLVMAOTClusterTest >> tearDown [
 
-	helperClass ifNotNil: [ helperClass removeFromSystem ].
+	helperClass ifNotNil: [
+		helperClass subclasses do: [ :each | each removeFromSystem ].
+		helperClass removeFromSystem ].
 	super tearDown
 ]
 
@@ -36,20 +38,36 @@ LLVMAOTClusterTest >> irCalling: aSource [
 ]
 
 { #category : 'helpers' }
+LLVMAOTClusterTest >> artifactOf: caller sites: callerPicMap calling: callee calleeSites: picMapOrNil [
+
+	^ LLVMAOTSliceLowering new
+		  targetLayout: LLVMTargetLayout defaultNativeX86_64LinuxWithJIT;
+		  enableClusterInlining: true;
+		  speculativeEpoch: 9;
+		  picFeedback: callerPicMap;
+		  picResolverBlock: [ :method | method == callee ifTrue: [ picMapOrNil ] ];
+		  lowerMethod: caller
+]
+
+{ #category : 'helpers' }
 LLVMAOTClusterTest >> irOf: caller calling: callee calleeSites: picMapOrNil [
 
-	^ (LLVMAOTSliceLowering new
-		   targetLayout: LLVMTargetLayout defaultNativeX86_64LinuxWithJIT;
-		   enableClusterInlining: true;
-		   speculativeEpoch: 9;
-		   picFeedback: (self siteIn: caller to: callee);
-		   picResolverBlock: [ :method | method == callee ifTrue: [ picMapOrNil ] ];
-		   lowerMethod: caller) irString
+	^ (self
+		   artifactOf: caller
+		   sites: (self siteIn: caller to: callee)
+		   calling: callee
+		   calleeSites: picMapOrNil) irString
 ]
 
 { #category : 'helpers' }
 LLVMAOTClusterTest >> siteIn: caller to: callee [
-	"The PIC map of caller with one entry: its first send with as many arguments as callee has, recorded with the helper class as receiver."
+
+	^ self siteIn: caller to: callee receiver: helperClass
+]
+
+{ #category : 'helpers' }
+LLVMAOTClusterTest >> siteIn: caller to: callee receiver: aClass [
+	"The PIC map of caller with one entry: its first send with as many arguments as callee has, recorded with aClass as receiver."
 
 	| calleeBytes sendPc isQuick site |
 	calleeBytes := LLVMAOTSpeculativeInliner extractBytecodesFrom: callee.
@@ -60,7 +78,7 @@ LLVMAOTClusterTest >> siteIn: caller to: callee [
 			   sendPc.
 			   callee numArgs.
 			   (isQuick ifTrue: [ 2 ] ifFalse: [ 1 ]).
-			   helperClass basicIdentityHash.
+			   aClass basicIdentityHash.
 			   (LLVMAOTFrameModel headerOopForMethod: callee).
 			   (LLVMAOTRuntimeABI
 				    fnv1a64ForHeaderOop: (LLVMAOTFrameModel headerOopForMethod: callee)
@@ -106,6 +124,34 @@ LLVMAOTClusterTest >> testQuickMethodInAMergedCallee [
 		self assert: unrecorded equals: recorded.
 		self assert: (unrecorded includesSubstring: 'call i1 @orc_cluster_1(').
 		self assert: (unrecorded includesSubstring: 'cqp_1_ok:' , String lf , '  store i64 ' , result , ',') ]
+]
+
+{ #category : 'tests' }
+LLVMAOTClusterTest >> testSendToSelfUsesTheKnownReceiverClassNotTheRecordedOne [
+	"helper>>run: sends step: to self and saw only the first subclass there, but the caller has recorded the second. So the receiver is of the second one, and so must be the merged method."
+
+	| subclasses |
+	subclasses := #( LLVMAOTClusterTestHelperB LLVMAOTClusterTestHelperC ) collect: [ :name |
+		              (helperClass << name package: 'LLVM-Orc-Tests-Temp') install ].
+	#( 'step: x ^ x + 1000' 'step: x ^ x + 2000' 'run: x ^ self step: x'
+	   'step ^ 1' 'step ^ 2' 'run: x ^ self step' )
+		groupsOf: 3
+		atATimeDo: [ :recordedSource :rightSource :calleeSource |
+			| recorded right callee caller artifact merged |
+			recorded := subclasses first >> (subclasses first compile: recordedSource).
+			right := subclasses second >> (subclasses second compile: rightSource).
+			callee := helperClass >> (helperClass compile: calleeSource).
+			caller := helperClass >> (helperClass compile: 'call: o with: x ^ o run: x').
+			artifact := self
+				            artifactOf: caller
+				            sites: (self siteIn: caller to: callee receiver: subclasses second)
+				            calling: callee
+				            calleeSites: (self siteIn: callee to: recorded receiver: subclasses first).
+			merged := artifact inlinedCalleeSnapshots collect: [ :each |
+				          LLVMAOTSliceLowering methodFromInlinedCalleeSnapshot: each ].
+			self assertCollection: merged hasSameElements: { callee. right }.
+			self deny: (artifact irString includesSubstring:
+					 ', ' , subclasses first basicIdentityHash asString , String lf) ]
 ]
 
 { #category : 'tests' }
