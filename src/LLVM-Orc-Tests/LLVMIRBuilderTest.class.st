@@ -236,6 +236,13 @@ LLVMIRBuilderTest >> compileMethod: sourceString on: aClass [
 		  compile
 ]
 
+{ #category : 'helpers' }
+LLVMIRBuilderTest >> linesOf: aFunction [
+	"The blocks, each with its name and its instructions."
+
+	^ (aFunction blocks flatCollect: [ :each | { each name , ':' } , each instructions ]) asArray
+]
+
 { #category : 'tests' }
 LLVMIRBuilderTest >> testBuilderArithmeticOverflowAndSelect [
 
@@ -380,6 +387,30 @@ LLVMIRBuilderTest >> testFrameModelOffsets [
 	self assert: (LLVMAOTFrameModel literalByteOffset: 3) equals: 40.
 	self assert: (LLVMAOTFrameModel ivarByteOffset: 0) equals: 8.
 	self assert: LLVMAOTFrameModel foxIFrameHasContextByteOffset equals: -22
+]
+
+{ #category : 'tests' }
+LLVMIRBuilderTest >> testLoopWithItsBlocks [
+
+	| fn b cell value |
+	fn := (LLVMModule named: 'm')
+		      defineFunction: 'count'
+		      returnType: LLVMType void
+		      paramTypes: { LLVMType ptr }
+		      paramNames: #( 'cell' ).
+	b := LLVMIRBuilder new.
+	b positionAtEnd: (fn appendBlock: 'entry').
+	cell := fn argumentAt: 1.
+	b
+		while: [
+			value := b load: LLVMType i32 from: cell align: 4.
+			b icmp: #slt lhs: value rhs: (LLVMValue i32: 3) ]
+		do: [ b store: (b add: value and: (LLVMValue i32: 1)) to: cell align: 4 ].
+	b retVoid.
+	self assert: (self linesOf: fn) equals: #( 'entry:' 'br label %loop'
+		   'loop:' '%ld.0 = load i32, ptr %cell, align 4' '%cmp.1 = icmp slt i32 %ld.0, 3' 'br i1 %cmp.1, label %body, label %done'
+		   'body:' '%add.2 = add i32 %ld.0, 1' 'store i32 %add.2, ptr %cell, align 4' 'br label %loop'
+		   'done:' 'ret void' )
 ]
 
 { #category : 'tests' }

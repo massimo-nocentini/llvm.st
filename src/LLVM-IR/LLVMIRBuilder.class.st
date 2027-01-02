@@ -3571,6 +3571,27 @@ LLVMIRBuilder >> vectorReduceFAdd: vecValue start: startScalarValue [
 		  name: 'vrfadd'
 ]
 
+{ #category : 'control flow - structured' }
+LLVMIRBuilder >> while: conditionBlock do: bodyBlock [
+	"Emit a loop and go on behind it. conditionBlock emits the test before each round and answers its i1. Both blocks may
+	emit basic blocks of their own. There are no phis: what changes from round to round is in memory."
+
+	| function loop body done |
+	function := self currentFunction.
+	loop := function appendBlock: 'loop'.
+	body := function appendBlock: 'body'.
+	done := function appendBlock: 'done'.
+	self
+		br: loop;
+		positionAtEnd: loop;
+		condBr: conditionBlock value then: body else: done;
+		positionAtEnd: body.
+	bodyBlock value.
+	self
+		br: loop;
+		positionAtEnd: done
+]
+
 { #category : 'intrinsics' }
 LLVMIRBuilder >> widenableCondition [
 	"Emit `call i1 @llvm.experimental.widenable.condition()`, declaring the intrinsic once on the current module."

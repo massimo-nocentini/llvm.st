@@ -117,28 +117,20 @@ LLVMCoroutineLoweringTest >> defineGenerator [
 	"ptr @generator(i32 n) yields 0 to n - 1 through its promise and then stops at its final suspend."
 
 	^ self defineFunction: 'generator' returning: LLVMType ptr parameters: { LLVMType i32 } do: [ :b :function |
-		  | coroutine promise counter loop body done value |
+		  | coroutine promise counter value |
 		  coroutine := LLVMCoroutine on: b.
 		  promise := coroutine promise: LLVMType i32 align: 4.
 		  counter := b alloca: LLVMType i32 name: 'counter' align: 4.
 		  coroutine beginAllocatingWith: 'allocate' sizeType: LLVMType i64.
 		  b store: (LLVMValue i32: 0) to: counter align: 4.
-		  loop := function appendBlock: 'loop'.
-		  body := function appendBlock: 'body'.
-		  done := function appendBlock: 'done'.
 		  b
-			  br: loop;
-			  positionAtEnd: loop.
-		  value := b load: LLVMType i32 from: counter align: 4.
-		  b
-			  condBr: (b icmp: #slt lhs: value rhs: (function argumentAt: 1)) then: body else: done;
-			  positionAtEnd: body;
-			  store: value to: promise align: 4.
-		  coroutine suspend.
-		  b
-			  store: (b add: value and: (LLVMValue i32: 1)) to: counter align: 4;
-			  br: loop;
-			  positionAtEnd: done.
+			  while: [
+				  value := b load: LLVMType i32 from: counter align: 4.
+				  b icmp: #slt lhs: value rhs: (function argumentAt: 1) ]
+			  do: [
+				  b store: value to: promise align: 4.
+				  coroutine suspend.
+				  b store: (b add: value and: (LLVMValue i32: 1)) to: counter align: 4 ].
 		  coroutine
 			  finalSuspend;
 			  endFreeingWith: 'release' ]
@@ -913,27 +905,19 @@ LLVMCoroutineLoweringTest >> testSymmetricTransferDoesNotGrowTheStack [
 
 	self defineSwap.
 	self defineFunction: 'player' returning: LLVMType ptr parameters: { LLVMType ptr } do: [ :b :function |
-		| coroutine counter loop body done count |
+		| coroutine counter count |
 		coroutine := LLVMCoroutine on: b.
 		counter := b alloca: LLVMType i32 name: 'counter' align: 4.
 		coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
 		b store: (LLVMValue i32: 0) to: counter align: 4.
 		coroutine suspend.
-		loop := function appendBlock: 'loop'.
-		body := function appendBlock: 'body'.
-		done := function appendBlock: 'done'.
 		b
-			br: loop;
-			positionAtEnd: loop.
-		count := b load: LLVMType i32 from: counter align: 4.
-		b
-			condBr: (b icmp: #slt lhs: count rhs: (LLVMValue i32: 500000)) then: body else: done;
-			positionAtEnd: body;
-			store: (b add: count and: (LLVMValue i32: 1)) to: counter align: 4.
-		coroutine suspendAfterSave: (self swap: coroutine in: (function argumentAt: 1) on: b).
-		b
-			br: loop;
-			positionAtEnd: done.
+			while: [
+				count := b load: LLVMType i32 from: counter align: 4.
+				b icmp: #slt lhs: count rhs: (LLVMValue i32: 500000) ]
+			do: [
+				b store: (b add: count and: (LLVMValue i32: 1)) to: counter align: 4.
+				coroutine suspendAfterSave: (self swap: coroutine in: (function argumentAt: 1) on: b) ].
 		self print: count on: b.
 		coroutine
 			finalSuspend;
