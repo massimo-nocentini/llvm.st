@@ -733,6 +733,22 @@ LLVMPass2StencilCompilerTest >> testFullCanonicalLlCompilationWhenPharoVmRepoPre
 ]
 
 { #category : 'tests' }
+LLVMPass2StencilCompilerTest >> testGeneralFormsSplitTheirColdPartLikeTheSpecialForms [
+	"A stencil for any slot or constant is used where the stencils for the first ones end. It must be as short as they are."
+
+	| splitOf |
+	splitOf := Dictionary new.
+	LLVMPass2StencilCompiler buildStencilSpecs do: [ :each |
+		splitOf at: (each at: #name) put: (each at: #splitColdGeneric) ].
+	#( #( 'pop_store_ivar_u8' 'pop_store_ivar_0' ) #( 'push_lit_var_u8' 'push_lit_var_0' ) #( 'fused_add_imm' 'fused_add_one' ) )
+		do: [ :pair |
+			#( '_s0' '_s1' ) do: [ :state |
+				self
+					assert: pair first -> (splitOf at: pair first , state)
+					equals: pair first -> (splitOf at: pair second , state) ] ]
+]
+
+{ #category : 'tests' }
 LLVMPass2StencilCompilerTest >> testInvalidTargetSignalsError [
 
 	self
