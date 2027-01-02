@@ -2,7 +2,8 @@
 Runs a piece of generated IR, without LLVM, so that a test can check what the code does and not how it is written.
 
 I know the integer instructions of the lowerers and the stencils. Anything else is an error, and so is reading a name or
-a byte of memory that nobody wrote. I stop at a tail call, or at a branch to a block that is not in my lines. Then
+a byte of memory that nobody wrote. I stop at a tail call, at `unreachable` or at a branch to a block that is not in my
+lines. Then
 - `target` is the name of the function or of the block;
 - `arguments` are those of the tail call;
 - `block` is the block I left from.
@@ -247,7 +248,7 @@ LLVMIrMachine >> run: lines [
 	"Run a whole function, its first line included. The names of its parameters must have values."
 
 	(lines first beginsWith: 'define ') ifFalse: [ self error: 'not a function: ' , lines first ].
-	block := 'the entry'.
+	block := '0'.
 	self runLines: lines index: 2
 ]
 
@@ -273,7 +274,7 @@ LLVMIrMachine >> runCall: line result: resultOrNil [
 		^ true ].
 	(line includesSubstring: 'musttail ') ifFalse: [
 		calls add: passed.
-		names at: resultOrNil put: callResult.
+		resultOrNil ifNotNil: [ names at: resultOrNil put: callResult ].
 		^ true ].
 	callee := (line copyFrom: 1 to: start - 2) substrings last.
 	target := callee first = $@
@@ -362,6 +363,9 @@ LLVMIrMachine >> runLines: lines index: start [
 		(tokens size > 2 and: [ tokens second = '=' ]) ifTrue: [
 			result := tokens first.
 			tokens := tokens allButFirst: 2 ].
+		(tokens size = 1 and: [ tokens first = 'unreachable' ]) ifTrue: [
+			target := 'unreachable'.
+			^ self ].
 		(tokens includes: 'call')
 			ifTrue: [ (self runCall: line result: result) ifFalse: [ ^ self ] ]
 			ifFalse: [

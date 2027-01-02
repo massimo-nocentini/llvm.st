@@ -387,6 +387,46 @@ LLVMPass1JitRsbStubsTest >> testHardwareRsbReturnInlineAsmConstraints [
 ]
 
 { #category : 'tests' }
+LLVMPass1JitRsbStubsTest >> testSizeLeavesOutTheNamedVariables [
+	"The number of named variables is in the class of the receiver, found by its index in the pages of the class table.
+	 Without a page or a class, or with fewer slots than named variables, the primitive decides."
+
+	#( 'x86_64' 'aarch64' ) do: [ :arch |
+		| ir |
+		ir := LLVMPass1JitRsbStubsEmitter emitForArch: arch.
+		#( #( 5 2 #none 3 ) #( 2 2 #none 0 ) #( 300 1 #none 299 ) #( 1 2 #none nil ) #( 5 2 #page nil ) #( 5 2 #class nil ) ) do: [ :spec |
+			| machine receiver nilOop roots page class |
+			receiver := 16r8008.
+			nilOop := 16r7020.
+			roots := 16r9000.
+			page := 16rA000.
+			class := 16rE000.
+			machine := LLVMIrMachine atBytecodeWithStack: #( 1001 ) tosInRegister: false.
+			machine
+				valueOf: '%rcvr' put: receiver;
+				valueOf: '%callee_m' put: 16r6000;
+				wordAt: receiver - 8 put: spec first + (255 bitShift: 56);
+				integerAt: receiver size: 4 put: 2048 + 1000 + (3 bitShift: 24);
+				integerAt: receiver + 7 size: 1 put: (spec first min: 255);
+				vmFieldAt: LLVMHotStateOffsets offNil put: nilOop;
+				vmFieldAt: LLVMHotStateOffsets offHiddenRoots put: roots;
+				wordAt: roots + 8 + (2 * 8) put: (spec third = #page
+						 ifTrue: [ nilOop ]
+						 ifFalse: [ page ]);
+				wordAt: page + 8 + (1000 * 8) put: (spec third = #class
+						 ifTrue: [ nilOop ]
+						 ifFalse: [ class ]);
+				wordAt: class + 24 put: (3 bitShift: 19) + (spec second * 8) + 1;
+				wordAt: 16r5000 - 8 put: 16r6000.
+			machine run: (self extractFunctionNamed: 'llvmir_jit_prim_size' from: ir) lines.
+			spec last
+				ifNil: [ self assert: machine target equals: '@llvmir_jit_prim_fallback_0' ]
+				ifNotNil: [ :size |
+					self assert: machine target equals: 'unreachable'.
+					self assert: machine calls last fourth equals: size * 8 + 1 ] ] ]
+]
+
+{ #category : 'tests' }
 LLVMPass1JitRsbStubsTest >> testZeroRawHeapOopsDiscipline [
 
 	| allowedLargeConstants |
