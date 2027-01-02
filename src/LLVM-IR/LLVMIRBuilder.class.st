@@ -136,6 +136,17 @@ LLVMIRBuilder >> coroAllocaGet: allocaToken [
 	^ self coroAlloca: allocaToken intrinsic: 'llvm.coro.alloca.get' returning: LLVMType ptr
 ]
 
+{ #category : 'coroutines - async' }
+LLVMIRBuilder >> coroAsyncResume [
+	"Emit `@llvm.coro.async.resume`: the address of the function that continues after the next
+	coroSuspendAsync:projection:tailCall:args:resumedWith:contextIndex:. Hand it to the one who shall call it."
+
+	| name |
+	name := 'llvm.coro.async.resume'.
+	self coroCheckIn: #( 'llvm.coro.id.async' ) for: name.
+	^ self callIntrinsic: name returnType: LLVMType ptr paramTypes: {  } args: {  } name: 'resume'
+]
+
 { #category : 'private - coroutines' }
 LLVMIRBuilder >> coroAwaitSuspend: aSuffix returning: aType function: aNameOrValue awaiter: awaiterValue handle: handleValue wrapperReturning: wrapperType [
 
@@ -249,6 +260,17 @@ LLVMIRBuilder >> coroBegin: idToken memory: pointerOrNil intrinsic: aName extraT
 ]
 
 { #category : 'private - coroutines' }
+LLVMIRBuilder >> coroCallingConvOf: aGlobal [
+
+	| convention |
+	convention := self currentModule functions
+		              detect: [ :each | each name = aGlobal name ]
+		              ifFound: [ :each | each callingConv ]
+		              ifNone: [ self callingConvForCallee: aGlobal ].
+	^ convention isEmptyOrNil ifTrue: [ 'ccc' ] ifFalse: [ convention ]
+]
+
+{ #category : 'private - coroutines' }
 LLVMIRBuilder >> coroCheckAlign: anInteger orZero: aBoolean [
 
 	((anInteger isInteger and: [ anInteger > 0 and: [ anInteger isPowerOfTwo ] ]) or: [ aBoolean and: [ anInteger = 0 ] ]) ifFalse: [
@@ -285,6 +307,31 @@ LLVMIRBuilder >> coroCheckPointer: aValue for: aName [
 
 	(aValue isNotNil and: [ aValue type isPointer ]) ifFalse: [
 		self error: aName , ' needs a ptr, got ' , (aValue ifNil: [ 'nil' ] ifNotNil: [ aValue typedOperand ]) ]
+]
+
+{ #category : 'private - coroutines' }
+LLVMIRBuilder >> coroCheckTailCall: aGlobal args: args resumedWith: types for: aName [
+	"CoroSplit makes a musttail call of it, in the coroutine and in the functions that continue it. Except with the two
+	conventions made for this, the parameters must be the same, unless LLVM can inline the callee from this module."
+
+	| type list convention calleeConvention |
+	type := self coroTypeOfFunction: aGlobal.
+	type ifNil: [ ^ self ].
+	list := args collect: [ :each | each type ] as: Array.
+	(type returnType isVoid and: [ type paramTypes = list ]) ifFalse: [
+		self error: aName , ' cannot call ' , aGlobal irOperand , ', a ' , type irString , ', with ('
+			, (', ' join: (list collect: [ :each | each irString ])) , ')' ].
+	convention := self currentFunction callingConv.
+	convention isEmptyOrNil ifTrue: [ convention := 'ccc' ].
+	calleeConvention := self coroCallingConvOf: aGlobal.
+	convention = calleeConvention ifFalse: [
+		self error: 'The function of ' , aName , ' must have the calling convention ' , convention , ' of ' , self currentFunction name
+			, ', and ' , aGlobal irOperand , ' has ' , calleeConvention ].
+	((#( 'tailcc' 'swifttailcc' ) includes: convention) or: [
+		 (self currentModule functions anySatisfy: [ :each | each name = aGlobal name ]) or: [
+			 list = self currentFunction paramTypes and: [ types isNil or: [ list = types ] ] ] ]) ifFalse: [
+		self error: aName , ' cannot tail call ' , aGlobal irOperand
+			, ': without tailcc or swifttailcc it must take the same parameters as the coroutine and its resume function' ]
 ]
 
 { #category : 'private - coroutines' }
@@ -797,6 +844,40 @@ LLVMIRBuilder >> coroSuspend: saveTokenOrNil final: aBoolean [
 		  args: {
 				  (saveTokenOrNil ifNil: [ LLVMValue noneToken ]).
 				  (LLVMValue i1: aBoolean) }
+		  name: 'susp'
+]
+
+{ #category : 'coroutines - async' }
+LLVMIRBuilder >> coroSuspendAsync: resumeValue projection: projectionNameOrValue tailCall: functionNameOrValue args: args resumedWith: typesArray contextIndex: zeroBasedIndex [
+	"Emit `@llvm.coro.suspend.async`: leave the coroutine with a tail call of the function with args. resumeValue is from
+	coroAsyncResume. Calling it continues the coroutine; typesArray is what it takes, and the struct answered here holds
+	these values. The one at zeroBasedIndex is a context, from which the projection, a function ptr (ptr), finds the
+	context of this coroutine."
+
+	| name projection function type |
+	name := 'llvm.coro.suspend.async'.
+	self coroCheckIn: #( 'llvm.coro.id.async' ) for: name.
+	((self coroDefinitionOf: resumeValue) = 'call ptr @llvm.coro.async.resume()') ifFalse: [
+		self error: name , ' needs the value of llvm.coro.async.resume, got ' , resumeValue typedOperand ].
+	projection := self
+		              coroFunction: projectionNameOrValue
+		              type: (LLVMType functionReturning: LLVMType ptr params: { LLVMType ptr })
+		              for: name.
+	(zeroBasedIndex isInteger and: [
+		 (zeroBasedIndex between: 0 and: typesArray size - 1) and: [ (typesArray at: zeroBasedIndex + 1) isPointer ] ]) ifFalse: [
+		self error: 'The context must be a ptr among the values of the resume, got index ' , zeroBasedIndex printString ].
+	function := self coroFunction: functionNameOrValue for: name.
+	self coroCheckTailCall: function args: args resumedWith: typesArray asArray for: name.
+	type := LLVMType struct: typesArray.
+	^ self
+		  callVariadicIntrinsic: name , '.' , type intrinsicSuffix
+		  fixedParamTypes: { LLVMType i32. LLVMType ptr. LLVMType ptr }
+		  returnType: type
+		  args: {
+				  (LLVMValue i32: zeroBasedIndex).
+				  resumeValue.
+				  projection.
+				  function } , args
 		  name: 'susp'
 ]
 

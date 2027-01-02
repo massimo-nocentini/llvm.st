@@ -30,6 +30,19 @@ LLVMCoroutineIntrinsicsTest >> assertLast: aLine [
 ]
 
 { #category : 'helpers' }
+LLVMCoroutineIntrinsicsTest >> beginAsyncCoroutine [
+	"With a projection, and with a function to go to at a suspend."
+
+	| pointer |
+	module
+		declareFunction: 'project' returnType: LLVMType ptr paramTypes: { LLVMType ptr };
+		declareFunction: 'go' callingConv: 'swiftcc' returnType: LLVMType void paramTypes: { LLVMType i32. LLVMType ptr } attributes: nil.
+	pointer := self beginAsyncFunctionReturning: LLVMType void.
+	id := builder coroIdAsync: (function argumentAt: 2) align: 16 functionPointer: pointer size: 16.
+	handle := builder coroBegin: id memory: nil
+]
+
+{ #category : 'helpers' }
 LLVMCoroutineIntrinsicsTest >> beginAsyncFunctionReturning: aType [
 	"A new function aType @co(i32 %n, ptr %context) with swiftcc, and its function pointer."
 
@@ -491,6 +504,52 @@ LLVMCoroutineIntrinsicsTest >> testCoroSubfunctionAddress [
 	self assertDeclared: 'declare ptr @llvm.coro.subfn.addr(ptr, i8)'.
 	self should: [ builder coroSubfunctionAddress: argument index: 2 ] refuseWith: 'index must be 0 (resume) or 1 (destroy), got 2'.
 	self should: [ builder coroSubfunctionAddress: nil index: 0 ] refuseWith: 'llvm.coro.subfn.addr needs a ptr, got nil'
+]
+
+{ #category : 'tests - async' }
+LLVMCoroutineIntrinsicsTest >> testCoroSuspendAsync [
+
+	| resume good suspend |
+	self should: [ builder coroAsyncResume ] refuseWith: 'llvm.coro.async.resume needs a llvm.coro.id.async'.
+	self beginAsyncCoroutine.
+	resume := builder coroAsyncResume.
+	self assert: resume type equals: LLVMType ptr.
+	self assertLast: '%resume.2 = call ptr @llvm.coro.async.resume()'.
+	self assertDeclared: 'declare ptr @llvm.coro.async.resume()'.
+	good := {
+		        (#resume -> resume).
+		        (#projection -> 'project').
+		        (#function -> 'go').
+		        (#args -> function arguments).
+		        (#types -> { LLVMType i32. LLVMType ptr }).
+		        (#index -> 1) } asDictionary.
+	suspend := [ :changes |
+	           | with |
+	           with := good copy.
+	           changes do: [ :each | with add: each ].
+	           builder
+		           coroSuspendAsync: (with at: #resume)
+		           projection: (with at: #projection)
+		           tailCall: (with at: #function)
+		           args: (with at: #args)
+		           resumedWith: (with at: #types)
+		           contextIndex: (with at: #index) ].
+	module
+		declareFunction: 'plain' returnType: LLVMType void paramTypes: { LLVMType i32. LLVMType ptr };
+		declareFunction: 'other' callingConv: 'swiftcc' returnType: LLVMType void paramTypes: { LLVMType ptr } attributes: nil;
+		declareFunction: 'number' callingConv: 'swiftcc' returnType: LLVMType i32 paramTypes: { LLVMType i32. LLVMType ptr } attributes: nil.
+	self
+		should: [ suspend value: { #resume -> handle } ] refuseWith: 'needs the value of llvm.coro.async.resume, got ptr %hdl.1';
+		should: [ suspend value: { #projection -> 'plain' } ] refuseWith: 'needs a function ptr (ptr), and @plain is void (i32, ptr)';
+		should: [ suspend value: { #args -> { handle } } ] refuseWith: 'cannot call @go, a void (i32, ptr), with (ptr)';
+		should: [ suspend value: { #function -> 'number' } ] refuseWith: 'cannot call @number, a i32 (i32, ptr), with (i32, ptr)';
+		should: [ suspend value: { #function -> 'plain' } ] refuseWith: 'must have the calling convention swiftcc of co, and @plain has ccc';
+		should: [ suspend value: { (#function -> 'other'). (#args -> { handle }) } ] refuseWith: 'cannot tail call @other';
+		should: [ suspend value: { #index -> 2 } ] refuseWith: 'context must be a ptr among the values of the resume';
+		should: [ suspend value: { #index -> 0 } ] refuseWith: 'context must be a ptr among the values of the resume'.
+	self assert: (suspend value: {  }) type irString equals: '{ i32, ptr }'.
+	self assertLast: '%susp.3 = call { i32, ptr } (i32, ptr, ptr, ...) @llvm.coro.suspend.async.sl_i32p0s(i32 1, ptr %resume.2, ptr @project, ptr @go, i32 %n, ptr %context)'.
+	self assertDeclared: 'declare { i32, ptr } @llvm.coro.suspend.async.sl_i32p0s(i32, ptr, ptr, ...)'
 ]
 
 { #category : 'tests - returned continuation' }
