@@ -84,6 +84,19 @@ LLVMCoroutineIntrinsicsTest >> testCoroAllocTakesTheTokenOfCoroId [
 ]
 
 { #category : 'tests - switched-resume' }
+LLVMCoroutineIntrinsicsTest >> testCoroBeginIsTheOnlyOne [
+
+	| id |
+	id := builder coroIdAlign: 0 promise: nil.
+	self should: [ builder coroBegin: id memory: (function argumentAt: 2) ] refuseWith: 'llvm.coro.begin needs a ptr, got i32 %n'.
+	self assert: (builder coroBegin: id memory: (function argumentAt: 1)) type equals: LLVMType ptr.
+	self assertLast: '%hdl.1 = call ptr @llvm.coro.begin(token %id.0, ptr %a)'.
+	self assertDeclared: 'declare ptr @llvm.coro.begin(token, ptr)'.
+	self should: [ builder coroBegin: id memory: nil ] refuseWith: 'already has a llvm.coro.begin'.
+	self should: [ builder coroBegin: LLVMValue noneToken memory: nil ] refuseWith: 'needs the token of llvm.coro.id or'
+]
+
+{ #category : 'tests - switched-resume' }
 LLVMCoroutineIntrinsicsTest >> testCoroIdMarksTheFunctionPresplit [
 
 	| promise id |

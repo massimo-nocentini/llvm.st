@@ -78,6 +78,27 @@ LLVMIRBuilder >> coroAlloc: idToken [
 		  name: 'alloc'
 ]
 
+{ #category : 'coroutines - switched-resume' }
+LLVMIRBuilder >> coroBegin: idToken memory: pointerOrNil [
+	"Emit `@llvm.coro.begin` and answer the handle of the coroutine, which is the address of its frame. The memory must have
+	the size coroSize: and the alignment coroAlign:. Returned-continuation and async coroutines ignore it: give nil."
+
+	self
+		coroCheckToken: idToken from: #( 'llvm.coro.id' 'llvm.coro.id.retcon' 'llvm.coro.id.retcon.once' 'llvm.coro.id.async' ) for: 'llvm.coro.begin';
+		coroCheckNoOther: 'llvm.coro.begin'.
+	pointerOrNil ifNotNil: [ self coroCheckPointer: pointerOrNil for: 'llvm.coro.begin' ].
+	^ self
+		  callIntrinsic: 'llvm.coro.begin'
+		  returnType: LLVMType ptr
+		  paramTypes: {
+				  LLVMType token.
+				  LLVMType ptr }
+		  args: {
+				  idToken.
+				  (pointerOrNil ifNil: [ LLVMValue nullPtr ]) }
+		  name: 'hdl'
+]
+
 { #category : 'private - coroutines' }
 LLVMIRBuilder >> coroCheckAlign: anInteger orZero: aBoolean [
 
@@ -94,6 +115,13 @@ LLVMIRBuilder >> coroCheckNoOther: aNamePrefix [
 		block instructions do: [ :each |
 			(each includesSubstring: '@' , aNamePrefix) ifTrue: [
 				self error: 'Function ' , self currentFunction name , ' already has a ' , aNamePrefix ] ] ]
+]
+
+{ #category : 'private - coroutines' }
+LLVMIRBuilder >> coroCheckPointer: aValue for: aName [
+
+	(aValue isNotNil and: [ aValue type isPointer ]) ifFalse: [
+		self error: aName , ' needs a ptr, got ' , (aValue ifNil: [ 'nil' ] ifNotNil: [ aValue typedOperand ]) ]
 ]
 
 { #category : 'private - coroutines' }
