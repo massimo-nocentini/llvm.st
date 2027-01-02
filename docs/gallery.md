@@ -145,17 +145,21 @@ LLVMXRayExamples openWorkbenchOnDotProductAB.
 
 ## Coroutine patterns
 
-Each pattern is a complete program with coroutines: a method on the class side of [`LLVMCoroutinePatterns`](../src/LLVM-IR/LLVMCoroutinePatterns.class.st), whose comment explains the words *suspend*, *resume*, *frame*, *handle*, *promise* and *destroy*. In the class browser every pattern has an icon. A click on it opens an inspector with the picture (tab **Coroutines**) and the code (tab **LLVM IR**).
+Each pattern is a complete program with coroutines: a method on the class side of [`LLVMCoroutinePatterns`](../src/LLVM-IR/LLVMCoroutinePatterns.class.st) and, for the longer ones, the methods that it uses, one for each coroutine. The comment of the class explains the words *suspend*, *resume*, *frame*, *handle*, *promise* and *destroy*. In the class browser every pattern has an icon. A click on it opens an inspector with the picture (tab **Coroutines**) and the code (tab **LLVM IR**).
+
+Each section below has the line to evaluate, the picture that it shows, and the Smalltalk code. First comes the method with the program, then the methods with its coroutines: they stop at `yield:`, `suspend` and `suspendAfterSave:`. Small methods that the patterns share, such as `valuesOf:on:do:`, are at the end under [Helpers](#helpers).
 
 The program runs, and its output is the picture. Every line `who: what` is a box in the lane of `who`, and time goes down. An arrow leads to the next box when that is in another lane. Who prints nothing is not seen: in `earlyCancel` main resumes the parser, and the parser resumes the reader, but the arrow goes straight from main to the reader.
 
-This line makes all pictures of this section again, with the path of `docs/images` in your clone. It needs `opt`, `llc` and a C compiler, and the group `Spec`:
+The pictures need `opt` and `llc`, a C compiler to link, the library cairo, and the group `Spec`. Without cairo the tab Coroutines shows the printed lines as text. This line writes the sections below again, with their pictures; give it the path of `docs` in your clone:
 
 ```smalltalk
-LLVMCoroutinePicture exportAllTo: 'docs/images' asFileReference.
+LLVMCoroutineGallery new updateIn: 'docs' asFileReference.
 ```
 
-The pictures here come from the Batteries image PharoBatteries-v12.0.8-beta-f736996b8 (Pharo 15, build 117) and LLVM 23.1.7. Another image has other fonts, so its files differ.
+`LLVMCoroutineGalleryTest` fails when the code here is not that of the methods any more. The pictures come from the Batteries image PharoBatteries-v12.0.8-beta-f736996b8 (Pharo 15, build 117) and LLVM 23.1.7. Another image has other fonts, so its files differ.
+
+<!-- patterns -->
 
 ### `generator`
 
@@ -247,6 +251,48 @@ earlyCancel
 	^ module
 ```
 
+```smalltalk
+defineReaderIn: module
+	"Emit the coroutine ptr reader(), which yields 9 values if nobody destroys it before."
+
+	module defineFunction: 'reader' returnType: LLVMType ptr paramTypes: {  } do: [ :b |
+		| coroutine counter |
+		coroutine := LLVMCoroutine on: b.
+		coroutine promise: LLVMType i32 align: 4.
+		counter := b alloca: LLVMType i32 name: 'counter' align: 4.
+		coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
+		b printLine: 'reader: open'.
+		self count: counter on: b below: (LLVMValue i32: 9) do: [ :value |
+			b printLine: 'reader: read %d' with: { value }.
+			coroutine yield: value ].
+		b printLine: 'reader: done'.
+		coroutine
+			finalSuspend;
+			endFreeingWith: 'free' after: [ b printLine: 'reader: close' ] ]
+```
+
+```smalltalk
+defineParserIn: module
+	"Emit the coroutine ptr parser(), which passes on the values of a reader and destroys it in its cleanup."
+
+	module defineFunction: 'parser' returnType: LLVMType ptr paramTypes: {  } do: [ :b |
+		| coroutine reader |
+		coroutine := LLVMCoroutine on: b.
+		coroutine promise: LLVMType i32 align: 4.
+		coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
+		reader := b call: 'reader' returnType: LLVMType ptr args: {  }.
+		self valuesOf: reader on: b do: [ :value |
+			b printLine: 'parser: pass %d' with: { value }.
+			coroutine yield: value ].
+		b printLine: 'parser: done'.
+		coroutine
+			finalSuspend;
+			endFreeingWith: 'free' after: [
+				b
+					printLine: 'parser: clean up';
+					coroDestroy: reader ] ]
+```
+
 ### `lazyPipeline`
 
 A source, a filter and a map, each with its own loop.
@@ -305,6 +351,28 @@ lazyPipeline
 	^ module
 ```
 
+```smalltalk
+defineStage: aName in: module do: aBlock
+	"Emit a coroutine ptr (ptr source) that works on the values of another one. aBlock emits what to do with a value; it
+	gets the builder, the coroutine, to yield: with, and the value. The source belongs to the stage, which destroys it."
+
+	module defineFunction: aName returnType: LLVMType ptr paramTypes: { LLVMType ptr } do: [ :b :function |
+		| coroutine source |
+		source := function argumentAt: 1.
+		coroutine := LLVMCoroutine on: b.
+		coroutine promise: LLVMType i32 align: 4.
+		coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
+		self valuesOf: source on: b do: [ :value |
+			b printLine: aName , ': got %d' with: { value }.
+			aBlock value: b value: coroutine value: value ].
+		coroutine
+			finalSuspend;
+			endFreeingWith: 'free' after: [
+				b
+					coroDestroy: source;
+					printLine: aName , ': close' ] ]
+```
+
 ### `treeWalk`
 
 Go through a tree with plain recursion, and take the values as a sequence.
@@ -340,6 +408,48 @@ treeWalk
 		self valuesOf: root on: b do: [ :value | b printLine: 'main: got %d' with: { value } ].
 		b coroDestroy: root ].
 	^ module
+```
+
+```smalltalk
+defineWalk: aName in: module
+	"Emit the coroutine ptr (ptr node, i32 level), which yields the values of a tree from left to right. It calls itself for
+	the two subtrees. The variable child holds the coroutine of the subtree where the walk is, or null, for the cleanup:
+	who destroys a walk in the middle destroys all levels below it too."
+
+	module defineFunction: aName returnType: LLVMType ptr paramTypes: { LLVMType ptr. LLVMType i32 } do: [ :b :function |
+		| node level coroutine child walkSubtree value |
+		node := function argumentAt: 1.
+		level := function argumentAt: 2.
+		coroutine := LLVMCoroutine on: b.
+		coroutine promise: LLVMType i32 align: 4.
+		child := b alloca: LLVMType ptr name: 'child' align: 8.
+		coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
+		b store: LLVMValue nullPtr to: child align: 8.
+		walkSubtree := [ :index |
+		               | subtree |
+		               subtree := b load: LLVMType ptr from: (self field: index ofNode: node on: b) align: 4.
+		               b if: (b icmp: #ne lhs: subtree rhs: LLVMValue nullPtr) then: [
+			               | walk |
+			               walk := b call: aName returnType: LLVMType ptr args: { subtree. b add: level and: (LLVMValue i32: 1) }.
+			               b store: walk to: child align: 8.
+			               self valuesOf: walk on: b do: [ :each |
+				               b printLine: aName , ' %d: pass %d' with: { level. each }.
+				               coroutine yield: each ].
+			               b
+				               coroDestroy: walk;
+				               store: LLVMValue nullPtr to: child align: 8 ] ].
+		walkSubtree value: 0.
+		value := b load: LLVMType i32 from: (self field: 1 ofNode: node on: b) align: 4.
+		b printLine: aName , ' %d: visit %d' with: { level. value }.
+		coroutine yield: value.
+		walkSubtree value: 2.
+		coroutine
+			finalSuspend;
+			endFreeingWith: 'free' after: [
+				| walk |
+				walk := b load: LLVMType ptr from: child align: 8.
+				b if: (b icmp: #ne lhs: walk rhs: LLVMValue nullPtr) then: [ b coroDestroy: walk ].
+				b printLine: aName , ' %d: close' with: { level } ] ]
 ```
 
 ### `sameFringe`
@@ -393,6 +503,48 @@ sameFringe
 	^ module
 ```
 
+```smalltalk
+defineWalk: aName in: module
+	"Emit the coroutine ptr (ptr node, i32 level), which yields the values of a tree from left to right. It calls itself for
+	the two subtrees. The variable child holds the coroutine of the subtree where the walk is, or null, for the cleanup:
+	who destroys a walk in the middle destroys all levels below it too."
+
+	module defineFunction: aName returnType: LLVMType ptr paramTypes: { LLVMType ptr. LLVMType i32 } do: [ :b :function |
+		| node level coroutine child walkSubtree value |
+		node := function argumentAt: 1.
+		level := function argumentAt: 2.
+		coroutine := LLVMCoroutine on: b.
+		coroutine promise: LLVMType i32 align: 4.
+		child := b alloca: LLVMType ptr name: 'child' align: 8.
+		coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
+		b store: LLVMValue nullPtr to: child align: 8.
+		walkSubtree := [ :index |
+		               | subtree |
+		               subtree := b load: LLVMType ptr from: (self field: index ofNode: node on: b) align: 4.
+		               b if: (b icmp: #ne lhs: subtree rhs: LLVMValue nullPtr) then: [
+			               | walk |
+			               walk := b call: aName returnType: LLVMType ptr args: { subtree. b add: level and: (LLVMValue i32: 1) }.
+			               b store: walk to: child align: 8.
+			               self valuesOf: walk on: b do: [ :each |
+				               b printLine: aName , ' %d: pass %d' with: { level. each }.
+				               coroutine yield: each ].
+			               b
+				               coroDestroy: walk;
+				               store: LLVMValue nullPtr to: child align: 8 ] ].
+		walkSubtree value: 0.
+		value := b load: LLVMType i32 from: (self field: 1 ofNode: node on: b) align: 4.
+		b printLine: aName , ' %d: visit %d' with: { level. value }.
+		coroutine yield: value.
+		walkSubtree value: 2.
+		coroutine
+			finalSuspend;
+			endFreeingWith: 'free' after: [
+				| walk |
+				walk := b load: LLVMType ptr from: child align: 8.
+				b if: (b icmp: #ne lhs: walk rhs: LLVMValue nullPtr) then: [ b coroDestroy: walk ].
+				b printLine: aName , ' %d: close' with: { level } ] ]
+```
+
 ### `producerAndConsumer`
 
 Two coroutines that go on with each other, with nobody in between.
@@ -438,6 +590,70 @@ producerAndConsumer
 	^ module
 ```
 
+```smalltalk
+defineSwapIn: module
+	"Emit ptr swap(ptr channel, ptr handle), which runs when a coroutine suspends: it waits in the channel now, and the one
+	that waited there goes on."
+
+	module defineFunction: 'swap' returnType: LLVMType ptr paramTypes: { LLVMType ptr. LLVMType ptr } do: [ :b :function |
+		| waiter next |
+		waiter := self waiterIn: (function argumentAt: 1) on: b.
+		next := b load: LLVMType ptr from: waiter align: 8.
+		b
+			store: (function argumentAt: 2) to: waiter align: 8;
+			ret: next ]
+```
+
+```smalltalk
+defineProducerIn: module
+	"Emit the coroutine ptr producer(ptr channel). The block transfer goes on with the consumer."
+
+	module defineFunction: 'producer' returnType: LLVMType ptr paramTypes: { LLVMType ptr } do: [ :b :function |
+		| coroutine counter number transfer |
+		number := self numberIn: (function argumentAt: 1) on: b.
+		coroutine := LLVMCoroutine on: b.
+		transfer := [ b coroAwaitSuspendHandle: 'swap' awaiter: (function argumentAt: 1) handle: coroutine handle ].
+		counter := b alloca: LLVMType i32 name: 'counter' align: 4.
+		coroutine
+			beginAllocatingWith: 'malloc' sizeType: LLVMType i64;
+			suspend.
+		self count: counter on: b below: (LLVMValue i32: 3) do: [ :value |
+			b
+				printLine: 'producer: put %d' with: { value };
+				store: value to: number align: 4.
+			coroutine suspendAfterSave: transfer ].
+		b
+			printLine: 'producer: done';
+			store: (LLVMValue i32: -1) to: number align: 4.
+		coroutine
+			finalSuspendAfterSave: transfer;
+			endFreeingWith: 'free' ]
+```
+
+```smalltalk
+defineConsumerIn: module
+	"Emit the coroutine ptr consumer(ptr channel). The block transfer goes on with the producer."
+
+	module defineFunction: 'consumer' returnType: LLVMType ptr paramTypes: { LLVMType ptr } do: [ :b :function |
+		| coroutine value transfer |
+		coroutine := LLVMCoroutine on: b.
+		transfer := [ b coroAwaitSuspendHandle: 'swap' awaiter: (function argumentAt: 1) handle: coroutine handle ].
+		coroutine
+			beginAllocatingWith: 'malloc' sizeType: LLVMType i64;
+			suspend.
+		b
+			while: [
+				value := b load: LLVMType i32 from: (self numberIn: (function argumentAt: 1) on: b) align: 4.
+				b icmp: #sge lhs: value rhs: (LLVMValue i32: 0) ]
+			do: [
+				b printLine: 'consumer: got %d' with: { value }.
+				coroutine suspendAfterSave: transfer ].
+		b printLine: 'consumer: done'.
+		coroutine
+			finalSuspend;
+			endFreeingWith: 'free' ]
+```
+
 ### `cooperativeScheduler`
 
 Many tasks that take turns on one thread.
@@ -458,8 +674,9 @@ cooperativeScheduler
 	first handle from the queue and resumes it, until the queue is empty. A task that is done does not come back to the
 	queue, and main destroys it.
 
-	I print the steps of three tasks of 1, 3 and 2 steps: 'task 1: step 0', 'task 2: step 0', 'task 3: step 0', and then
-	'task 1: done' and 'task 1: close', while the other two go on in turns."
+	I print the steps of three tasks of 1, 3 and 2 steps, and before each step the choice of main: 'main: resume task 1',
+	'task 1: step 0', 'main: resume task 2', 'task 2: step 0' and so on. Task 1 is the first with 'done' and 'close', while
+	the other two go on in turns."
 
 	<script: 'self cooperativeScheduler inspect'>
 	| module |
@@ -480,10 +697,47 @@ cooperativeScheduler
 				| task |
 				task := b call: 'dequeue' returnType: LLVMType ptr args: { queue }.
 				b
+					printLine: 'main: resume task %d' with: { b load: LLVMType i32 fromPromiseOf: task align: 4 };
 					coroResume: task;
 					if: (b coroDone: task) then: [ b coroDestroy: task ] ].
 		b printLine: 'main: the queue is empty' ].
 	^ module
+```
+
+```smalltalk
+defineQueueIn: module
+	"Emit void enqueue(ptr queue, ptr handle) and ptr dequeue(ptr queue)."
+
+	module defineFunction: 'enqueue' returnType: LLVMType void paramTypes: { LLVMType ptr. LLVMType ptr } do: [ :b :function |
+		b
+			store: (function argumentAt: 2) to: (self advance: 1 inQueue: (function argumentAt: 1) on: b) align: 4;
+			retVoid ].
+	module defineFunction: 'dequeue' returnType: LLVMType ptr paramTypes: { LLVMType ptr } do: [ :b :function |
+		b ret: (b load: LLVMType ptr from: (self advance: 0 inQueue: (function argumentAt: 1) on: b) align: 4) ]
+```
+
+```smalltalk
+defineTaskIn: module
+	"Emit the task ptr task(ptr queue, i32 number, i32 steps), which waits in the queue before each step and behind the
+	last one. Its promise is its number."
+
+	module defineFunction: 'task' returnType: LLVMType ptr paramTypes: { LLVMType ptr. LLVMType i32. LLVMType i32 } do: [ :b :function |
+		| number coroutine promise counter enqueue |
+		number := function argumentAt: 2.
+		coroutine := LLVMCoroutine on: b.
+		enqueue := [ b coroAwaitSuspendVoid: 'enqueue' awaiter: (function argumentAt: 1) handle: coroutine handle ].
+		promise := coroutine promise: LLVMType i32 align: 4.
+		counter := b alloca: LLVMType i32 name: 'counter' align: 4.
+		coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
+		b store: number to: promise align: 4.
+		coroutine suspendAfterSave: enqueue.
+		self count: counter on: b below: (function argumentAt: 3) do: [ :step |
+			b printLine: 'task %d: step %d' with: { number. step }.
+			coroutine suspendAfterSave: enqueue ].
+		b printLine: 'task %d: done' with: { number }.
+		coroutine
+			finalSuspend;
+			endFreeingWith: 'free' after: [ b printLine: 'task %d: close' with: { number } ] ]
 ```
 
 ### `asyncAwait`
@@ -504,11 +758,13 @@ asyncAwait
 	The task page needs two numbers. For each it calls the task fetch and awaits it. fetch leaves its handle and its
 	question in the event loop, and suspends; then page leaves its own handle in the promise of fetch and suspends too. So
 	control is back in main, which plays the event loop: it answers the question and resumes fetch. When fetch ends, it
-	stores its result into its promise and goes on with the one who waits there, which is page.
+	stores its result into its promise and goes on with the one who waits there, which is page. If fetch had the answer at
+	once, page would not suspend at all.
 
 	I print 'page: await 1', 'fetch: ask for 1', 'main: answer 10', 'fetch: return 10' and 'fetch: close', the same for 2,
-	and at the end 'page: return 30' and 'main: got 30'. Nobody awaits page, so it goes on with coroNoop, a coroutine that
-	does nothing.
+	and at the end 'page: return 30', 'main: got 30' and 'page: close'. Nobody awaits page, so when it
+	ends it goes on with coroNoop, a coroutine that does nothing.
+
 	These are switched-resume coroutines, as in C++. The async ABI of Swift does the same in another way."
 
 	<script: 'self asyncAwait inspect'>
@@ -519,12 +775,10 @@ asyncAwait
 		defineFetchIn: module;
 		definePageIn: module.
 	self mainIn: module do: [ :b |
-		| loop page promise |
+		| loop page |
 		loop := b alloca: self pairType name: 'loop' align: 8.
 		b printLine: 'main: open the page'.
 		page := b call: 'page' returnType: LLVMType ptr args: { loop }.
-		promise := b coroPromise: page align: 8.
-		b store: b coroNoop to: (self waiterIn: promise on: b) align: 8.
 		b
 			while: [ self isNotDone: page on: b ]
 			do: [
@@ -536,7 +790,237 @@ asyncAwait
 					store: answer to: number align: 4;
 					coroResume: (b load: LLVMType ptr from: (self waiterIn: loop on: b) align: 8) ].
 		b
-			printLine: 'main: got %d' with: { b load: LLVMType i32 from: (self numberIn: promise on: b) align: 4 };
+			printLine: 'main: got %d' with: { self resultOf: page on: b };
 			coroDestroy: page ].
 	^ module
 ```
+
+```smalltalk
+defineAwaitIn: module
+	"Emit the functions that run when a coroutine suspends: void wait(ptr pair, ptr handle) leaves the coroutine in a pair,
+	and ptr waiter(ptr pair, ptr handle) answers the one that waits there, to go on with it."
+
+	module defineFunction: 'wait' returnType: LLVMType void paramTypes: { LLVMType ptr. LLVMType ptr } do: [ :b :function |
+		b
+			store: (function argumentAt: 2) to: (self waiterIn: (function argumentAt: 1) on: b) align: 8;
+			retVoid ].
+	module defineFunction: 'waiter' returnType: LLVMType ptr paramTypes: { LLVMType ptr. LLVMType ptr } do: [ :b :function |
+		b ret: (b load: LLVMType ptr from: (self waiterIn: (function argumentAt: 1) on: b) align: 8) ]
+```
+
+```smalltalk
+defineFetchIn: module
+	"Emit the task ptr fetch(ptr loop, i32 key), which asks the event loop and suspends until the answer is there."
+
+	self defineAsync: 'fetch' in: module parameters: { LLVMType ptr. LLVMType i32 } do: [ :b :function :coroutine |
+		| loop key number |
+		loop := function argumentAt: 1.
+		key := function argumentAt: 2.
+		number := self numberIn: loop on: b.
+		b
+			printLine: 'fetch: ask for %d' with: { key };
+			store: key to: number align: 4.
+		coroutine suspendAfterSave: [ b coroAwaitSuspendVoid: 'wait' awaiter: loop handle: coroutine handle ].
+		b load: LLVMType i32 from: number align: 4 ]
+```
+
+```smalltalk
+defineAsync: aName in: module parameters: types do: aBlock
+	"Emit what an 'async' function is in other languages: a task, a coroutine that others can await. aBlock emits its work
+	and answers the result, an i32. It gets the builder, the function and the coroutine. The promise is a pair: the one who
+	awaits the task, which goes on when the task ends, and the result. At first that is coroNoop, a coroutine that does
+	nothing, because the task may end before anyone awaits it."
+
+	module defineFunction: aName returnType: LLVMType ptr paramTypes: types do: [ :b :function |
+		| coroutine promise result |
+		coroutine := LLVMCoroutine on: b.
+		promise := coroutine promise: self pairType align: 8.
+		coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
+		b store: b coroNoop to: (self waiterIn: promise on: b) align: 8.
+		result := aBlock value: b value: function value: coroutine.
+		b
+			printLine: aName , ': return %d' with: { result };
+			store: result to: (self numberIn: promise on: b) align: 4.
+		coroutine
+			finalSuspendAfterSave: [ b coroAwaitSuspendHandle: 'waiter' awaiter: promise handle: coroutine handle ];
+			endFreeingWith: 'free' after: [ b printLine: aName , ': close' ] ]
+```
+
+```smalltalk
+definePageIn: module
+	"Emit the task ptr page(ptr loop), which answers fetch(1) + fetch(2)."
+
+	self defineAsync: 'page' in: module parameters: { LLVMType ptr } do: [ :b :function :coroutine |
+		| fetch |
+		fetch := [ :key |
+		         b printLine: 'page: await %d' with: { key }.
+		         self
+			         await: (b call: 'fetch' returnType: LLVMType ptr args: { function argumentAt: 1. key })
+			         in: coroutine
+			         on: b ].
+		b add: (fetch value: (LLVMValue i32: 1)) and: (fetch value: (LLVMValue i32: 2)) ]
+```
+
+```smalltalk
+await: task in: coroutine on: b
+	"Emit what 'await' means in other languages: unless the task is done already, the coroutine suspends until it is.
+	Answer the result of the task, which is destroyed."
+
+	| result |
+	b if: (self isNotDone: task on: b) then: [
+		coroutine suspendAfterSave: [ b coroAwaitSuspendVoid: 'wait' awaiter: (b coroPromise: task align: 8) handle: coroutine handle ] ].
+	result := self resultOf: task on: b.
+	b coroDestroy: task.
+	^ result
+```
+
+### Helpers
+
+Small methods that the patterns share.
+
+```smalltalk
+advance: index inQueue: queueValue on: b
+	"Add 1 to how many were taken, 0, or put, 1. Answer the address of the place for that handle."
+
+	| count number |
+	count := b gepStruct: self queueType ptr: queueValue indices: { 0. index }.
+	number := b load: LLVMType i32 from: count align: 4.
+	b store: (b add: number and: (LLVMValue i32: 1)) to: count align: 4.
+	^ b gepStruct: self queueType ptr: queueValue indices: { 0. 2. (b and: number and: (LLVMValue i32: 3)) }
+```
+
+```smalltalk
+count: counter on: b below: limitValue do: aBlock
+	"Emit a loop over the i32 from 0 up to the limit, which is not reached. The counter is an alloca made before the
+	coroutine begins, and aBlock emits what to do with a value."
+
+	| value |
+	b store: (LLVMValue i32: 0) to: counter align: 4.
+	b
+		while: [
+			value := b load: LLVMType i32 from: counter align: 4.
+			b icmp: #slt lhs: value rhs: limitValue ]
+		do: [
+			aBlock value: value.
+			b store: (b add: value and: (LLVMValue i32: 1)) to: counter align: 4 ]
+```
+
+```smalltalk
+field: index ofNode: nodeValue on: b
+	"The address of 0, the left subtree, 1, the value, or 2, the right subtree."
+
+	^ b gepStruct: self nodeType ptr: nodeValue indices: { 0. index }
+```
+
+```smalltalk
+isFilled: queueValue on: b
+	"An i1: more handles were put than taken."
+
+	| counts |
+	counts := #( 0 1 ) collect: [ :index |
+		          b load: LLVMType i32 from: (b gepStruct: self queueType ptr: queueValue indices: { 0. index }) align: 4 ].
+	^ b icmp: #ne lhs: counts first rhs: counts second
+```
+
+```smalltalk
+isNotDone: handle on: b
+	"An i1: the coroutine has not reached its final suspend."
+
+	^ b icmp: #eq lhs: (b coroDone: handle) rhs: (LLVMValue i1: false)
+```
+
+```smalltalk
+mainIn: module do: aBlock
+	"Emit the function that the system calls. aBlock gets its builder."
+
+	module defineFunction: 'main' returnType: LLVMType i32 paramTypes: {  } do: [ :b |
+		aBlock value: b.
+		b ret: (LLVMValue i32: 0) ]
+```
+
+```smalltalk
+nodeType
+
+	^ LLVMType struct: { LLVMType ptr. LLVMType i32. LLVMType ptr }
+```
+
+```smalltalk
+numberIn: pairValue on: b
+	"The address of the number in a pairType."
+
+	^ b gepStruct: self pairType ptr: pairValue indices: #( 0 1 )
+```
+
+```smalltalk
+pairType
+	"What two coroutines share: the handle of the one that waits, and a number that goes from one to the other."
+
+	^ LLVMType struct: { LLVMType ptr. LLVMType i32 }
+```
+
+```smalltalk
+printValueOf: handle on: b
+	"Main takes one value."
+
+	b printLine: 'main: got %d' with: { b load: LLVMType i32 fromPromiseOf: handle align: 4 }
+```
+
+```smalltalk
+queueType
+	"How many handles were taken, how many were put, and places for 4 of them, which are used again and again."
+
+	^ LLVMType struct: { LLVMType i32. LLVMType i32. (LLVMType array: 4 of: LLVMType ptr) }
+```
+
+```smalltalk
+resultOf: task on: b
+	"The number in the promise of a task that is done."
+
+	^ b load: LLVMType i32 from: (self numberIn: (b coroPromise: task align: 8) on: b) align: 4
+```
+
+```smalltalk
+tree: aLiteral on: b
+	"Build the tree in the stack frame of the function and answer the address of its root. aLiteral is #( left value right ),
+	just the value for a leaf, or nil where there is no subtree."
+
+	| node |
+	aLiteral ifNil: [ ^ LLVMValue nullPtr ].
+	aLiteral isInteger ifTrue: [ ^ self tree: { nil. aLiteral. nil } on: b ].
+	node := b alloca: self nodeType name: 'node' align: 8.
+	b
+		store: (self tree: aLiteral first on: b) to: (self field: 0 ofNode: node on: b) align: 4;
+		store: (LLVMValue i32: aLiteral second) to: (self field: 1 ofNode: node on: b) align: 4;
+		store: (self tree: aLiteral third on: b) to: (self field: 2 ofNode: node on: b) align: 4.
+	^ node
+```
+
+```smalltalk
+valuesOf: handle on: b do: aBlock
+	"Emit a loop over all i32 that a coroutine yields: until it is done, aBlock emits what to do with the value in its
+	promise, and the coroutine is resumed."
+
+	b
+		while: [ self isNotDone: handle on: b ]
+		do: [
+			aBlock value: (b load: LLVMType i32 fromPromiseOf: handle align: 4).
+			b coroResume: handle ]
+```
+
+```smalltalk
+waiterIn: pairValue on: b
+	"The address of the handle in a pairType."
+
+	^ b gepStruct: self pairType ptr: pairValue indices: #( 0 0 )
+```
+
+```smalltalk
+walk: aName tree: aLiteral on: b
+	"Build the tree and call the coroutine of defineWalk:in: for its root, which is level 0."
+
+	^ b call: aName returnType: LLVMType ptr args: {
+			  (self tree: aLiteral on: b).
+			  (LLVMValue i32: 0) }
+```
+
+<!-- end of patterns -->

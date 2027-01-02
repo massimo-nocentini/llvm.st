@@ -301,7 +301,7 @@ LLVMXRayExamples openWorkbenchOnDotProductAB.
 LLVMCoroutinePatterns treeWalk inspect.
 ```
 
-With the group `Spec` the inspector runs the program and draws what each coroutine does and when. [**docs/gallery.md**](docs/gallery.md#coroutine-patterns) has all methods with their pictures.
+With the group `Spec` the inspector runs the program and draws what each coroutine does and when. That needs `opt`, `llc`, a C compiler to link, and the library cairo; without cairo the inspector shows the lines that the program prints. [**docs/gallery.md**](docs/gallery.md#coroutine-patterns) has the picture of each pattern and the code of all its coroutines.
 
 ![What the coroutines of treeWalk do, from top to bottom](docs/images/coroutine-treeWalk.png)
 

@@ -1,5 +1,9 @@
 "
-I write the part of `docs/gallery.md` with the `LLVMCoroutinePatterns`.
+I write the part of `docs/gallery.md` with the `LLVMCoroutinePatterns`: for each the line to evaluate, its picture, and the code of its program and its coroutines. That part is between two marks; I leave the rest of the file as it is. After a change of a pattern write it again, with the path of `docs` in your clone:
+
+```smalltalk
+LLVMCoroutineGallery new updateIn: 'docs' asFileReference
+```
 "
 Class {
 	#name : 'LLVMCoroutineGallery',

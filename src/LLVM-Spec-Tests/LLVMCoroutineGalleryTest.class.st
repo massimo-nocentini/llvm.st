@@ -8,6 +8,31 @@ Class {
 	#package : 'LLVM-Spec-Tests'
 }
 
+{ #category : 'helpers' }
+LLVMCoroutineGalleryTest >> docsDirectory [
+	"Of the folder from which llvm.st was loaded, or nil, for example when it came from GitHub."
+
+	| registration |
+	registration := MetacelloProjectRegistration registrationForClassNamed: 'BaselineOfLLVM' ifAbsent: [ ^ nil ].
+	registration repositoryDescriptions do: [ :each |
+		(each beginsWith: 'tonel://') ifTrue: [
+			| docs |
+			docs := (each allButFirst: 'tonel://' size) asFileReference parent / 'docs'.
+			(docs / 'gallery.md') exists ifTrue: [ ^ docs ] ] ].
+	^ nil
+]
+
+{ #category : 'tests - files' }
+LLVMCoroutineGalleryTest >> testGalleryIsUpToDate [
+
+	| docs text |
+	docs := self docsDirectory ifNil: [ ^ self skip: 'llvm.st was not loaded from a folder with its documentation' ].
+	text := (docs / 'gallery.md') contents withUnixLineEndings.
+	self
+		assert: text = (LLVMCoroutineGallery new updated: text)
+		description: 'docs/gallery.md is out of date. Evaluate: LLVMCoroutineGallery new updateIn: (the directory docs)'
+]
+
 { #category : 'tests - methods' }
 LLVMCoroutineGalleryTest >> testMethodsOfAPattern [
 	"The pattern first, then each method with a coroutine or a function of it, once and in the order of the code."
