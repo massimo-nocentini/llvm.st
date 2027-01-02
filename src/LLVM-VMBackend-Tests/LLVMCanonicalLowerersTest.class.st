@@ -266,3 +266,48 @@ entry:
 }'
 		function: 'bc_stack'
 ]
+
+{ #category : 'tests' }
+LLVMCanonicalLowerersTest >> testWasmExitsNameTheBlockTheyLeaveFrom [
+	"The shared blocks of the WebAssembly interpreter make a phi of the exits recorded for them, so each
+	 exit must be recorded with the block that holds its branch, also when an allocation split the block."
+
+	#( 'vm_dispatch_next(i32 1)' 'vm_branch_rel(i32 4, i64 2)' 'vm_branch_back_rel(i32 4, i64 2)'
+	   'vm_branch_if_true(i64 9, i32 4, i64 2)' 'vm_branch_if_false(i64 9, i32 4, i64 2)'
+	   'vm_send_selector(i64 77, i32 2, i32 2)' 'vm_send_super(i64 77, i32 12, i32 2, i32 3)'
+	   'vm_send_closure_value(i32 1)' 'vm_return_method(i64 9)' 'vm_return_block(i64 9)' 'vm_cold_generic()'
+	   'vm_cold_arith_mixed()' 'vm_cold_marry_this_context()' 'vm_cold_marry_for_closure(i32 1)'
+	   'vm_cold_context_ivar(i32 1)' ) do: [ :terminator |
+		#( 0 1 ) do: [ :inTos |
+			| module compiler recorded branches block |
+			module := LLVMCanonicalModule fromString: 'define dso_local i64 @bc_exit() {
+entry:
+  %al = tail call i64 @vm_alloc_eden_try(i64 32, i64 16)
+  %r = tail call i64 @' , terminator , '
+  ret i64 %r
+}'.
+			compiler := LLVMPass1WasmCompiler new
+				            canonicalModule: module;
+				            initializeCompilerState;
+				            yourself.
+			branches := Bag new.
+			(compiler
+				 lowerCaseHandlerTag: 'op10'
+				 function: (module functionNamed: 'bc_exit')
+				 inTos: inTos
+				 slotSpec: 0) second do: [ :line |
+				(LLVMCanonicalModule parseLabelLine: line)
+					ifNotNil: [ :label | block := label ]
+					ifNil: [
+						((line trimLeft beginsWith: 'br label %') and: [ (line includesSubstring: '%h_') not ])
+							ifTrue: [ branches add: (line copyAfter: $%) -> block ] ] ].
+			recorded := Bag new.
+			#( mDispatch mCmpTrue mCmpFalse mRetMethod mRetBlock mSend mSendTag mClosure mColdGenS0 mColdGenS1
+			   mColdArithS0 mColdArithS1 mColdMarryTc mColdMarryCl mColdCtxIvar mColdEvents ) do: [ :selector |
+				| mergeTarget |
+				mergeTarget := compiler perform: selector.
+				mergeTarget third do: [ :incoming |
+					recorded add: mergeTarget first -> incoming first ] ].
+			self deny: recorded isEmpty.
+			self assert: recorded equals: branches ] ]
+]

@@ -32,6 +32,24 @@ LLVMPass1WasmHandlerLowerer >> compiler: anLLVMPass1WasmCompiler [
 	compiler := anLLVMPass1WasmCompiler
 ]
 
+{ #category : 'private - emitting' }
+LLVMPass1WasmHandlerLowerer >> emitDispatchIp: ipVar [
+	"Go on at ipVar with the present stack."
+
+	compiler
+		emitFetchDispatchFrom: curExitLbl
+		ip: ipVar
+		sp: curSp
+		fpb: '%fpb'
+		tos: curTos
+		method: '%method'
+		outTos: (hasTos
+				 ifTrue: [ 1 ]
+				 ifFalse: [ 0 ])
+		tg: tg
+		into: bLines
+]
+
 { #category : 'private - stack' }
 LLVMPass1WasmHandlerLowerer >> emitDrop: countInteger [
 
@@ -46,6 +64,21 @@ LLVMPass1WasmHandlerLowerer >> emitDrop: countInteger [
 			         delta: rem * 8
 			         tg: tg
 			         into: bLines ]
+]
+
+{ #category : 'private - emitting' }
+LLVMPass1WasmHandlerLowerer >> emitEmptyTosDispatchIp: ipVar sp: spVar [
+
+	compiler
+		emitFetchDispatchFrom: curExitLbl
+		ip: ipVar
+		sp: spVar
+		fpb: '%fpb'
+		tos: curTos
+		method: '%method'
+		outTos: 0
+		tg: tg
+		into: bLines
 ]
 
 { #category : 'private - stack' }
@@ -221,6 +254,18 @@ LLVMPass1WasmHandlerLowerer >> emitPushOneAddFusion [
 	curExitLbl := p1Lslow
 ]
 
+{ #category : 'private - emitting' }
+LLVMPass1WasmHandlerLowerer >> emitSpWithoutTop [
+	"The sp after dropping the top, which takes no step when the top is in tos. The state does not change."
+
+	hasTos ifTrue: [ ^ curSp ].
+	^ compiler
+		  addrAddConst: curSp
+		  delta: 8
+		  tg: tg
+		  into: bLines
+]
+
 { #category : 'private - frame' }
 LLVMPass1WasmHandlerLowerer >> emitTempBaseAndOffForIndexExpr: idxExpr constIndex: constIdxOrNil [
 	"Answer { baseAddr . nonNegativeConstOff } for a frame temp/arg."
@@ -319,6 +364,32 @@ LLVMPass1WasmHandlerLowerer >> enterBlock: lbl [
 	super enterBlock: lbl.
 	(tag = 'op81' and: [ inTos = 1 and: [ lbl = self entryLabel ] ]) ifTrue: [
 		self emitPushOneAddFusion ]
+]
+
+{ #category : 'private - emitting' }
+LLVMPass1WasmHandlerLowerer >> exitTo: aMergeTarget ip: ipVar sp: spVar values: anArray [
+	"Branch to a shared block. Every one takes ip, sp, fpb and method first, then its own values."
+
+	compiler
+		branchMerge: aMergeTarget
+		from: curExitLbl
+		values: { ipVar. spVar. '%fpb'. '%method' } , anArray
+		into: bLines
+]
+
+{ #category : 'private - emitting' }
+LLVMPass1WasmHandlerLowerer >> exitTo: aMergeTarget values: anArray [
+
+	self exitTo: aMergeTarget ip: '%ip' sp: curSp values: anArray
+]
+
+{ #category : 'private - emitting' }
+LLVMPass1WasmHandlerLowerer >> exitToS0: s0MergeTarget s1: s1MergeTarget [
+	"Branch to the shared block for the present state of the tos register."
+
+	hasTos
+		ifTrue: [ self exitTo: s1MergeTarget values: { curTos } ]
+		ifFalse: [ self exitTo: s0MergeTarget values: #(  ) ]
 ]
 
 { #category : 'initialization' }
@@ -497,58 +568,33 @@ LLVMPass1WasmHandlerLowerer >> lowerBranchBackRelArgs: args [
 		       into: bLines.
 	bLines
 		add: '  ' , hitEv , ' = or i1 ' , hbDue , ', ' , ovf;
-		add: '  br i1 ' , hitEv , ', label %' , lEv , ', label %' , lGo , ', !prof !1';
-		add: lEv , ':'.
-	hasTos
-		ifTrue: [
-			spFl := compiler
-				        addrAddConst: curSp
-				        delta: -8
-				        tg: tg
-				        into: bLines.
-			compiler
-				addrStType: 'i64'
-				value: curTos
-				to: spFl
-				offset: 0
-				align: 8
-				tg: tg
-				into: bLines.
-			compiler
-				branchMerge: compiler mColdEvents
-				from: lEv
-				values: { ipNext. spFl. '%fpb'. '%method' }
-				into: bLines ]
-		ifFalse: [
-			compiler
-				branchMerge: compiler mColdEvents
-				from: lEv
-				values: { ipNext. curSp. '%fpb'. '%method' }
-				into: bLines ].
-	bLines add: lGo , ':'.
-	compiler
-		emitFetchDispatchFrom: lGo
-		ip: ipNext
-		sp: curSp
-		fpb: '%fpb'
-		tos: curTos
-		method: '%method'
-		outTos: (hasTos
-				 ifTrue: [ 1 ]
-				 ifFalse: [ 0 ])
-		tg: tg
-		into: bLines.
-	curExitLbl := lGo.
-	terminated := true
+		add: '  br i1 ' , hitEv , ', label %' , lEv , ', label %' , lGo , ', !prof !1'.
+	self startBlock: lEv.
+	spFl := curSp.
+	hasTos ifTrue: [
+		spFl := compiler
+			        addrAddConst: curSp
+			        delta: -8
+			        tg: tg
+			        into: bLines.
+		compiler
+			addrStType: 'i64'
+			value: curTos
+			to: spFl
+			offset: 0
+			align: 8
+			tg: tg
+			into: bLines ].
+	self exitTo: compiler mColdEvents ip: ipNext sp: spFl values: #(  ).
+	self startBlock: lGo.
+	self emitDispatchIp: ipNext
 ]
 
 { #category : 'private - intrinsics' }
 LLVMPass1WasmHandlerLowerer >> lowerBranchIfBoolean: isTrueBranch args: args [
 
-	| cond delta blen wantV otherV eqWant lTake lChk2 lFall lMbb spAfter ipT eqOther spAfter2 ipF |
+	| cond wantV otherV eqWant lTake lChk2 lFall lMbb spAfter eqOther |
 	cond := args first.
-	delta := args second.
-	blen := args third.
 	wantV := isTrueBranch
 		         ifTrue: [ '%vm_true' ]
 		         ifFalse: [ '%vm_false' ].
@@ -562,72 +608,26 @@ LLVMPass1WasmHandlerLowerer >> lowerBranchIfBoolean: isTrueBranch args: args [
 	lMbb := tg label: 'mbb'.
 	bLines
 		add: '  ' , eqWant , ' = icmp eq i64 ' , cond , ', ' , wantV;
-		add: '  br i1 ' , eqWant , ', label %' , lTake , ', label %' , lChk2;
-		add: lTake , ':'.
-	spAfter := hasTos
-		           ifTrue: [ curSp ]
-		           ifFalse: [
-			           compiler
-				           addrAddConst: curSp
-				           delta: 8
-				           tg: tg
-				           into: bLines ].
-	ipT := self lowerRelativeStepDelta: delta blen: blen.
-	compiler
-		emitFetchDispatchFrom: lTake
-		ip: ipT
-		sp: spAfter
-		fpb: '%fpb'
-		tos: curTos
-		method: '%method'
-		outTos: 0
-		tg: tg
-		into: bLines.
-	bLines add: lChk2 , ':'.
+		add: '  br i1 ' , eqWant , ', label %' , lTake , ', label %' , lChk2.
+	self startBlock: lTake.
+	spAfter := self emitSpWithoutTop.
+	self emitEmptyTosDispatchIp: (self lowerRelativeStepDelta: args second blen: args third) sp: spAfter.
+	self startBlock: lChk2.
 	eqOther := tg next: 'eqo'.
 	bLines
 		add: '  ' , eqOther , ' = icmp eq i64 ' , cond , ', ' , otherV;
-		add: '  br i1 ' , eqOther , ', label %' , lFall , ', label %' , lMbb , ', !prof !0';
-		add: lFall , ':'.
-	spAfter2 := hasTos
-		            ifTrue: [ curSp ]
-		            ifFalse: [
-			            compiler
-				            addrAddConst: curSp
-				            delta: 8
-				            tg: tg
-				            into: bLines ].
-	ipF := compiler
-		       addrAddConst: '%ip'
-		       delta: blen asInteger
-		       tg: tg
-		       into: bLines.
-	compiler
-		emitFetchDispatchFrom: lFall
-		ip: ipF
-		sp: spAfter2
-		fpb: '%fpb'
-		tos: curTos
-		method: '%method'
-		outTos: 0
-		tg: tg
-		into: bLines.
-	bLines add: lMbb , ':'.
-	hasTos
-		ifTrue: [
-			compiler
-				branchMerge: compiler mColdGenS1
-				from: lMbb
-				values: { '%ip'. curSp. '%fpb'. '%method'. curTos }
-				into: bLines ]
-		ifFalse: [
-			compiler
-				branchMerge: compiler mColdGenS0
-				from: lMbb
-				values: { '%ip'. curSp. '%fpb'. '%method' }
-				into: bLines ].
-	curExitLbl := lMbb.
-	terminated := true
+		add: '  br i1 ' , eqOther , ', label %' , lFall , ', label %' , lMbb , ', !prof !0'.
+	self startBlock: lFall.
+	spAfter := self emitSpWithoutTop.
+	self
+		emitEmptyTosDispatchIp: (compiler
+				 addrAddConst: '%ip'
+				 delta: args third asInteger
+				 tg: tg
+				 into: bLines)
+		sp: spAfter.
+	self startBlock: lMbb.
+	self exitToS0: compiler mColdGenS0 s1: compiler mColdGenS1
 ]
 
 { #category : 'private - intrinsics' }
@@ -951,7 +951,9 @@ LLVMPass1WasmHandlerLowerer >> lowerReturningIntrinsic: name dst: dst args: args
 
 	(self lowerReturningFrameOrStackIntrinsic: name dst: dst args: args) ifTrue: [ ^ self ].
 	(self lowerReturningVmOrMemIntrinsic: name dst: dst args: args) ifTrue: [ ^ self ].
-	(self tryLowerTerminatingIntrinsic: name args: args) ifTrue: [ ^ self ].
+	(self tryLowerTerminatingIntrinsic: name args: args) ifTrue: [
+		terminated := true.
+		^ self ].
 	self error: 'Unhandled returning intrinsic in ' , tag , ': ' , name
 ]
 
@@ -1151,8 +1153,8 @@ LLVMPass1WasmHandlerLowerer >> lowerSendClosureValueArgs: args [
 	bLines
 		add: '  ' , rtag , ' = and i64 ' , rcvr , ', 7';
 		add: '  ' , isPtr , ' = icmp eq i64 ' , rtag , ', 0';
-		add: '  br i1 ' , isPtr , ', label %' , lChk , ', label %' , lSd , ', !prof !0';
-		add: lChk , ':'.
+		add: '  br i1 ' , isPtr , ', label %' , lChk , ', label %' , lSd , ', !prof !0'.
+	self startBlock: lChk.
 	ra := compiler oopToAddr: rcvr tg: tg into: bLines.
 	rh := compiler
 		      addrLdType: 'i32'
@@ -1175,21 +1177,10 @@ LLVMPass1WasmHandlerLowerer >> lowerSendClosureValueArgs: args [
 		add: '  ' , ccl , ' = load i32, ptr ' , pCcl , ', align 4';
 		add: '  ' , isCcl , ' = icmp eq i32 ' , rci , ', ' , ccl;
 		add: '  ' , isFcl , ' = or i1 ' , isFcl0 , ', ' , isCcl;
-		add: '  br i1 ' , isFcl , ', label %' , lGo , ', label %' , lSd , ', !prof !0';
-		add: lGo , ':'.
-	compiler
-		branchMerge: compiler mClosure
-		from: lGo
-		values: {
-				'%ip'.
-				curSp.
-				'%fpb'.
-				'%method'.
-				nargsI printString.
-				rcvr.
-				compiler nullAddr }
-		into: bLines.
-	bLines add: lSd , ':'.
+		add: '  br i1 ' , isFcl , ', label %' , lGo , ', label %' , lSd , ', !prof !0'.
+	self startBlock: lGo.
+	self exitTo: compiler mClosure values: { nargsI printString. rcvr. compiler nullAddr }.
+	self startBlock: lSd.
 	sels := compiler
 		        emitLoadVmAddrOffset: LLVMHotStateOffsets offSplSels
 		        tg: tg
@@ -1203,19 +1194,7 @@ LLVMPass1WasmHandlerLowerer >> lowerSendClosureValueArgs: args [
 		        align: 8
 		        tg: tg
 		        into: bLines.
-	compiler
-		branchMerge: compiler mSend
-		from: lSd
-		values: {
-				'%ip'.
-				curSp.
-				'%fpb'.
-				'%method'.
-				selv.
-				nargsI printString }
-		into: bLines.
-	curExitLbl := lSd.
-	terminated := true
+	self exitTo: compiler mSend values: { selv. nargsI printString }
 ]
 
 { #category : 'private - intrinsics' }
@@ -1315,6 +1294,13 @@ LLVMPass1WasmHandlerLowerer >> slotSpec: anObject [
 	slotSpec := anObject
 ]
 
+{ #category : 'private - emitting' }
+LLVMPass1WasmHandlerLowerer >> startBlock: lbl [
+
+	bLines add: lbl , ':'.
+	curExitLbl := lbl
+]
+
 { #category : 'accessing' }
 LLVMPass1WasmHandlerLowerer >> tag: aString [
 
@@ -1341,36 +1327,10 @@ LLVMPass1WasmHandlerLowerer >> tryLowerTerminatingIntrinsic: name args: args [
 					          signed: false
 					          tg: tg
 					          into: bLines ].
-		compiler
-			emitFetchDispatchFrom: curExitLbl
-			ip: ipNext
-			sp: curSp
-			fpb: '%fpb'
-			tos: curTos
-			method: '%method'
-			outTos: (hasTos
-					 ifTrue: [ 1 ]
-					 ifFalse: [ 0 ])
-			tg: tg
-			into: bLines.
-		terminated := true.
+		self emitDispatchIp: ipNext.
 		^ true ].
 	name = 'vm_branch_rel' ifTrue: [
-		| ipNext |
-		ipNext := self lowerRelativeStepDelta: args first blen: args second.
-		compiler
-			emitFetchDispatchFrom: curExitLbl
-			ip: ipNext
-			sp: curSp
-			fpb: '%fpb'
-			tos: curTos
-			method: '%method'
-			outTos: (hasTos
-					 ifTrue: [ 1 ]
-					 ifFalse: [ 0 ])
-			tg: tg
-			into: bLines.
-		terminated := true.
+		self emitDispatchIp: (self lowerRelativeStepDelta: args first blen: args second).
 		^ true ].
 	name = 'vm_branch_back_rel' ifTrue: [
 		self lowerBranchBackRelArgs: args.
@@ -1399,50 +1359,29 @@ LLVMPass1WasmHandlerLowerer >> tryLowerTerminatingIntrinsic: name args: args [
 		lF := tg label: 'cf'.
 		bLines
 			add: '  ' , isT , ' = icmp ne i32 ' , cond32 , ', 0';
-			add: '  br i1 ' , isT , ', label %' , lT , ', label %' , lF;
-			add: lT , ':'.
-		compiler
-			branchMerge: compiler mCmpTrue
-			from: lT
-			values: { cmpIp. curSp. '%fpb'. '%method'. curTos }
-			into: bLines.
-		bLines add: lF , ':'.
-		compiler
-			branchMerge: compiler mCmpFalse
-			from: lF
-			values: { cmpIp. curSp. '%fpb'. '%method'. curTos }
-			into: bLines.
-		curExitLbl := lF.
-		terminated := true.
+			add: '  br i1 ' , isT , ', label %' , lT , ', label %' , lF.
+		self startBlock: lT.
+		self exitTo: compiler mCmpTrue ip: cmpIp sp: curSp values: { curTos }.
+		self startBlock: lF.
+		self exitTo: compiler mCmpFalse ip: cmpIp sp: curSp values: { curTos }.
 		^ true ].
 	name = 'vm_send_selector' ifTrue: [
-		| selV nargsS blenS callerIp |
-		selV := args first.
-		nargsS := args second.
-		blenS := args third.
+		| callerIp |
 		self emitFlush.
 		callerIp := compiler
 			            addrAddConst: '%ip'
-			            delta: blenS asInteger - 1
+			            delta: args third asInteger - 1
 			            tg: tg
 			            into: bLines.
-		compiler
-			branchMerge: compiler mSend
-			from: curExitLbl
-			values: { callerIp. curSp. '%fpb'. '%method'. selV. nargsS }
-			into: bLines.
-		terminated := true.
+		self exitTo: compiler mSend ip: callerIp sp: curSp values: { args first. args second }.
 		^ true ].
 	name = 'vm_send_super' ifTrue: [
-		| selV supTag nargsS blenS callerIp rcvr |
-		selV := args first.
-		supTag := args second.
+		| nargsS callerIp rcvr |
 		nargsS := args third.
-		blenS := args fourth.
 		self emitFlush.
 		callerIp := compiler
 			            addrAddConst: '%ip'
-			            delta: blenS asInteger - 1
+			            delta: args fourth asInteger - 1
 			            tg: tg
 			            into: bLines.
 		compiler address32
@@ -1471,117 +1410,42 @@ LLVMPass1WasmHandlerLowerer >> tryLowerTerminatingIntrinsic: name args: args [
 					add: '  ' , na64 , ' = zext i32 ' , nargsS , ' to i64';
 					add: '  ' , rp , ' = getelementptr inbounds i64, ptr ' , curSp , ', i64 ' , na64;
 					add: '  ' , rcvr , ' = load i64, ptr ' , rp , ', align 8' ].
-		compiler
-			branchMerge: compiler mSendTag
-			from: curExitLbl
-			values: { callerIp. curSp. '%fpb'. '%method'. selV. nargsS. rcvr. supTag }
-			into: bLines.
-		terminated := true.
+		self
+			exitTo: compiler mSendTag
+			ip: callerIp
+			sp: curSp
+			values: { args first. nargsS. rcvr. args second }.
 		^ true ].
 	name = 'vm_send_closure_value' ifTrue: [
 		self lowerSendClosureValueArgs: args.
 		^ true ].
 	name = 'vm_return_method' ifTrue: [
-		compiler
-			branchMerge: compiler mRetMethod
-			from: curExitLbl
-			values: {
-					'%ip'.
-					curSp.
-					'%fpb'.
-					'%method'.
-					args first.
-					(hasTos
-						 ifTrue: [ 'true' ]
-						 ifFalse: [ 'false' ]).
-					curTos }
-			into: bLines.
-		terminated := true.
+		self exitTo: compiler mRetMethod values: { args first. hasTos printString. curTos }.
 		^ true ].
 	name = 'vm_return_block' ifTrue: [
-		compiler
-			branchMerge: compiler mRetBlock
-			from: curExitLbl
-			values: {
-					'%ip'.
-					curSp.
-					'%fpb'.
-					'%method'.
-					args first.
-					(hasTos
-						 ifTrue: [ 'true' ]
-						 ifFalse: [ 'false' ]).
-					curTos }
-			into: bLines.
-		terminated := true.
+		self exitTo: compiler mRetBlock values: { args first. hasTos printString. curTos }.
 		^ true ].
 	name = 'vm_cold_generic' ifTrue: [
-		hasTos
-			ifTrue: [
-				compiler
-					branchMerge: compiler mColdGenS1
-					from: curExitLbl
-					values: { '%ip'. curSp. '%fpb'. '%method'. curTos }
-					into: bLines ]
-			ifFalse: [
-				compiler
-					branchMerge: compiler mColdGenS0
-					from: curExitLbl
-					values: { '%ip'. curSp. '%fpb'. '%method' }
-					into: bLines ].
-		terminated := true.
+		self exitToS0: compiler mColdGenS0 s1: compiler mColdGenS1.
 		^ true ].
 	name = 'vm_cold_arith_mixed' ifTrue: [
-		hasTos
-			ifTrue: [
-				compiler
-					branchMerge: compiler mColdArithS1
-					from: curExitLbl
-					values: { '%ip'. curSp. '%fpb'. '%method'. curTos }
-					into: bLines ]
-			ifFalse: [
-				compiler
-					branchMerge: compiler mColdArithS0
-					from: curExitLbl
-					values: { '%ip'. curSp. '%fpb'. '%method' }
-					into: bLines ].
-		terminated := true.
+		self exitToS0: compiler mColdArithS0 s1: compiler mColdArithS1.
 		^ true ].
 	name = 'vm_cold_float_box' ifTrue: [
-		self assertConsistent: hasTos not description: 'vm_cold_float_box expects stack dropped'.
-		compiler
-			branchMerge: compiler mColdFbox
-			from: curExitLbl
-			values: { '%ip'. curSp. '%fpb'. '%method'. args first }
-			into: bLines.
-		terminated := true.
+		self assertConsistent: hasTos not description: 'vm_cold_float_box requires flushed stack'.
+		self exitTo: compiler mColdFbox values: { args first }.
 		^ true ].
 	name = 'vm_cold_marry_this_context' ifTrue: [
 		self emitFlush.
-		compiler
-			branchMerge: compiler mColdMarryTc
-			from: curExitLbl
-			values: { '%ip'. curSp. '%fpb'. '%method' }
-			into: bLines.
-		terminated := true.
+		self exitTo: compiler mColdMarryTc values: #(  ).
 		^ true ].
 	name = 'vm_cold_marry_for_closure' ifTrue: [
 		self emitFlush.
-		compiler
-			branchMerge: compiler mColdMarryCl
-			from: curExitLbl
-			values: { '%ip'. curSp. '%fpb'. '%method'. args first }
-			into: bLines.
-		terminated := true.
+		self exitTo: compiler mColdMarryCl values: { args first }.
 		^ true ].
 	name = 'vm_cold_context_ivar' ifTrue: [
 		self emitFlush.
-		compiler
-			branchMerge: compiler mColdCtxIvar
-			from: curExitLbl
-			values: { '%ip'. curSp. '%fpb'. '%method'. args first }
-			into: bLines.
-		terminated := true.
+		self exitTo: compiler mColdCtxIvar values: { args first }.
 		^ true ].
 	^ false
 ]
