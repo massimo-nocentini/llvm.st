@@ -764,10 +764,12 @@ LLVMCoroutineLoweringTest >> testPatternAsyncAwait [
 		'fetch: ask for 1'
 		'main: answer 10'
 		'fetch: return 10'
+		'fetch: close'
 		'page: await 2'
 		'fetch: ask for 2'
 		'main: answer 20'
 		'fetch: return 20'
+		'fetch: close'
 		'page: return 30'
 		'main: got 30' )
 ]

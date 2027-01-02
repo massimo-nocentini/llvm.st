@@ -54,8 +54,8 @@ LLVMCoroutinePatterns class >> asyncAwait [
 	control is back in main, which plays the event loop: it answers the question and resumes fetch. When fetch ends, it
 	stores its result into its promise and goes on with the one who waits there, which is page.
 
-	I print 'page: await 1', 'fetch: ask for 1', 'main: answer 10', 'fetch: return 10', the same for 2, and at the end
-	'page: return 30' and 'main: got 30'. Nobody awaits page, so it goes on with coroNoop, a coroutine that does nothing.
+	I print 'page: await 1', 'fetch: ask for 1', 'main: answer 10', 'fetch: return 10' and 'fetch: close', the same
+	for 2, and at the end 'page: return 30' and 'main: got 30'. Nobody awaits page, so it goes on with coroNoop, a coroutine that does nothing.
 	These are switched-resume coroutines, as in C++. The async ABI of Swift does the same in another way."
 
 	<script: 'self asyncAwait inspect'>
@@ -156,6 +156,30 @@ LLVMCoroutinePatterns class >> defineAwaitIn: module [
 ]
 
 { #category : 'private' }
+LLVMCoroutinePatterns class >> defineConsumerIn: module [
+	"Emit the coroutine ptr consumer(ptr channel). The block transfer goes on with the producer."
+
+	module defineFunction: 'consumer' returnType: LLVMType ptr paramTypes: { LLVMType ptr } do: [ :b :function |
+		| coroutine value transfer |
+		coroutine := LLVMCoroutine on: b.
+		transfer := [ b coroAwaitSuspendHandle: 'swap' awaiter: (function argumentAt: 1) handle: coroutine handle ].
+		coroutine
+			beginAllocatingWith: 'malloc' sizeType: LLVMType i64;
+			suspend.
+		b
+			while: [
+				value := b load: LLVMType i32 from: (self numberIn: (function argumentAt: 1) on: b) align: 4.
+				b icmp: #sge lhs: value rhs: (LLVMValue i32: 0) ]
+			do: [
+				b printLine: 'consumer: got %d' with: { value }.
+				coroutine suspendAfterSave: transfer ].
+		b printLine: 'consumer: done'.
+		coroutine
+			finalSuspend;
+			endFreeingWith: 'free' ]
+]
+
+{ #category : 'private' }
 LLVMCoroutinePatterns class >> defineFetchIn: module [
 	"Emit the task ptr fetch(ptr loop, i32 key). Its promise is a pair: the one who awaits it, and its result."
 
@@ -177,7 +201,7 @@ LLVMCoroutinePatterns class >> defineFetchIn: module [
 			store: answer to: (self numberIn: promise on: b) align: 4.
 		coroutine
 			finalSuspendAfterSave: [ b coroAwaitSuspendHandle: 'waiter' awaiter: promise handle: coroutine handle ];
-			endFreeingWith: 'free' ]
+			endFreeingWith: 'free' after: [ b printLine: 'fetch: close' ] ]
 ]
 
 { #category : 'private' }
@@ -208,6 +232,54 @@ LLVMCoroutinePatterns class >> definePageIn: module [
 ]
 
 { #category : 'private' }
+LLVMCoroutinePatterns class >> defineParserIn: module [
+	"Emit the coroutine ptr parser(), which passes on the values of a reader and destroys it in its cleanup."
+
+	module defineFunction: 'parser' returnType: LLVMType ptr paramTypes: {  } do: [ :b |
+		| coroutine reader |
+		coroutine := LLVMCoroutine on: b.
+		coroutine promise: LLVMType i32 align: 4.
+		coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
+		reader := b call: 'reader' returnType: LLVMType ptr args: {  }.
+		self valuesOf: reader on: b do: [ :value |
+			b printLine: 'parser: pass %d' with: { value }.
+			coroutine yield: value ].
+		b printLine: 'parser: done'.
+		coroutine
+			finalSuspend;
+			endFreeingWith: 'free' after: [
+				b
+					printLine: 'parser: clean up';
+					coroDestroy: reader ] ]
+]
+
+{ #category : 'private' }
+LLVMCoroutinePatterns class >> defineProducerIn: module [
+	"Emit the coroutine ptr producer(ptr channel). The block transfer goes on with the consumer."
+
+	module defineFunction: 'producer' returnType: LLVMType ptr paramTypes: { LLVMType ptr } do: [ :b :function |
+		| coroutine counter number transfer |
+		number := self numberIn: (function argumentAt: 1) on: b.
+		coroutine := LLVMCoroutine on: b.
+		transfer := [ b coroAwaitSuspendHandle: 'swap' awaiter: (function argumentAt: 1) handle: coroutine handle ].
+		counter := b alloca: LLVMType i32 name: 'counter' align: 4.
+		coroutine
+			beginAllocatingWith: 'malloc' sizeType: LLVMType i64;
+			suspend.
+		self count: counter on: b below: (LLVMValue i32: 3) do: [ :value |
+			b
+				printLine: 'producer: put %d' with: { value };
+				store: value to: number align: 4.
+			coroutine suspendAfterSave: transfer ].
+		b
+			printLine: 'producer: done';
+			store: (LLVMValue i32: -1) to: number align: 4.
+		coroutine
+			finalSuspendAfterSave: transfer;
+			endFreeingWith: 'free' ]
+]
+
+{ #category : 'private' }
 LLVMCoroutinePatterns class >> defineQueueIn: module [
 	"Emit void enqueue(ptr queue, ptr handle) and ptr dequeue(ptr queue)."
 
@@ -217,6 +289,26 @@ LLVMCoroutinePatterns class >> defineQueueIn: module [
 			retVoid ].
 	module defineFunction: 'dequeue' returnType: LLVMType ptr paramTypes: { LLVMType ptr } do: [ :b :function |
 		b ret: (b load: LLVMType ptr from: (self advance: 0 inQueue: (function argumentAt: 1) on: b) align: 4) ]
+]
+
+{ #category : 'private' }
+LLVMCoroutinePatterns class >> defineReaderIn: module [
+	"Emit the coroutine ptr reader(), which yields 9 values if nobody destroys it before."
+
+	module defineFunction: 'reader' returnType: LLVMType ptr paramTypes: {  } do: [ :b |
+		| coroutine counter |
+		coroutine := LLVMCoroutine on: b.
+		coroutine promise: LLVMType i32 align: 4.
+		counter := b alloca: LLVMType i32 name: 'counter' align: 4.
+		coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
+		b printLine: 'reader: open'.
+		self count: counter on: b below: (LLVMValue i32: 9) do: [ :value |
+			b printLine: 'reader: read %d' with: { value }.
+			coroutine yield: value ].
+		b printLine: 'reader: done'.
+		coroutine
+			finalSuspend;
+			endFreeingWith: 'free' after: [ b printLine: 'reader: close' ] ]
 ]
 
 { #category : 'private' }
@@ -239,6 +331,20 @@ LLVMCoroutinePatterns class >> defineStage: aName in: module do: aBlock [
 				b
 					coroDestroy: source;
 					printLine: aName , ': close' ] ]
+]
+
+{ #category : 'private' }
+LLVMCoroutinePatterns class >> defineSwapIn: module [
+	"Emit ptr swap(ptr channel, ptr handle), which runs when a coroutine suspends: it waits in the channel now, and the one
+	that waited there goes on."
+
+	module defineFunction: 'swap' returnType: LLVMType ptr paramTypes: { LLVMType ptr. LLVMType ptr } do: [ :b :function |
+		| waiter next |
+		waiter := self waiterIn: (function argumentAt: 1) on: b.
+		next := b load: LLVMType ptr from: waiter align: 8.
+		b
+			store: (function argumentAt: 2) to: waiter align: 8;
+			ret: next ]
 ]
 
 { #category : 'private' }
@@ -321,36 +427,9 @@ LLVMCoroutinePatterns class >> earlyCancel [
 	<script: 'self earlyCancel inspect'>
 	| module |
 	module := LLVMModule named: 'earlyCancel'.
-	module defineFunction: 'reader' returnType: LLVMType ptr paramTypes: {  } do: [ :b |
-		| coroutine counter |
-		coroutine := LLVMCoroutine on: b.
-		coroutine promise: LLVMType i32 align: 4.
-		counter := b alloca: LLVMType i32 name: 'counter' align: 4.
-		coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
-		b printLine: 'reader: open'.
-		self count: counter on: b below: (LLVMValue i32: 9) do: [ :value |
-			b printLine: 'reader: read %d' with: { value }.
-			coroutine yield: value ].
-		b printLine: 'reader: done'.
-		coroutine
-			finalSuspend;
-			endFreeingWith: 'free' after: [ b printLine: 'reader: close' ] ].
-	module defineFunction: 'parser' returnType: LLVMType ptr paramTypes: {  } do: [ :b |
-		| coroutine reader |
-		coroutine := LLVMCoroutine on: b.
-		coroutine promise: LLVMType i32 align: 4.
-		coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
-		reader := b call: 'reader' returnType: LLVMType ptr args: {  }.
-		self valuesOf: reader on: b do: [ :value |
-			b printLine: 'parser: pass %d' with: { value }.
-			coroutine yield: value ].
-		b printLine: 'parser: done'.
-		coroutine
-			finalSuspend;
-			endFreeingWith: 'free' after: [
-				b
-					printLine: 'parser: clean up';
-					coroDestroy: reader ] ].
+	self
+		defineReaderIn: module;
+		defineParserIn: module.
 	self mainIn: module do: [ :b |
 		| parser |
 		parser := b call: 'parser' returnType: LLVMType ptr args: {  }.
@@ -527,51 +606,10 @@ LLVMCoroutinePatterns class >> producerAndConsumer [
 	<script: 'self producerAndConsumer inspect'>
 	| module |
 	module := LLVMModule named: 'producerAndConsumer'.
-	module defineFunction: 'swap' returnType: LLVMType ptr paramTypes: { LLVMType ptr. LLVMType ptr } do: [ :b :function |
-		| waiter next |
-		waiter := self waiterIn: (function argumentAt: 1) on: b.
-		next := b load: LLVMType ptr from: waiter align: 8.
-		b
-			store: (function argumentAt: 2) to: waiter align: 8;
-			ret: next ].
-	module defineFunction: 'producer' returnType: LLVMType ptr paramTypes: { LLVMType ptr } do: [ :b :function |
-		| coroutine counter number transfer |
-		number := self numberIn: (function argumentAt: 1) on: b.
-		coroutine := LLVMCoroutine on: b.
-		transfer := [ b coroAwaitSuspendHandle: 'swap' awaiter: (function argumentAt: 1) handle: coroutine handle ].
-		counter := b alloca: LLVMType i32 name: 'counter' align: 4.
-		coroutine
-			beginAllocatingWith: 'malloc' sizeType: LLVMType i64;
-			suspend.
-		self count: counter on: b below: (LLVMValue i32: 3) do: [ :value |
-			b
-				printLine: 'producer: put %d' with: { value };
-				store: value to: number align: 4.
-			coroutine suspendAfterSave: transfer ].
-		b
-			printLine: 'producer: done';
-			store: (LLVMValue i32: -1) to: number align: 4.
-		coroutine
-			finalSuspendAfterSave: transfer;
-			endFreeingWith: 'free' ].
-	module defineFunction: 'consumer' returnType: LLVMType ptr paramTypes: { LLVMType ptr } do: [ :b :function |
-		| coroutine value transfer |
-		coroutine := LLVMCoroutine on: b.
-		transfer := [ b coroAwaitSuspendHandle: 'swap' awaiter: (function argumentAt: 1) handle: coroutine handle ].
-		coroutine
-			beginAllocatingWith: 'malloc' sizeType: LLVMType i64;
-			suspend.
-		b
-			while: [
-				value := b load: LLVMType i32 from: (self numberIn: (function argumentAt: 1) on: b) align: 4.
-				b icmp: #sge lhs: value rhs: (LLVMValue i32: 0) ]
-			do: [
-				b printLine: 'consumer: got %d' with: { value }.
-				coroutine suspendAfterSave: transfer ].
-		b printLine: 'consumer: done'.
-		coroutine
-			finalSuspend;
-			endFreeingWith: 'free' ].
+	self
+		defineSwapIn: module;
+		defineProducerIn: module;
+		defineConsumerIn: module.
 	self mainIn: module do: [ :b |
 		| channel producer consumer |
 		channel := b alloca: self pairType name: 'channel' align: 8.
