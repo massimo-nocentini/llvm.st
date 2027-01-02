@@ -402,6 +402,16 @@ LLVMCoroutineIntrinsicsTest >> testCoroSuspendRetcon [
 	self should: [ builder coroSuspend: nil final: false ] refuseWith: 'llvm.coro.suspend needs a llvm.coro.id in'
 ]
 
+{ #category : 'tests - returned continuation' }
+LLVMCoroutineIntrinsicsTest >> testCoroSuspendRetconAnswersTheResumeValues [
+
+	| resumed |
+	self beginRetconReturning: LLVMType ptr resumedWith: { LLVMType i32. LLVMType ptr }.
+	resumed := builder coroSuspendRetcon: {  }.
+	self assertLast: '%susp.2 = call { i1, i32, ptr } (...) @llvm.coro.suspend.retcon.sl_i1i32p0s()'.
+	self assert: (builder extractValue: resumed index: 1) type equals: LLVMType i32
+]
+
 { #category : 'tests - types' }
 LLVMCoroutineIntrinsicsTest >> testIntrinsicSuffixOfPointersAndAggregates [
 
