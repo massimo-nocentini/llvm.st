@@ -679,6 +679,37 @@ LLVMCoroutineLoweringTest >> testSymmetricTransferDoesNotGrowTheStack [
 	self assertOutput: '500000 500000 end'
 ]
 
+{ #category : 'tests - switched-resume' }
+LLVMCoroutineLoweringTest >> testUnwindingEndMarksTheCoroutineDone [
+	"LLVMIRBuilder has no invoke, so the exit of the program stands for the exception that leaves the coroutine."
+
+	self defineFunction: 'thrower' returning: LLVMType ptr parameters: { LLVMType i1 } do: [ :b :function |
+		| coroutine unwind normal |
+		coroutine := LLVMCoroutine on: b.
+		coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
+		unwind := function appendBlock: 'unwind'.
+		normal := function appendBlock: 'normal'.
+		coroutine suspend.
+		b
+			condBr: (function argumentAt: 1) then: unwind else: normal;
+			positionAtEnd: unwind.
+		self print: (b zext: (b coroDone: coroutine handle) to: LLVMType i32) on: b.
+		b coroEnd: coroutine handle unwind: true.
+		self print: (b zext: (b coroDone: coroutine handle) to: LLVMType i32) on: b.
+		module declareFunction: 'exit' returnType: LLVMType void paramTypes: { LLVMType i32 }.
+		b
+			call: 'exit' returnType: LLVMType void args: { LLVMValue i32: 0 };
+			unreachable;
+			positionAtEnd: normal.
+		coroutine
+			finalSuspend;
+			endFreeingWith: 'free' ].
+	self defineMain: [ :b |
+		b coroResume: (b call: 'thrower' returnType: LLVMType ptr args: { LLVMValue i1: true }).
+		self print: 'not reached' on: b ].
+	self assertOutput: '0 1'
+]
+
 { #category : 'helpers - tools' }
 LLVMCoroutineLoweringTest >> toolNamed: aToolName [
 	"A path, or the environment variable LLVMIR_<TOOL>, then the PATH, then the LLVM in the home directory."
