@@ -137,8 +137,11 @@ LLVMCoroutine >> beginAllocatingAlignedWith: allocatorName sizeType: anIntegerTy
 LLVMCoroutine >> beginAllocatingWith: allocatorName sizeType: anIntegerType [
 	"Emit the start and answer the handle. The allocator is a function ptr (size), the size an i32 or i64 as its parameter.
 	Its memory must have the alignment that the frame needs, which is the largest of all variables and values that live
-	there and not only that of the promise: see beginAllocatingAlignedWith:sizeType:."
+	there. For the promise I refuse more than 8, which is twice the size of a pointer on 32-bit targets; the others are not
+	checked. See beginAllocatingAlignedWith:sizeType:."
 
+	(promiseAlign isNotNil and: [ promiseAlign > 8 ]) ifTrue: [
+		self error: 'The promise needs an alignment of ' , promiseAlign printString , ': use beginAllocatingAlignedWith:sizeType:' ].
 	^ self beginWithAlign: 0 sizeType: anIntegerType allocating: [ :size | self allocateWith: allocatorName args: { size } ]
 ]
 

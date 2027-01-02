@@ -636,6 +636,21 @@ LLVMCoroutineIntrinsicsTest >> testCoroSuspendRetconAnswersTheResumeValues [
 	self assert: (builder extractValue: resumed index: 1) type equals: LLVMType i32
 ]
 
+{ #category : 'tests - helper' }
+LLVMCoroutineIntrinsicsTest >> testHelperRefusesAPromiseThatMallocCannotAlign [
+
+	| coroutine |
+	coroutine := LLVMCoroutine on: builder.
+	coroutine promise: LLVMType i64 align: 16.
+	self
+		should: [ coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64 ]
+		refuseWith: 'promise needs an alignment of 16: use beginAllocatingAlignedWith:sizeType:'.
+	coroutine beginAllocatingAlignedWith: 'aligned_alloc' sizeType: LLVMType i32.
+	self assertDeclared: 'declare ptr @aligned_alloc(i32, i32)'.
+	self assert: ((self instructionsOf: function) includesSubstring: 'call token @llvm.coro.id(i32 16, ptr %promise, ptr null, ptr null)').
+	self assert: ((self instructionsOf: function) includesSubstring: 'call ptr @aligned_alloc(i32 %align.3, i32 %size.2)')
+]
+
 { #category : 'tests - types' }
 LLVMCoroutineIntrinsicsTest >> testIntrinsicSuffixOfPointersAndAggregates [
 
