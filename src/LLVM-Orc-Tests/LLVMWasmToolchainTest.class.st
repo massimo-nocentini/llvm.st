@@ -29,6 +29,19 @@ LLVMWasmToolchainTest >> testLowersForWebAssembly [
 	self assert: (lowered includesSubstring: 'target triple = "wasm32-unknown-unknown"') description: 'no target triple in ' , lowered
 ]
 
+{ #category : 'tests - running' }
+LLVMWasmToolchainTest >> testMemoryOfMallocIsNotZero [
+	"As on any machine after a while. So a program that reads what it did not write shows it here."
+
+	| module |
+	self skipWithout: toolchain missingToolsToRun.
+	module := self programDoing: [ :b |
+		          b currentModule declareFunction: 'malloc' returnType: LLVMType ptr paramTypes: { LLVMType i64 }.
+		          b printLine: '%d' with: {
+				          (b loadVolatile: LLVMType i32 from: (b call: 'malloc' returnType: LLVMType ptr args: { LLVMValue i64: 4 }) align: 4) } ].
+	self deny: (toolchain outputOf: module passes: toolchain coroutinePasses) equals: '0' , String lf
+]
+
 { #category : 'tests - finding' }
 LLVMWasmToolchainTest >> testMissingLinkerIsReportedForAProgram [
 	"No C compiler is needed."

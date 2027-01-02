@@ -89,6 +89,7 @@ const allocate = (align, size) => {
   const at = Math.ceil(top / align) * align;
   top = at + Number(size);
   while (top > memory.buffer.byteLength) memory.grow(1);
+  new Uint8Array(memory.buffer, at, Number(size)).fill(0xA5);
   return at;
 };
 const env = {
