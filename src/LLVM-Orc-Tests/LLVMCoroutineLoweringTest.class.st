@@ -339,6 +339,72 @@ LLVMCoroutineLoweringTest >> testNoopFrameRampAndSubfunction [
 	self assertOutput: '1 1 1 0 cleanup end'
 ]
 
+{ #category : 'tests - returned continuation' }
+LLVMCoroutineLoweringTest >> testRetconGeneratorRuns [
+
+	| pair types |
+	pair := LLVMType struct: { LLVMType ptr. LLVMType i32 }.
+	types := { LLVMType ptr. LLVMType i1. LLVMType i32 }.
+	self defineTracingAllocator.
+	module declareFunction: 'proto' returnType: pair paramTypes: types.
+	"Yields the sum of the numbers so far, which it keeps in memory of its own."
+	self defineFunction: 'adder' returning: pair parameters: { LLVMType ptr. LLVMType i64. LLVMType i32 } do: [ :b :function |
+		| id handle token sum loop resumed unwind next current |
+		id := b
+			      coroIdRetcon: (function argumentAt: 1)
+			      align: 8
+			      prototype: 'proto'
+			      allocator: 'allocate'
+			      deallocator: 'release'
+			      size: 8.
+		handle := b coroBegin: id memory: nil.
+		token := b coroAllocaAlloc: (function argumentAt: 2) align: 8.
+		sum := b coroAllocaGet: token.
+		b store: (function argumentAt: 3) to: sum align: 4.
+		loop := function appendBlock: 'loop'.
+		next := function appendBlock: 'next'.
+		unwind := function appendBlock: 'unwind'.
+		b
+			br: loop;
+			positionAtEnd: loop.
+		current := b load: LLVMType i32 from: sum align: 4.
+		resumed := b coroSuspendRetcon: { current }.
+		b
+			condBr: (b extractValue: resumed index: 0) then: unwind else: next;
+			positionAtEnd: next;
+			store: (b add: current and: (b extractValue: resumed index: 1)) to: sum align: 4;
+			br: loop;
+			positionAtEnd: unwind.
+		self print: 'unwind' on: b.
+		b
+			coroAllocaFree: token;
+			coroEnd: handle unwind: false;
+			unreachable ].
+	self defineMain: [ :b |
+		| buffer answer |
+		buffer := b alloca: LLVMType i64 name: 'buffer' align: 8.
+		answer := b
+			          callIndirect: (b coroPrepareRetcon: 'adder')
+			          returnType: pair
+			          paramTypes: { LLVMType ptr. LLVMType i64. LLVMType i32 }
+			          args: { buffer. LLVMValue i64: 16. LLVMValue i32: 1 }.
+		self print: (b extractValue: answer index: 1) on: b.
+		#( 10 100 ) do: [ :each |
+			answer := b
+				          callIndirect: (b extractValue: answer index: 0)
+				          returnType: pair
+				          paramTypes: types
+				          args: { buffer. LLVMValue i1: false. LLVMValue i32: each }.
+			self print: (b extractValue: answer index: 1) on: b ].
+		answer := b
+			          callIndirect: (b extractValue: answer index: 0)
+			          returnType: pair
+			          paramTypes: types
+			          args: { buffer. LLVMValue i1: true. LLVMValue i32: 0 }.
+		self print: (b zext: (b icmp: #eq lhs: (b extractValue: answer index: 0) rhs: LLVMValue nullPtr) to: LLVMType i32) on: b ].
+	self assertOutput: 'alloc alloc 1 11 111 unwind free free 1'
+]
+
 { #category : 'tests - switched-resume' }
 LLVMCoroutineLoweringTest >> testSymmetricTransferDoesNotGrowTheStack [
 
