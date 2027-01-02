@@ -224,6 +224,16 @@ LLVMCoroutineLoweringTest >> print: aStringOrValue on: aBuilder [
 		ifFalse: [ aBuilder printLine: '%d' with: { aStringOrValue } ]
 ]
 
+{ #category : 'helpers - running' }
+LLVMCoroutineLoweringTest >> resultOfTheExampleIn: aClass [
+	"The comment of the class has one piece of code."
+
+	| parts |
+	parts := aClass comment splitOn: '```'.
+	self assert: (parts size = 3 and: [ parts second beginsWith: 'smalltalk' ]) description: 'No example in the comment'.
+	^ aClass compiler evaluate: (parts second allButFirst: 'smalltalk' size)
+]
+
 { #category : 'helpers - modules' }
 LLVMCoroutineLoweringTest >> scriptsOfThePatterns [
 	"The pragmas that give the methods an icon in the browser."
@@ -509,11 +519,21 @@ LLVMCoroutineLoweringTest >> testElideSafeCallPutsTheFrameIntoTheCaller [
 { #category : 'tests - documentation' }
 LLVMCoroutineLoweringTest >> testExampleOfTheClassComment [
 
-	| parts |
-	parts := LLVMCoroutine comment splitOn: '```'.
-	self assert: (parts size = 3 and: [ parts second beginsWith: 'smalltalk' ]) description: 'No example in the comment'.
-	module := LLVMCoroutine compiler evaluate: (parts second allButFirst: 'smalltalk' size).
+	module := self resultOfTheExampleIn: LLVMCoroutine.
 	self assertOutput: 'hi'
+]
+
+{ #category : 'tests - patterns' }
+LLVMCoroutineLoweringTest >> testExampleOfThePatterns [
+	"It makes a program for this machine, in my subclass too."
+
+	| native missing |
+	native := LLVMToolchain new.
+	missing := [ native missingToolsToRun ] ensure: [ native release ].
+	missing ifNotNil: [ :text | self skip: text ].
+	self
+		assert: ((self resultOfTheExampleIn: LLVMCoroutinePatterns) lines first: 3)
+		equals: #( 'main: call' 'generator: yield 0' 'main: got 0' )
 ]
 
 { #category : 'tests - switched-resume' }
