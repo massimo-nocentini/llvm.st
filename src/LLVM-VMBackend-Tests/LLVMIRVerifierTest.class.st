@@ -639,3 +639,23 @@ LLVMIRVerifierTest >> testSimdPrimsIrDisasmAndPureSmalltalkElf64ObjectVerificati
 	self assert: mut equals: #( 3 0 ).
 	self assert: errBuf contents isEmpty
 ]
+
+{ #category : 'tests' }
+LLVMIRVerifierTest >> testSimdDisasmCheckIgnoresPathsAndSymbols [
+	"llvm-objdump prints the path of the object, and a path may look like a register or an instruction."
+
+	| dis errors |
+	dis := String lf join: {
+			       '/tmp/build-k1-zmm0/simd_prims.o:' , String tab , 'file format elf64-x86-64'.
+			       'Disassembly of section .text:'.
+			       '0000000000000000 <pshufb_k1>:'.
+			       '       0: 66 0f 74 c1' , String tab , 'pcmpeqb' , String tab , '%xmm1, %xmm0' }.
+	errors := (LLVMIRVerifier verifySimdPrimsDisasm: dis target: 'x86_64') first.
+	self assert: (errors noneSatisfy: [ :e | e includesSubstring: 'forbidden' ]).
+	self assert: (errors noneSatisfy: [ :e | e includesSubstring: '`pcmpeqb`' ]).
+
+	errors := (LLVMIRVerifier
+		           verifySimdPrimsDisasm: dis , String lf , '       4: 00' , String tab , 'kmovw' , String tab , '%eax, %k1'
+		           target: 'x86_64') first.
+	self assert: (errors anySatisfy: [ :e | e includesSubstring: 'forbidden non-SSE2 instructions: ' ])
+]

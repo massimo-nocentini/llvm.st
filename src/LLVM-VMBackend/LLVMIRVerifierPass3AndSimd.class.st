@@ -1655,9 +1655,21 @@ LLVMIRVerifierPass3AndSimd class >> verifySimdPrimsA64ObjectReader: reader error
 ]
 
 { #category : 'mode 5 - simd-prims' }
-LLVMIRVerifierPass3AndSimd class >> verifySimdPrimsDisasm: dis target: target [
+LLVMIRVerifierPass3AndSimd class >> instructionLinesOfDisasm: dis [
+	"Answer dis without the lines of llvm-objdump that have no instruction: the path of the object file, the section names and the symbols. A path like build-k1/simd.o is not a use of register k1."
 
-	| errors stats |
+	^ String streamContents: [ :s |
+		  dis linesDo: [ :line |
+			  ((line includesSubstring: 'file format ')
+				   or: [ (line beginsWith: 'Disassembly of section ') or: [ line trimRight endsWith: '>:' ] ])
+				  ifFalse: [ s nextPutAll: line; lf ] ] ]
+]
+
+{ #category : 'mode 5 - simd-prims' }
+LLVMIRVerifierPass3AndSimd class >> verifySimdPrimsDisasm: disassembly target: target [
+
+	| dis errors stats |
+	dis := self instructionLinesOfDisasm: disassembly.
 	errors := OrderedCollection new.
 	stats := Dictionary new.
 	target = 'x86_64' ifTrue: [
