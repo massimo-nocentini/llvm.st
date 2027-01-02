@@ -1224,6 +1224,46 @@ LLVMMatrixTest >> testAlphaBetaEdgeValuesSignedZeroNaNInfFractionsAndIntegers [
 			self assert: (negProd data at: i) asFloat signBit equals: 1 ] ]
 ]
 
+{ #category : 'tests - dispatch' }
+LLVMMatrixTest >> testGemmFallbackDiffersOnlyInRounding [
+	"The primitive and the fallback add the products of an element in a different order. Both must be
+	 within the error bound of a sum of k products: k times the rounding unit times the sum of the
+	 magnitudes. Up to 4 products they are equal."
+
+	| random fill |
+	random := Random seed: 42.
+	fill := [ :buffer |
+	        1 to: buffer size do: [ :i | buffer at: i put: (random next - 0.5) * 100 ].
+	        buffer ].
+	#( 1 4 8 16 33 ) do: [ :k |
+		{
+			{ Float32Array. 2.0 raisedTo: -23 }.
+			{ Float64Array. 2.0 raisedTo: -52 } } do: [ :spec |
+			| a b viaPrimitive viaFallback size |
+			size := 6.
+			a := fill value: (spec first new: size * k).
+			b := fill value: (spec first new: k * size).
+			viaPrimitive := spec first new: size * size.
+			viaFallback := spec first new: size * size.
+			spec first = Float32Array
+				ifTrue: [
+					LLVMMatrix primGemmF32C: viaPrimitive a: a b: b m: size n: size k: k alpha: 1.0 beta: 0.0 transA: false transB: false.
+					LLVMMatrix fallbackGemmF32C: viaFallback a: a b: b m: size n: size k: k alpha: 1.0 beta: 0.0 transA: false transB: false ]
+				ifFalse: [
+					LLVMMatrix primGemmF64C: viaPrimitive a: a b: b m: size n: size k: k alpha: 1.0 beta: 0.0 transA: false transB: false.
+					LLVMMatrix fallbackGemmF64C: viaFallback a: a b: b m: size n: size k: k alpha: 1.0 beta: 0.0 transA: false transB: false ].
+			1 to: size do: [ :col |
+				1 to: size do: [ :row |
+					| index magnitude difference |
+					index := (col - 1) * size + row.
+					magnitude := (1 to: k) inject: 0.0 into: [ :sum :p |
+						             sum + ((a at: (p - 1) * size + row) * (b at: (col - 1) * k + p)) abs ].
+					difference := ((viaPrimitive at: index) - (viaFallback at: index)) abs.
+					k <= 4
+						ifTrue: [ self assert: difference equals: 0.0 ]
+						ifFalse: [ self assert: difference <= (k * spec second * magnitude) ] ] ] ] ]
+]
+
 { #category : 'tests - adversarial gaps' }
 LLVMMatrixTest >> testInPlaceAliasingAcrossAllSizesGemmAndCompiledKernels [
 

@@ -4,6 +4,8 @@ I am a lightweight column-major dense matrix wrapper over Spur64 `Float32Array` 
 Element `(row, col)` (1-based: `1 <= row <= rows`, `1 <= col <= cols`) is stored at 1-based flat index `(col - 1) * rows + row`, matching `@llvm.matrix.column.major.load`, `@llvm.matrix.column.major.store`, BLAS, OpenGL, and Cairo.
 
 When `pharo-vm`'s built-in `'MatrixVM'` module is available, my operations dispatch directly to single-source `@llvm.matrix.*` native/WebAssembly SIMD primitives (`primitiveMat2x2/3x3/4x4Mul*`, `primitiveMat4x4Transpose*`, `primitiveMat4x4VecMul*`, `primitiveMatTranspose*`, `primitiveGemmF32/F64`) and otherwise fall back transparently to pure-Smalltalk IEEE-754 single/double precision arithmetic with identical validation semantics.
+
+The two ways validate alike, but the elements of a matrix product can differ in their last bits when 8 or more products are added up per element (`k >= 8`): the primitive adds them in groups of four inside a 4x4 tile, the fallback one after the other. Compare such results with a tolerance. `LLVMMatrixTest>>#testGemmFallbackDiffersOnlyInRounding` shows by how much.
 "
 Class {
 	#name : 'LLVMMatrix',
