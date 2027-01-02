@@ -294,6 +294,14 @@ LLVMCoroutinePictureTest >> testLongTextsDoNotOverlap [
 	self assert: widths last < widths first
 ]
 
+{ #category : 'tests - picture' }
+LLVMCoroutinePictureTest >> testMoreLanesThanColours [
+
+	| canvas |
+	canvas := self canvasOf: ((1 to: 10) collect: [ :i | 'task ' , i asString , ': runs' ]).
+	self assert: (self boxesIn: canvas) size equals: 10
+]
+
 { #category : 'tests - modules' }
 LLVMCoroutinePictureTest >> testPictureOfAProgram [
 
