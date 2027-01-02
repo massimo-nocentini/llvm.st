@@ -452,6 +452,15 @@ LLVMCoroutineIntrinsicsTest >> testCoroIdRetconOnce [
 	self assert: (function hasAttribute: 'presplitcoroutine')
 ]
 
+{ #category : 'tests - async' }
+LLVMCoroutineIntrinsicsTest >> testCoroPrepareAsync [
+
+	self assert: (builder coroPrepareAsync: 'f') type equals: LLVMType ptr.
+	self assertLast: '%prepared.0 = call ptr @llvm.coro.prepare.async(ptr @f)'.
+	self assertDeclared: 'declare ptr @llvm.coro.prepare.async(ptr)'.
+	self should: [ builder coroPrepareAsync: nil ] refuseWith: 'llvm.coro.prepare.async needs a function, got nil'
+]
+
 { #category : 'tests - returned continuation' }
 LLVMCoroutineIntrinsicsTest >> testCoroPrepareRetcon [
 

@@ -776,6 +776,14 @@ LLVMIRBuilder >> coroPrepare: aFunctionNameOrValue for: aName [
 		  name: 'prepared'
 ]
 
+{ #category : 'coroutines - async' }
+LLVMIRBuilder >> coroPrepareAsync: aFunctionNameOrValue [
+	"Emit `@llvm.coro.prepare.async`: the address of an async coroutine of this module, to call it with. The reason is the
+	same as for coroPrepareRetcon:."
+
+	^ self coroPrepare: aFunctionNameOrValue for: 'llvm.coro.prepare.async'
+]
+
 { #category : 'coroutines - returned continuation' }
 LLVMIRBuilder >> coroPrepareRetcon: aFunctionNameOrValue [
 	"Emit `@llvm.coro.prepare.retcon`: the address of a coroutine for callIndirect:returnType:paramTypes:args:, which
