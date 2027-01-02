@@ -943,7 +943,7 @@ LLVMAOTProfileExporter >> mergeNormalizedProfileEntry: normEntry defaultSourceTa
 	existing := byKey at: key ifAbsent: [ nil ].
 	existing
 		ifNotNil: [
-			| state prevTarget mergedTarget specsByKey |
+			| state prevTarget mergedTarget specsByKey genFastMath |
 			state := mergeStateByKey at: key.
 			prevTarget := (existing at: 'aot_target' ifAbsent: [ 'all' ]) asSymbol.
 			mergedTarget := self mergeTarget: prevTarget with: incomingTarget.
@@ -962,16 +962,21 @@ LLVMAOTProfileExporter >> mergeNormalizedProfileEntry: normEntry defaultSourceTa
 				key: #genUnroll
 				conflictKey: #genUnrollConflict.
 			inGenVec ifTrue: [ state at: #genVectorize put: true ].
+			"An entry without a specialization uses its method-level fast math for those types"
+			genFastMath := state at: #genFastMath ifAbsent: [ false ].
 			(state at: #fromImage) ifFalse: [
-				state
-					at: #genFastMath
-					put: ((state at: #genFastMath ifAbsent: [ false ]) and: [ inGenFastMath ]) ].
+				state at: #genFastMath put: (genFastMath and: [ inGenFastMath ]).
+				inGenFastMath ifFalse: [
+					| inSpecKeys |
+					inSpecKeys := inSpecs collect: [ :sp | self canonicalTypeKeyFor: (sp at: 'types') ].
+					(state at: #specsByKey) keysAndValuesDo: [ :specKey :specState |
+						(inSpecKeys includes: specKey) ifFalse: [ specState at: #fastMath put: false ] ] ] ].
 			inGenBranchless ifTrue: [ state at: #genBranchless put: true ].
 			self mergeKselSet: inKselSet intoState: state.
 
 			specsByKey := state at: #specsByKey.
 			inSpecs do: [ :sp |
-				| spTypes sigKey spSources spUnroll spVec spFastMath spBranchless specState effectiveSpFastMath |
+				| spTypes sigKey spSources spUnroll spVec spFastMath spBranchless specState |
 				spTypes := sp at: 'types'.
 				sigKey := self canonicalTypeKeyFor: spTypes.
 				spSources := sp at: 'sources' ifAbsent: [ inSources ].
@@ -983,9 +988,6 @@ LLVMAOTProfileExporter >> mergeNormalizedProfileEntry: normEntry defaultSourceTa
 				specState := specsByKey at: sigKey ifAbsent: [ nil ].
 				specState
 					ifNil: [
-						effectiveSpFastMath := (state at: #fromImage)
-							                       ifTrue: [ spFastMath and: [ state at: #genFastMath ifAbsent: [ false ] ] ]
-							                       ifFalse: [ spFastMath ].
 						specsByKey at: sigKey put: (Dictionary new
 								 at: #types put: spTypes copy;
 								 at: #sources put: spSources asSet;
@@ -993,7 +995,7 @@ LLVMAOTProfileExporter >> mergeNormalizedProfileEntry: normEntry defaultSourceTa
 								 at: #unroll put: spUnroll;
 								 at: #unrollConflict put: false;
 								 at: #vectorize put: spVec;
-								 at: #fastMath put: effectiveSpFastMath;
+								 at: #fastMath put: (spFastMath and: [ genFastMath ]);
 								 at: #branchless put: spBranchless;
 								 yourself) ]
 					ifNotNil: [

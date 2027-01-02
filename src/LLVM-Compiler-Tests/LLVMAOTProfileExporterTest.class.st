@@ -325,6 +325,44 @@ LLVMAOTProfileExporterTest >> testJSONExportEscapingSanitizeIdAndFileWrite [
 ]
 
 { #category : 'tests' }
+LLVMAOTProfileExporterTest >> testMergeDoesNotRelaxASpecializationThatTheOtherProfileLacks [
+	"An entry without a specialization uses its method-level fast math for those types. So a merge of a relaxed typed entry with a strict entry that has no specialization must give a strict specialization, in both orders."
+
+	| relaxed strict merged |
+	relaxed := self makeSyntheticProfileJSONWithEntries: {
+			           (self
+				            makeSyntheticProfileEntryNamed: 'FastMerge>>#relaxed:'
+				            bytecodes: #( 64 81 96 92 )
+				            args: 1
+				            temps: 1
+				            literals: 2
+				            extra: (Dictionary new
+						             at: 'aot_fast_math' put: true;
+						             at: 'specializations' put: { (Dictionary new
+								              at: 'types' put: (Dictionary new at: '0' put: 'SmallFloat64'; yourself);
+								              at: 'fastMath' put: true;
+								              yourself) };
+						             yourself)) }.
+	strict := self makeSyntheticProfileJSONWithEntries: {
+			          (self
+				           makeSyntheticProfileEntryNamed: 'FastMerge>>#strict:'
+				           bytecodes: #( 64 81 96 92 )
+				           args: 1
+				           temps: 1
+				           literals: 2
+				           extra: nil) }.
+	merged := { { relaxed. strict }. { strict. relaxed }. { relaxed. relaxed } } collect: [ :profiles |
+		          (LLVMAOTProfileExporter mergeProfileJSONStrings: profiles) entries first ].
+	self
+		assert: (merged collect: [ :entry | entry at: 'aot_fast_math' ifAbsent: [ false ] ])
+		equals: #( false false true ).
+	self
+		assert: (merged collect: [ :entry |
+				 (entry at: 'specializations') first at: 'fastMath' ifAbsent: [ false ] ])
+		equals: #( false false true )
+]
+
+{ #category : 'tests' }
 LLVMAOTProfileExporterTest >> testSkippedIneligibleAndMalformedMethodsRecorded [
 	"Methods with unsupported opcodes (storeIntoLiteralVariable) or malformed <llvmAot:> pragmas compiled while plugin was uninstalled are recorded in skipped"
 
