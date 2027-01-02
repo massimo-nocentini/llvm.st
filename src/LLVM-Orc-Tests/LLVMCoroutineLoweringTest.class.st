@@ -289,6 +289,20 @@ LLVMCoroutineLoweringTest >> testAsyncCoroutineRuns [
 	self assertOutput: '1 5 parked 12 finish'
 ]
 
+{ #category : 'tests - async' }
+LLVMCoroutineLoweringTest >> testAsyncSizeReplaceCopiesTheFinalSize [
+
+	| first second lowered size |
+	first := module addAsyncFunctionPointerNamed: 'first' for: 'main' contextSize: 16.
+	second := module addAsyncFunctionPointerNamed: 'second' for: 'main' contextSize: 48.
+	self defineMain: [ :b | b coroAsyncSizeReplace: first from: second ].
+	lowered := self lower: module printIR.
+	size := [ :name |
+	        (lowered lines detect: [ :each | each beginsWith: '@' , name , ' = ' ]) substrings: ' ' ].
+	self assert: ((size value: 'first') last: 3) equals: #( 'i32' '48' '}>' ).
+	self assert: ((size value: 'second') last: 3) equals: #( 'i32' '48' '}>' )
+]
+
 { #category : 'tests - switched-resume' }
 LLVMCoroutineLoweringTest >> testAwaitSuspendVoidAndBool [
 
