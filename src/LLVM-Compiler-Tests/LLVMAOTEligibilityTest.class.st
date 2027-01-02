@@ -92,6 +92,23 @@ LLVMAOTEligibilityTest >> testContentHashIgnoresTheSignBitOfTheHeader [
 ]
 
 { #category : 'tests' }
+LLVMAOTEligibilityTest >> testDerivedProfileFieldsComeFromTheHeaderOop [
+
+	| method |
+	method := Integer >> #gcd:.
+	self
+		assert: (LLVMAOTEligibility
+				 derivedFieldsForHeaderOop: (LLVMAOTEligibility headerOopForMethod: method)
+				 bytecodeSize: 17)
+		equals: {
+				('num_args' -> method numArgs).
+				('num_temps' -> method numTemps).
+				('num_literals' -> method numLiterals).
+				('bc_start' -> (method initialPC + 7)).
+				('bc_len' -> 17) }
+]
+
+{ #category : 'tests' }
 LLVMAOTEligibilityTest >> testKeyOfAMethodIsItsHeaderOopAndBytecodes [
 	"The header oop is the tagged method header with the sign bit that the VM sets, also on an image whose headers have no sign bit"
 

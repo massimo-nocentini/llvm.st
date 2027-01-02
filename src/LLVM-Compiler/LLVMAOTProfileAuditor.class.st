@@ -470,6 +470,20 @@ LLVMAOTProfileAuditor >> canonicalSpecSortKeyFor: aNormSpec [
 ]
 
 { #category : 'private' }
+LLVMAOTProfileAuditor >> checkDerivedFieldsOf: profEntry headerInt: headerInt bytecodeSize: aSize reasons: reasons [
+	"The derived fields are optional, but must match the key when they are there"
+
+	(LLVMAOTEligibility derivedFieldsForHeaderOop: headerInt bytecodeSize: aSize) do: [ :pair |
+		(profEntry includesKey: pair key) ifTrue: [
+			| actual |
+			actual := profEntry at: pair key.
+			(actual isInteger and: [ actual = pair value ]) ifFalse: [
+				reasons add:
+					pair key , ' mismatch (expected ' , pair value asString
+					, ', profile has ' , actual printString , ')' ] ] ]
+]
+
+{ #category : 'private' }
 LLVMAOTProfileAuditor >> compareCuratedBytecodes: aByteArray withProfileEntry: profEntry headerInt: headerInt knownSendLiterals: liveKsels [
 	"Verify hash, derived header/bytecode fields, aot_target = 'all', and unified known_send_literals subset validity for a matched curated profile entry"
 
@@ -487,19 +501,11 @@ LLVMAOTProfileAuditor >> compareCuratedBytecodes: aByteArray withProfileEntry: p
 			, profHash printString , ')' ].
 
 	numLits := (headerInt bitShift: -3) bitAnd: 16r7FFF.
-	{
-		('num_args' -> ((headerInt bitShift: -27) bitAnd: 16rF)).
-		('num_temps' -> ((headerInt bitShift: -21) bitAnd: 16r3F)).
-		('num_literals' -> numLits).
-		('bc_start' -> ((headerInt bitAnd: 16r3FFF8) + 16)).
-		('bc_len' -> aByteArray size) } do: [ :pair |
-		(profEntry includesKey: pair key) ifTrue: [
-			| actual |
-			actual := profEntry at: pair key.
-			(actual isInteger and: [ actual = pair value ]) ifFalse: [
-				reasons add:
-					pair key , ' mismatch (expected ' , pair value asString
-					, ', profile has ' , actual printString , ')' ] ] ].
+	self
+		checkDerivedFieldsOf: profEntry
+		headerInt: headerInt
+		bytecodeSize: aByteArray size
+		reasons: reasons.
 
 	profTarget := self normalizedAotTargetFor: profEntry.
 	profTarget = 'all' ifFalse: [
@@ -536,19 +542,11 @@ LLVMAOTProfileAuditor >> compareExportedEntry: expEntry withProfileEntry: profEn
 				, profHash printString , ')' ].
 
 	numLits := (headerInt bitShift: -3) bitAnd: 16r7FFF.
-	{
-		('num_args' -> ((headerInt bitShift: -27) bitAnd: 16rF)).
-		('num_temps' -> ((headerInt bitShift: -21) bitAnd: 16r3F)).
-		('num_literals' -> numLits).
-		('bc_start' -> ((headerInt bitAnd: 16r3FFF8) + 16)).
-		('bc_len' -> (expEntry at: 'bytecodes') size) } do: [ :pair |
-		(profEntry includesKey: pair key) ifTrue: [
-			| actual |
-			actual := profEntry at: pair key.
-			(actual isInteger and: [ actual = pair value ]) ifFalse: [
-				reasons add:
-					pair key , ' mismatch (expected ' , pair value asString
-					, ', profile has ' , actual printString , ')' ] ] ].
+	self
+		checkDerivedFieldsOf: profEntry
+		headerInt: headerInt
+		bytecodeSize: (expEntry at: 'bytecodes') size
+		reasons: reasons.
 
 	expTarget := self normalizedAotTargetFor: expEntry.
 	profTarget := self normalizedAotTargetFor: profEntry.

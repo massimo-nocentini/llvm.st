@@ -1327,7 +1327,7 @@ LLVMAOTProfileExporter >> typeMap: aTypes sortsBefore: bTypes [
 LLVMAOTProfileExporter >> validateAndNormalizeProfileEntry: rawEntry ifInvalid: invalidBlock [
 	"Validate and normalize a parsed profile JSON method entry against its header_oop and bytecodes (matching the former lower_pass3_aot.py>>validate_profile_entry_schema and the former Python reference). Answer a normalized Dictionary, or the value of invalidBlock with a diagnostic string."
 
-	| rawHeader headerOop rawBC bc expArgs expTemps expLits expBcStart expBcLen expHashInt expHashHex expHeaderHex aotTarget aotUnroll aotVec aotFastMath aotBranchless normSpecs normKsels eligReport norm name rawSources rawAliases |
+	| rawHeader headerOop rawBC bc derivedFields expArgs expLits expHashInt expHashHex expHeaderHex aotTarget aotUnroll aotVec aotFastMath aotBranchless normSpecs normKsels eligReport norm name rawSources rawAliases |
 	rawEntry isDictionary ifFalse: [ ^ invalidBlock value: 'profile entry must be an object' ].
 
 	rawHeader := rawEntry at: 'header_oop' ifAbsent: [
@@ -1353,21 +1353,16 @@ LLVMAOTProfileExporter >> validateAndNormalizeProfileEntry: rawEntry ifInvalid: 
 			^ invalidBlock value: 'bytecode value outside 0..255: ' , b printString ].
 		bc at: i put: b ].
 
-	expArgs := (headerOop bitShift: -27) bitAnd: 16rF.
-	expTemps := (headerOop bitShift: -21) bitAnd: 16r3F.
-	expLits := (headerOop bitShift: -3) bitAnd: 16r7FFF.
-	expBcStart := (headerOop bitAnd: 16r3FFF8) + 16.
-	expBcLen := bc size.
+	derivedFields := LLVMAOTEligibility
+		                 derivedFieldsForHeaderOop: headerOop
+		                 bytecodeSize: bc size.
+	expArgs := (derivedFields at: 1) value.
+	expLits := (derivedFields at: 3) value.
 	expHashInt := LLVMAOTEligibility fnv1a64ForHeaderOop: headerOop bytecodes: bc.
 	expHashHex := LLVMAOTEligibility hex64: expHashInt.
 	expHeaderHex := LLVMAOTEligibility hex64: headerOop.
 
-	{
-		('num_args' -> expArgs).
-		('num_temps' -> expTemps).
-		('num_literals' -> expLits).
-		('bc_start' -> expBcStart).
-		('bc_len' -> expBcLen) } do: [ :pair |
+	derivedFields do: [ :pair |
 		(rawEntry includesKey: pair key) ifTrue: [
 			| got |
 			got := rawEntry at: pair key.
@@ -1474,14 +1469,10 @@ LLVMAOTProfileExporter >> validateAndNormalizeProfileEntry: rawEntry ifInvalid: 
 	norm := Dictionary new
 		        at: 'name' put: name;
 		        at: 'header_oop' put: expHeaderHex;
-		        at: 'num_args' put: expArgs;
-		        at: 'num_temps' put: expTemps;
-		        at: 'num_literals' put: expLits;
-		        at: 'bc_start' put: expBcStart;
-		        at: 'bc_len' put: expBcLen;
 		        at: 'fnv1a_64' put: expHashHex;
 		        at: 'bytecodes' put: bc;
 		        yourself.
+	derivedFields do: [ :pair | norm at: pair key put: pair value ].
 
 	rawSources := rawEntry at: 'sources' ifAbsent: [ nil ].
 	(rawSources isCollection and: [

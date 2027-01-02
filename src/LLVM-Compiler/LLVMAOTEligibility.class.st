@@ -60,6 +60,18 @@ LLVMAOTEligibility class >> checkBytecodes: aByteArray [
 		  yourself
 ]
 
+{ #category : 'profile key' }
+LLVMAOTEligibility class >> derivedFieldsForHeaderOop: headerOop bytecodeSize: aSize [
+	"Answer the fields of a profile entry that follow from its key, as associations. bc_start is relative to the object header, in bytes."
+
+	^ {
+		  ('num_args' -> ((headerOop bitShift: -27) bitAnd: 16rF)).
+		  ('num_temps' -> ((headerOop bitShift: -21) bitAnd: 16r3F)).
+		  ('num_literals' -> ((headerOop bitShift: -3) bitAnd: 16r7FFF)).
+		  ('bc_start' -> ((headerOop bitAnd: 16r3FFF8) + 16)).
+		  ('bc_len' -> aSize) }
+]
+
 { #category : 'constants' }
 LLVMAOTEligibility class >> fnv1a64ForHeaderOop: headerOop bytecodes: aByteArray [
 	"Exact 64-bit FNV-1a key used by pharo-vm Pass 3 AOT"
