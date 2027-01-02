@@ -140,13 +140,13 @@ LLVMCoroutineIntrinsicsTest >> setUp [
 
 { #category : 'helpers' }
 LLVMCoroutineIntrinsicsTest >> should: aBlock refuseWith: aString [
-	"The error names the problem, and nothing is emitted."
+	"The error names the problem, and the module stays as it was: no instruction, no declaration and no attribute."
 
-	| count message |
-	count := builder currentBlock instructions size.
+	| before message |
+	before := module printIR.
 	message := [ aBlock value. 'no error' ] on: Error do: [ :error | error return: error messageText asString ].
 	self assert: (message includesSubstring: aString) description: [ 'Expected an error with "' , aString , '", got: ' , message ].
-	self assert: builder currentBlock instructions size equals: count
+	self assert: module printIR equals: before
 ]
 
 { #category : 'tests - types' }
