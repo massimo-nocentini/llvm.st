@@ -169,6 +169,17 @@ LLVMValue class >> i8: anInteger [
 ]
 
 { #category : 'constants' }
+LLVMValue class >> noneToken [
+
+	^ self new
+		  initializeKind: #constant
+		  name: 'none'
+		  type: LLVMType token
+		  constantValue: nil;
+		  yourself
+]
+
+{ #category : 'constants' }
 LLVMValue class >> nullPtr [
 
 	^ self new

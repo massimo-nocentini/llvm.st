@@ -28,6 +28,7 @@ Class {
 		'LabelType',
 		'MetadataType',
 		'PtrType',
+		'TokenType',
 		'VoidType'
 	],
 	#category : 'LLVM-IR',
@@ -198,6 +199,18 @@ LLVMType class >> struct: aFieldTypesArray [
 	^ self new
 		  initializeStruct: aFieldTypesArray;
 		  yourself
+]
+
+{ #category : 'primitives' }
+LLVMType class >> token [
+	"The type of the values that tie intrinsic calls together. They cannot be stored, passed on or joined by a phi."
+
+	^ TokenType ifNil: [
+		  TokenType := self new
+			               initializePrimitive: #token
+			               bitWidth: 0
+			               irString: 'token';
+			               yourself ]
 ]
 
 { #category : 'instance creation' }
@@ -401,6 +414,12 @@ LLVMType >> isPointer [
 LLVMType >> isStruct [
 
 	^ kind == #struct
+]
+
+{ #category : 'testing' }
+LLVMType >> isToken [
+
+	^ kind == #token
 ]
 
 { #category : 'testing' }
