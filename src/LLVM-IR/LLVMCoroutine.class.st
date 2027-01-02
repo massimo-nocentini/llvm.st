@@ -331,6 +331,7 @@ LLVMCoroutine >> switch: stateValue resume: aBlock [
 LLVMCoroutine >> yield: aValue [
 	"Store the value into the promise, where the caller finds it, and suspend."
 
+	promise ifNil: [ self error: 'A coroutine without a promise cannot yield: send promise:align: before it begins' ].
 	builder store: aValue to: promise align: promiseAlign.
 	self suspend
 ]

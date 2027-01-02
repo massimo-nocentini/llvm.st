@@ -727,6 +727,16 @@ LLVMCoroutineIntrinsicsTest >> testHelperRefusesAPromiseThatMallocCannotAlign [
 ]
 
 { #category : 'tests - helper' }
+LLVMCoroutineIntrinsicsTest >> testHelperRefusesAYieldWithoutPromise [
+
+	| coroutine |
+	coroutine := self beginCoroutine.
+	self
+		should: [ coroutine yield: (function argumentAt: 2) ]
+		refuseWith: 'A coroutine without a promise cannot yield: send promise:align: before it begins'
+]
+
+{ #category : 'tests - helper' }
 LLVMCoroutineIntrinsicsTest >> testHelperRefusesOtherResults [
 
 	function := module defineFunction: 'g' returnType: LLVMType i32 paramTypes: {  } paramNames: {  }.
