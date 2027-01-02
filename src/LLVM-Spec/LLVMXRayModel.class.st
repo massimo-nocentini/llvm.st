@@ -195,7 +195,7 @@ LLVMXRayModel >> diagnosticsRows [
 				'ORC Runtime'.
 				'Slot Flags'.
 				inst flags printString
-				, (((inst flags bitAnd: 4) ~= 0) ifTrue: [ ' (SPECULATIVE)' ] ifFalse: [ '' ]) }.
+				, (inst flagsLabel ifNotEmpty: [ :label | ' (' , label , ')' ]) }.
 		rows add: { 'ORC Runtime'. 'Live Hits'. ([ inst hits printString ] on: Error do: [ '-' ]) } ].
 
 	picProfile ifNotNil: [

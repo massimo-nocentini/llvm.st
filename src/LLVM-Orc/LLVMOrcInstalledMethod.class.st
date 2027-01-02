@@ -132,6 +132,29 @@ LLVMOrcInstalledMethod >> installedAotEpoch: anInteger [
 ]
 
 { #category : 'testing' }
+LLVMOrcInstalledMethod >> flagsLabel [
+	"Answer the names of the flags that say when the code stops being valid, or an empty String."
+
+	^ ' ' join: (Array streamContents: [ :s |
+			   self isSpeculative ifTrue: [ s nextPut: 'SPECULATIVE' ].
+			   self isLiteralKeyed ifTrue: [ s nextPut: 'LIT_KEYED' ] ])
+]
+
+{ #category : 'testing' }
+LLVMOrcInstalledMethod >> isLiteralKeyed [
+	"LLVMIR_AOT_FLAG_LIT_KEYED"
+
+	^ ((flags ifNil: [ 0 ]) bitAnd: 32) ~= 0
+]
+
+{ #category : 'testing' }
+LLVMOrcInstalledMethod >> isSpeculative [
+	"LLVMIR_AOT_FLAG_SPECULATIVE"
+
+	^ ((flags ifNil: [ 0 ]) bitAnd: 16) ~= 0
+]
+
+{ #category : 'testing' }
 LLVMOrcInstalledMethod >> isEpochBound [
 	"Answer true when my VM slot carries LLVMIR_AOT_FLAG_SPECULATIVE (16) or LLVMIR_AOT_FLAG_LIT_KEYED (32) and can therefore expire on g_aot_epoch or g_become_epoch advances."
 

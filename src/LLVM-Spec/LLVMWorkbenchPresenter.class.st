@@ -345,7 +345,7 @@ LLVMWorkbenchPresenter >> initializeCachePresenters [
 				                    title: 'Flags'
 				                    evaluated: [ :inst |
 					                    inst flags printString
-					                    , (((inst flags bitAnd: 4) ~= 0) ifTrue: [ ' SPEC' ] ifFalse: [ '' ]) ])
+					                    , (inst isSpeculative ifTrue: [ ' SPEC' ] ifFalse: [ '' ]) ])
 				                   width: 78);
 		                  addColumn: ((SpStringTableColumn
 				                    title: 'Hits'

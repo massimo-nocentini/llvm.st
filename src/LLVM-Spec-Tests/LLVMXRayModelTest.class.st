@@ -122,3 +122,29 @@ LLVMXRayModelTest >> testPragmaAnnotatedAnonymousMethodSurfacesHints [
 	self assert: (rows anySatisfy: [ :r |
 			 r second = '<llvm*> Pragmas' and: [ r third includesSubstring: 'llvmAot' ] ])
 ]
+
+{ #category : 'tests' }
+LLVMXRayModelTest >> testSlotFlagsNameOnlySpeculativeAndLiteralKeyedCode [
+
+	| engine wasEnabled installed label row |
+	label := [ :flags | (LLVMOrcInstalledMethod new flags: flags) flagsLabel ].
+	#( 0 4 7 15 44 ) do: [ :flags |
+		self deny: ((label value: flags) includesSubstring: 'SPECULATIVE') ].
+	self assert: (label value: 4) equals: ''.
+	self assert: (label value: 23) equals: 'SPECULATIVE'.
+	self assert: (label value: 44) equals: 'LIT_KEYED'.
+	self assert: (label value: 48) equals: 'SPECULATIVE LIT_KEYED'.
+
+	engine := LLVMOrcEngine default.
+	engine isAvailable ifFalse: [ ^ self ].
+	wasEnabled := engine isEnabled.
+	engine enable.
+	[
+	installed := engine compileAndInstall: Object >> #printString.
+	row := (LLVMXRayModel forMethod: Object >> #printString) diagnosticsRows detect: [ :r |
+		       r second = 'Slot Flags' ].
+	self assert: ((row third includesSubstring: 'SPECULATIVE') = installed isSpeculative).
+	self assert: (row third beginsWith: installed flags printString) ] ensure: [
+		installed ifNotNil: [ engine retireCodeUnit: installed unit ].
+		engine enable: wasEnabled ]
+]
