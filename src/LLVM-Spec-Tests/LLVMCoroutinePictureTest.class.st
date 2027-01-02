@@ -176,6 +176,17 @@ LLVMCoroutinePictureTest >> testInspectorShowsTheCoroutines [
 	self assert: presenter canvas controllerInteraction notNil
 ]
 
+{ #category : 'tests - inspector' }
+LLVMCoroutinePictureTest >> testInspectorShowsTheIR [
+
+	| module presenter |
+	module := self numbersProgram.
+	presenter := module inspectionLLVMIR: SpPresenter new.
+	self assert: presenter text asString equals: module printIR.
+	self assert: (presenter text attributesAt: 1) equals: ((LLVMIRTextStyler style: module printIR) attributesAt: 1).
+	self deny: presenter isEditable
+]
+
 { #category : 'tests - picture' }
 LLVMCoroutinePictureTest >> testLanesAreVisible [
 	"A line under the name of each lane, from there to the last event, in a colour of its own."

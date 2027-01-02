@@ -36,3 +36,12 @@ LLVMModule >> inspectionCoroutinesContext: aContext [
 	aContext active: ((self functions anySatisfy: [ :each | each name = 'main' ]) and: [
 			 self functions anySatisfy: [ :each | each hasAttribute: 'presplitcoroutine' ] ])
 ]
+
+{ #category : '*LLVM-Spec' }
+LLVMModule >> inspectionLLVMIR: aBuilder [
+
+	<inspectorPresentationOrder: 20 title: 'LLVM IR'>
+	^ (LLVMIRTextStyler newIRCodePresenterOn: aBuilder)
+		  text: (LLVMIRTextStyler style: self printIR);
+		  yourself
+]
