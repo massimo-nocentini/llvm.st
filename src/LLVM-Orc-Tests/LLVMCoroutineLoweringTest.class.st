@@ -721,6 +721,23 @@ LLVMCoroutineLoweringTest >> testOnlyDestroyWhenComplete [
 ]
 
 { #category : 'tests - patterns' }
+LLVMCoroutineLoweringTest >> testPatternAsyncAwait [
+
+	self assertProgram: LLVMCoroutinePatterns asyncAwait prints: #(
+		'main: open the page'
+		'page: await 1'
+		'fetch: ask for 1'
+		'main: answer 10'
+		'fetch: return 10'
+		'page: await 2'
+		'fetch: ask for 2'
+		'main: answer 20'
+		'fetch: return 20'
+		'page: return 30'
+		'main: got 30' )
+]
+
+{ #category : 'tests - patterns' }
 LLVMCoroutineLoweringTest >> testPatternCooperativeScheduler [
 
 	self assertProgram: LLVMCoroutinePatterns cooperativeScheduler prints: #(
