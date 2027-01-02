@@ -551,6 +551,50 @@ LLVMPass2StencilCompilerTest >> testCompileCanonicalFileToWritesOnlyWhenChangedA
 ]
 
 { #category : 'tests' }
+LLVMPass2StencilCompilerTest >> testFastComparesDropTheirOperandsOnlyWhenTheyFinish [
+	"A fast compare that finishes takes both operands off the stack; its cold exit must find them where they were."
+
+	#( 0 1 ) do: [ :inTos |
+		#( 'push' 'jfalse' 'jtrue' ) do: [ :mode |
+			| stencils |
+			stencils := OrderedCollection with: (LLVMPass2CmpAndReturnStencils
+					             emitFastEqStencilNamed: 'c'
+					             callingConvention: 'ghccc '
+					             inTos: inTos
+					             mode: mode
+					             negate: false).
+			stencils add: (mode = 'push'
+					 ifTrue: [
+						 LLVMPass2CmpAndReturnStencils
+							 emitFastOrdPushStencilNamed: 'c'
+							 callingConvention: 'ghccc '
+							 inTos: inTos
+							 icmpPred: 'slt' ]
+					 ifFalse: [
+						 LLVMPass2CmpAndReturnStencils
+							 emitFastOrdCmpStencilNamed: 'c'
+							 callingConvention: 'ghccc '
+							 inTos: inTos
+							 icmpPred: 'slt' ]).
+			stencils do: [ :ir |
+				| exits cold |
+				exits := ir lines select: [ :line | line includesSubstring: 'musttail call ' ].
+				cold := exits select: [ :line | line includesSubstring: '@__vm_hole_cold(' ].
+				self assert: cold size equals: 1.
+				self assert: (cold first includesSubstring: '(ptr %vm, ptr %ip, ptr %sp, ptr %fp, i64 '
+						 , (inTos = 1
+								  ifTrue: [ '%tos' ]
+								  ifFalse: [ 'poison' ]) , ',').
+				self assert: exits size equals: (mode = 'push'
+						 ifTrue: [ 2 ]
+						 ifFalse: [ 3 ]).
+				(exits copyWithout: cold first) do: [ :line |
+					self assert: (line includesSubstring: '(ptr %vm, ptr %ip, ptr %nsp, ptr %fp, ') ].
+				self assert: (ir includesSubstring:
+						 '  %nsp = getelementptr inbounds i64, ptr %sp, i64 ' , (2 - inTos) printString , String lf) ] ] ]
+]
+
+{ #category : 'tests' }
 LLVMPass2StencilCompilerTest >> testFixedSlotFixedFpOffFixedNargsOptions [
 
 	| ir ivar0 ivar15 fpP16 fpM48 fpAny addOne subOne subTwo retNa0 retNa2 retNan retRcvrS1 |

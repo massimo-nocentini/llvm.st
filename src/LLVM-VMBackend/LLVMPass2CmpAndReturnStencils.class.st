@@ -398,40 +398,28 @@ LLVMPass2CmpAndReturnStencils class >> emitExactDoubleFromSmallInteger: oop pref
 LLVMPass2CmpAndReturnStencils class >> emitFastEqStencilNamed: stencilName callingConvention: ccStr inTos: inTos mode: mode negate: negateBoolean [
 	"Ultra-lean SmallInt-only hot stencil for send_eq/ne and fused eq/ne + jfalse/jtrue."
 
-	| bLines aV dropN coldTos cmpP pred |
-	bLines := OrderedCollection new: 30.
-	bLines add:
-		'define dso_local ' , ccStr , 'i64 @stencil_' , stencilName
-		, '(ptr %vm, ptr %ip, ptr %sp, ptr %fp, i64 %tos, i64 %method) nounwind {'.
-	inTos = 1
-		ifTrue: [
-			bLines add: '  %r = load i64, ptr %sp, align 8'.
-			aV := '%tos'.
-			dropN := 1.
-			coldTos := '%tos' ]
-		ifFalse: [
+	| equal unequal |
+	equal := negateBoolean
+		         ifTrue: [ 'ne' ]
+		         ifFalse: [ 'eq' ].
+	unequal := negateBoolean
+		           ifTrue: [ 'eq' ]
+		           ifFalse: [ 'ne' ].
+	mode = 'push' ifFalse: [
+		^ self
+			  emitFastOrdCmpStencilNamed: stencilName
+			  callingConvention: ccStr
+			  inTos: inTos
+			  icmpPred: (mode = 'jfalse'
+					   ifTrue: [ unequal ]
+					   ifFalse: [ equal ]) ].
+	^ self
+		  emitFastStencilNamed: stencilName
+		  callingConvention: ccStr
+		  inTos: inTos
+		  smallIntegers: [ :bLines :argument :dropCount |
 			bLines
-				add: '  %a = load i64, ptr %sp, align 8';
-				add: '  %p_r = getelementptr inbounds i64, ptr %sp, i64 1';
-				add: '  %r = load i64, ptr %p_r, align 8'.
-			aV := '%a'.
-			dropN := 2.
-			coldTos := 'poison' ].
-
-	bLines
-		add: '  %both = and i64 %r, ' , aV;
-		add: '  %smi = and i64 %both, 1';
-		add: '  %ok = icmp ne i64 %smi, 0';
-		add: '  br i1 %ok, label %fast, label %cold, !prof !0';
-		add: 'fast:'.
-
-	mode = 'push'
-		ifTrue: [
-			cmpP := negateBoolean
-				        ifTrue: [ 'ne' ]
-				        ifFalse: [ 'eq' ].
-			bLines
-				add: '  %eq = icmp ' , cmpP , ' i64 %r, ' , aV;
+				add: '  %eq = icmp ' , equal , ' i64 %r, ' , argument;
 				add: '  %p_t = getelementptr inbounds i8, ptr %vm, i64 '
 					, LLVMHotStateOffsets offTrue printString;
 				add: '  %tv = load i64, ptr %p_t, align 8';
@@ -439,23 +427,24 @@ LLVMPass2CmpAndReturnStencils class >> emitFastEqStencilNamed: stencilName calli
 					, LLVMHotStateOffsets offFalse printString;
 				add: '  %fv = load i64, ptr %p_f, align 8';
 				add: '  %bv = select i1 %eq, i64 %tv, i64 %fv';
-				add: '  %nsp = getelementptr inbounds i64, ptr %sp, i64 ' , dropN printString;
+				add: '  %nsp = getelementptr inbounds i64, ptr %sp, i64 ' , dropCount printString;
 				add: '  %rf = musttail call ' , ccStr
 					, 'i64 @__vm_hole_fallthrough(ptr %vm, ptr %ip, ptr %nsp, ptr %fp, i64 %bv, i64 %method)';
 				add: '  ret i64 %rf' ]
-		ifFalse: [
-			negateBoolean
-				ifTrue: [
-					pred := mode = 'jfalse'
-						        ifTrue: [ 'eq' ]
-						        ifFalse: [ 'ne' ] ]
-				ifFalse: [
-					pred := mode = 'jfalse'
-						        ifTrue: [ 'ne' ]
-						        ifFalse: [ 'eq' ] ].
+]
+
+{ #category : 'emitting' }
+LLVMPass2CmpAndReturnStencils class >> emitFastOrdCmpStencilNamed: stencilName callingConvention: ccStr inTos: inTos icmpPred: icmpPred [
+	"Ultra-lean SmallInt-only hot stencil for fused <, >, <=, >= + jfalse/jtrue."
+
+	^ self
+		  emitFastStencilNamed: stencilName
+		  callingConvention: ccStr
+		  inTos: inTos
+		  smallIntegers: [ :bLines :argument :dropCount |
 			bLines
-				add: '  %take = icmp ' , pred , ' i64 %r, ' , aV;
-				add: '  %nsp = getelementptr inbounds i64, ptr %sp, i64 ' , dropN printString;
+				add: '  %take = icmp ' , icmpPred , ' i64 %r, ' , argument;
+				add: '  %nsp = getelementptr inbounds i64, ptr %sp, i64 ' , dropCount printString;
 				add: '  br i1 %take, label %do_jmp, label %do_fall';
 				add: 'do_jmp:';
 				add: '  %rjt = musttail call ' , ccStr
@@ -464,72 +453,30 @@ LLVMPass2CmpAndReturnStencils class >> emitFastEqStencilNamed: stencilName calli
 				add: 'do_fall:';
 				add: '  %rft = musttail call ' , ccStr
 					, 'i64 @__vm_hole_fallthrough(ptr %vm, ptr %ip, ptr %nsp, ptr %fp, i64 poison, i64 %method)';
-				add: '  ret i64 %rft' ].
-
-	bLines
-		add: 'cold:';
-		add: '  %rc = musttail call ' , ccStr
-			, 'i64 @__vm_hole_cold(ptr %vm, ptr %ip, ptr %sp, ptr %fp, i64 '
-			, coldTos , ', i64 %method)';
-		add: '  ret i64 %rc';
-		add: '}'.
-	^ String lf join: bLines
-]
-
-{ #category : 'emitting' }
-LLVMPass2CmpAndReturnStencils class >> emitFastOrdCmpStencilNamed: stencilName callingConvention: ccStr inTos: inTos icmpPred: icmpPred [
-	"Ultra-lean SmallInt-only hot stencil for fused <, >, <=, >= + jfalse/jtrue."
-
-	| bLines aV dropN coldTos |
-	bLines := OrderedCollection new: 25.
-	bLines add:
-		'define dso_local ' , ccStr , 'i64 @stencil_' , stencilName
-		, '(ptr %vm, ptr %ip, ptr %sp, ptr %fp, i64 %tos, i64 %method) nounwind {'.
-	inTos = 1
-		ifTrue: [
-			bLines add: '  %r = load i64, ptr %sp, align 8'.
-			aV := '%tos'.
-			dropN := 1.
-			coldTos := '%tos' ]
-		ifFalse: [
-			bLines
-				add: '  %a = load i64, ptr %sp, align 8';
-				add: '  %p_r = getelementptr inbounds i64, ptr %sp, i64 1';
-				add: '  %r = load i64, ptr %p_r, align 8'.
-			aV := '%a'.
-			dropN := 2.
-			coldTos := 'poison' ].
-	bLines
-		add: '  %both = and i64 %r, ' , aV;
-		add: '  %smi = and i64 %both, 1';
-		add: '  %ok = icmp ne i64 %smi, 0';
-		add: '  br i1 %ok, label %fast, label %cold, !prof !0';
-		add: 'fast:';
-		add: '  %take = icmp ' , icmpPred , ' i64 %r, ' , aV;
-		add: '  %nsp = getelementptr inbounds i64, ptr %sp, i64 ' , dropN printString;
-		add: '  br i1 %take, label %do_jmp, label %do_fall';
-		add: 'do_jmp:';
-		add: '  %rjt = musttail call ' , ccStr
-			, 'i64 @__vm_hole_target(ptr %vm, ptr %ip, ptr %nsp, ptr %fp, i64 poison, i64 %method)';
-		add: '  ret i64 %rjt';
-		add: 'do_fall:';
-		add: '  %rft = musttail call ' , ccStr
-			, 'i64 @__vm_hole_fallthrough(ptr %vm, ptr %ip, ptr %nsp, ptr %fp, i64 poison, i64 %method)';
-		add: '  ret i64 %rft';
-		add: 'cold:';
-		add: '  %rc = musttail call ' , ccStr
-			, 'i64 @__vm_hole_cold(ptr %vm, ptr %ip, ptr %sp, ptr %fp, i64 '
-			, coldTos , ', i64 %method)';
-		add: '  ret i64 %rc';
-		add: '}'.
-	^ String lf join: bLines
+				add: '  ret i64 %rft' ]
 ]
 
 { #category : 'emitting' }
 LLVMPass2CmpAndReturnStencils class >> emitFastOrdPushStencilNamed: stencilName callingConvention: ccStr inTos: inTos icmpPred: icmpPred [
 	"Ultra-lean SmallInt-only hot stencil for <, >, <=, >= that pushes the Boolean."
 
-	| bLines aV dropN coldTos |
+	^ self
+		  emitFastStencilNamed: stencilName
+		  callingConvention: ccStr
+		  inTos: inTos
+		  smallIntegers: [ :bLines :argument :dropCount |
+			  bLines
+				add: '  %res = icmp ' , icmpPred , ' i64 %r, ' , argument;
+				add: '  %nsp = getelementptr inbounds i64, ptr %sp, i64 ' , dropCount printString.
+			self emitPushBoolean: '%res' callingConvention: ccStr into: bLines ]
+]
+
+{ #category : 'private' }
+LLVMPass2CmpAndReturnStencils class >> emitFastStencilNamed: stencilName callingConvention: ccStr inTos: inTos smallIntegers: fastBlock [
+	"Load receiver %r and argument, run the code of fastBlock on two SmallIntegers and leave the rest to the cold stencil.
+	 fastBlock takes the lines, the name of the argument and the number of slots to drop."
+
+	| bLines argument dropCount coldTos |
 	bLines := OrderedCollection new: 25.
 	bLines add:
 		'define dso_local ' , ccStr , 'i64 @stencil_' , stencilName
@@ -537,26 +484,24 @@ LLVMPass2CmpAndReturnStencils class >> emitFastOrdPushStencilNamed: stencilName 
 	inTos = 1
 		ifTrue: [
 			bLines add: '  %r = load i64, ptr %sp, align 8'.
-			aV := '%tos'.
-			dropN := 1.
+			argument := '%tos'.
+			dropCount := 1.
 			coldTos := '%tos' ]
 		ifFalse: [
 			bLines
 				add: '  %a = load i64, ptr %sp, align 8';
 				add: '  %p_r = getelementptr inbounds i64, ptr %sp, i64 1';
 				add: '  %r = load i64, ptr %p_r, align 8'.
-			aV := '%a'.
-			dropN := 2.
+			argument := '%a'.
+			dropCount := 2.
 			coldTos := 'poison' ].
 	bLines
-		add: '  %both = and i64 %r, ' , aV;
+		add: '  %both = and i64 %r, ' , argument;
 		add: '  %smi = and i64 %both, 1';
 		add: '  %ok = icmp ne i64 %smi, 0';
 		add: '  br i1 %ok, label %fast, label %cold, !prof !0';
-		add: 'fast:';
-		add: '  %res = icmp ' , icmpPred , ' i64 %r, ' , aV;
-		add: '  %nsp = getelementptr inbounds i64, ptr %sp, i64 ' , dropN printString.
-	self emitPushBoolean: '%res' callingConvention: ccStr into: bLines.
+		add: 'fast:'.
+	fastBlock value: bLines value: argument value: dropCount.
 	bLines
 		add: 'cold:';
 		add: '  %rc = musttail call ' , ccStr
