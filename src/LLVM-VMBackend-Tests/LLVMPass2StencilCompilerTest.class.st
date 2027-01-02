@@ -697,6 +697,22 @@ LLVMPass2StencilCompilerTest >> testInvalidTargetSignalsError [
 ]
 
 { #category : 'tests' }
+LLVMPass2StencilCompilerTest >> testStencilNamesAreUnique [
+	"The specs and the specialized stencils share one namespace: a name given twice does not compile."
+
+	| names duplicates |
+	names := Bag withAll: (LLVMPass2StencilCompiler buildStencilSpecs collect: [ :spec | spec at: #name ]).
+	(LLVMPass2SpecializedStencils emitAllForTarget: 'x86_64') do: [ :chunk |
+		chunk linesDo: [ :line |
+			(line beginsWith: 'define ') ifTrue: [
+				names add: ((line copyAfter: $@) copyUpTo: $() ] ] ].
+	names := names collect: [ :each | each withoutPrefix: 'stencil_' ].
+	self assert: names size > 500.
+	duplicates := names asSet select: [ :each | (names occurrencesOf: each) > 1 ].
+	self assertEmpty: duplicates
+]
+
+{ #category : 'tests' }
 LLVMPass2StencilCompilerTest >> testTosS0AndS1PhiMergingAndSubBlockExitLabelRemapping [
 
 	| diamondIr mod fn loweredS0 loweredS1 badIr badFn |

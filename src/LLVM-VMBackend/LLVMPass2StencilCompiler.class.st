@@ -20,7 +20,9 @@ Class {
 }
 
 { #category : 'specs' }
-LLVMPass2StencilCompiler class >> addSpecTo: specs key: keyString bcFn: bcFnString states: statesArray fixedSlot: fixedSlot fixedFpOff: fixedFpOff fixedNargs: fixedNargs flushOnBranch: flushOnBranch splitColdGeneric: splitColdGeneric [
+LLVMPass2StencilCompiler class >> addSpecTo: specs key: keyString bcFn: bcFnString states: statesArray options: aDictionary [
+	"One stencil for each state of the tos register. The options say what is a constant in it (fixedSlot,
+	 fixedFpOff, fixedNargs) and how it leaves (flushOnBranch, splitColdGeneric)."
 
 	statesArray do: [ :s |
 		| d |
@@ -29,11 +31,12 @@ LLVMPass2StencilCompiler class >> addSpecTo: specs key: keyString bcFn: bcFnStri
 			at: #name put: keyString , '_s' , s printString;
 			at: #bcFn put: bcFnString;
 			at: #inTos put: s;
-			at: #fixedSlot put: fixedSlot;
-			at: #fixedFpOff put: fixedFpOff;
-			at: #fixedNargs put: fixedNargs;
-			at: #flushOnBranch put: flushOnBranch;
-			at: #splitColdGeneric put: splitColdGeneric.
+			at: #fixedSlot put: nil;
+			at: #fixedFpOff put: nil;
+			at: #fixedNargs put: nil;
+			at: #flushOnBranch put: false;
+			at: #splitColdGeneric put: false;
+			addAll: aDictionary.
 		specs add: d ]
 ]
 
@@ -41,82 +44,38 @@ LLVMPass2StencilCompiler class >> addSpecTo: specs key: keyString bcFn: bcFnStri
 LLVMPass2StencilCompiler class >> buildStencilSpecs [
 	"Answer OrderedCollection of 403 canonical stencil specification Dictionaries."
 
-	| specs add addFixedSlot addSplit addFixedSlotSplit addFixedFp |
+	| specs addIn addWith add split |
 	specs := OrderedCollection new: 430.
-	add := [ :key :bcFn |
-		       self
-			       addSpecTo: specs
-			       key: key
-			       bcFn: bcFn
-			       states: #( 0 1 )
-			       fixedSlot: nil
-			       fixedFpOff: nil
-			       fixedNargs: nil
-			       flushOnBranch: false
-			       splitColdGeneric: false ].
-	addFixedSlot := [ :key :bcFn :slot |
-		                self
-			                addSpecTo: specs
-			                key: key
-			                bcFn: bcFn
-			                states: #( 0 1 )
-			                fixedSlot: slot
-			                fixedFpOff: nil
-			                fixedNargs: nil
-			                flushOnBranch: false
-			                splitColdGeneric: false ].
-	addSplit := [ :key :bcFn |
-		            self
-			            addSpecTo: specs
-			            key: key
-			            bcFn: bcFn
-			            states: #( 0 1 )
-			            fixedSlot: nil
-			            fixedFpOff: nil
-			            fixedNargs: nil
-			            flushOnBranch: false
-			            splitColdGeneric: true ].
-	addFixedSlotSplit := [ :key :bcFn :slot |
-		                     self
-			                     addSpecTo: specs
-			                     key: key
-			                     bcFn: bcFn
-			                     states: #( 0 1 )
-			                     fixedSlot: slot
-			                     fixedFpOff: nil
-			                     fixedNargs: nil
-			                     flushOnBranch: false
-			                     splitColdGeneric: true ].
-	addFixedFp := [ :key :bcFn :fpOff |
-		              self
-			              addSpecTo: specs
-			              key: key
-			              bcFn: bcFn
-			              states: #( 0 1 )
-			              fixedSlot: nil
-			              fixedFpOff: fpOff
-			              fixedNargs: nil
-			              flushOnBranch: false
-			              splitColdGeneric: false ].
+	split := #splitColdGeneric -> true.
+	addIn := [ :states :key :bcFn :options |
+		         self
+			         addSpecTo: specs
+			         key: key
+			         bcFn: bcFn
+			         states: states
+			         options: options asDictionary ].
+	addWith := [ :key :bcFn :options |
+		           addIn value: #( 0 1 ) value: key value: bcFn value: options ].
+	add := [ :key :bcFn | addWith value: key value: bcFn value: #(  ) ].
 
 	"--- Pushes ---"
 	0 to: 15 do: [ :i |
-		addFixedSlot value: 'push_ivar_' , i printString value: 'bc_push_ivar' value: i ].
+		addWith value: 'push_ivar_' , i printString value: 'bc_push_ivar' value: { #fixedSlot -> i } ].
 	add value: 'push_ivar_u8' value: 'bc_push_ivar_u8'.
 	0 to: 7 do: [ :i |
-		addFixedSlotSplit value: 'push_lit_var_' , i printString value: 'bc_push_lit_var' value: i ].
-	addSplit value: 'push_lit_var_u8' value: 'bc_push_lit_var_u8'.
+		addWith value: 'push_lit_var_' , i printString value: 'bc_push_lit_var' value: { #fixedSlot -> i. split } ].
+	addWith value: 'push_lit_var_u8' value: 'bc_push_lit_var_u8' value: { split }.
 	0 to: 15 do: [ :i |
-		addFixedSlot value: 'push_lit_' , i printString value: 'bc_push_lit' value: i ].
+		addWith value: 'push_lit_' , i printString value: 'bc_push_lit' value: { #fixedSlot -> i } ].
 	add value: 'push_lit_u8' value: 'bc_push_lit_u8'.
 
 	"Constant FP-offset temp pushes/stores (zero numArgs branching!)"
 	LLVMHotStateOffsets specialFpOffsets do: [ :off |
 		| tag |
 		tag := LLVMHotStateOffsets fpOffTag: off.
-		addFixedFp value: 'push_temp_fp_' , tag value: 'bc_jit_push_temp_fp' value: off.
-		addFixedFp value: 'pop_store_temp_fp_' , tag value: 'bc_jit_pop_store_temp_fp' value: off.
-		addFixedFp value: 'store_temp_fp_' , tag value: 'bc_jit_store_temp_fp' value: off ].
+		addWith value: 'push_temp_fp_' , tag value: 'bc_jit_push_temp_fp' value: { #fixedFpOff -> off }.
+		addWith value: 'pop_store_temp_fp_' , tag value: 'bc_jit_pop_store_temp_fp' value: { #fixedFpOff -> off }.
+		addWith value: 'store_temp_fp_' , tag value: 'bc_jit_store_temp_fp' value: { #fixedFpOff -> off } ].
 	add value: 'push_temp_fp_any' value: 'bc_jit_push_temp_fp'.
 	add value: 'pop_store_temp_fp_any' value: 'bc_jit_pop_store_temp_fp'.
 	add value: 'store_temp_fp_any' value: 'bc_jit_store_temp_fp'.
@@ -137,9 +96,9 @@ LLVMPass2StencilCompiler class >> buildStencilSpecs [
 
 	"--- Stores & Pop ---"
 	0 to: 7 do: [ :i |
-		addFixedSlotSplit value: 'pop_store_ivar_' , i printString value: 'bc_pop_store_ivar' value: i ].
-	addSplit value: 'pop_store_ivar_u8' value: 'bc_pop_store_ivar_u8'.
-	addSplit value: 'store_ivar_u8' value: 'bc_store_ivar_u8'.
+		addWith value: 'pop_store_ivar_' , i printString value: 'bc_pop_store_ivar' value: { #fixedSlot -> i. split } ].
+	addWith value: 'pop_store_ivar_u8' value: 'bc_pop_store_ivar_u8' value: { split }.
+	addWith value: 'store_ivar_u8' value: 'bc_store_ivar_u8' value: { split }.
 	add value: 'store_remote_temp' value: 'bc_store_remote_temp'.
 	add value: 'pop_store_remote_temp' value: 'bc_pop_store_remote_temp'.
 	add value: 'pop' value: 'bc_pop'.
@@ -159,26 +118,8 @@ LLVMPass2StencilCompiler class >> buildStencilSpecs [
 		rkey := pair first.
 		rfn := pair second.
 		#( 0 1 2 ) do: [ :na |
-			self
-				addSpecTo: specs
-				key: rkey , '_na' , na printString
-				bcFn: rfn
-				states: #( 0 1 )
-				fixedSlot: nil
-				fixedFpOff: nil
-				fixedNargs: na
-				flushOnBranch: false
-				splitColdGeneric: false ].
-		self
-			addSpecTo: specs
-			key: rkey , '_nan'
-			bcFn: rfn
-			states: #( 0 1 )
-			fixedSlot: nil
-			fixedFpOff: nil
-			fixedNargs: nil
-			flushOnBranch: false
-			splitColdGeneric: false ].
+			addWith value: rkey , '_na' , na printString value: rfn value: { #fixedNargs -> na } ].
+		add value: rkey , '_nan' value: rfn ].
 
 	"--- Arithmetic, Comparisons & Special Primitives ---"
 	#(
@@ -201,43 +142,10 @@ LLVMPass2StencilCompiler class >> buildStencilSpecs [
 	add value: 'send_pic_special_2' value: 'bc_jit_send_pic_special_2'.
 
 	"--- Jumps ---"
-	self
-		addSpecTo: specs
-		key: 'jump_fwd'
-		bcFn: 'bc_jit_jump_fwd'
-		states: #( 0 1 )
-		fixedSlot: nil
-		fixedFpOff: nil
-		fixedNargs: nil
-		flushOnBranch: false
-		splitColdGeneric: false;
-		addSpecTo: specs
-		key: 'jump_fwd_flush'
-		bcFn: 'bc_jit_jump_fwd'
-		states: #( 1 )
-		fixedSlot: nil
-		fixedFpOff: nil
-		fixedNargs: nil
-		flushOnBranch: true
-		splitColdGeneric: false;
-		addSpecTo: specs
-		key: 'jump_back'
-		bcFn: 'bc_jit_jump_back'
-		states: #( 0 )
-		fixedSlot: nil
-		fixedFpOff: nil
-		fixedNargs: nil
-		flushOnBranch: false
-		splitColdGeneric: false;
-		addSpecTo: specs
-		key: 'jump_back_flush'
-		bcFn: 'bc_jit_jump_back'
-		states: #( 1 )
-		fixedSlot: nil
-		fixedFpOff: nil
-		fixedNargs: nil
-		flushOnBranch: true
-		splitColdGeneric: false.
+	add value: 'jump_fwd' value: 'bc_jit_jump_fwd'.
+	addIn value: #( 1 ) value: 'jump_fwd_flush' value: 'bc_jit_jump_fwd' value: { #flushOnBranch -> true }.
+	addIn value: #( 0 ) value: 'jump_back' value: 'bc_jit_jump_back' value: #(  ).
+	addIn value: #( 1 ) value: 'jump_back_flush' value: 'bc_jit_jump_back' value: { #flushOnBranch -> true }.
 	add value: 'jump_true' value: 'bc_jump_true_u8'.
 	add value: 'jump_false' value: 'bc_jump_false_u8'.
 	"Out-of-line copies: where a fused compare+jump resumes once its comparison was answered elsewhere"
@@ -245,28 +153,10 @@ LLVMPass2StencilCompiler class >> buildStencilSpecs [
 		#( 'jump_true_cold' 'bc_jump_true_u8' )
 		#( 'jump_false_cold' 'bc_jump_false_u8' )
 	) do: [ :pair |
-		self
-			addSpecTo: specs
-			key: pair first
-			bcFn: pair second
-			states: #( 1 )
-			fixedSlot: nil
-			fixedFpOff: nil
-			fixedNargs: nil
-			flushOnBranch: false
-			splitColdGeneric: false ].
+		addIn value: #( 1 ) value: pair first value: pair second value: #(  ) ].
 
 	"--- JIT Structural Helpers ---"
-	self
-		addSpecTo: specs
-		key: 'jit_flush_tos'
-		bcFn: 'bc_jit_flush_tos'
-		states: #( 1 )
-		fixedSlot: nil
-		fixedFpOff: nil
-		fixedNargs: nil
-		flushOnBranch: false
-		splitColdGeneric: false.
+	addIn value: #( 1 ) value: 'jit_flush_tos' value: 'bc_jit_flush_tos' value: #(  ).
 	add value: 'jit_cold_fallback' value: 'bc_jit_cold_fallback'.
 
 	"--- Hot Fused Superinstructions ---"
@@ -274,12 +164,12 @@ LLVMPass2StencilCompiler class >> buildStencilSpecs [
 		add value: 'fused_' , op , '_jfalse' value: 'bc_fused_' , op , '_jfalse'.
 		add value: 'fused_' , op , '_jtrue' value: 'bc_fused_' , op , '_jtrue' ].
 
-	addFixedSlotSplit value: 'fused_add_one' value: 'bc_fused_add_imm' value: 8.
-	addFixedSlotSplit value: 'fused_sub_one' value: 'bc_fused_add_imm' value: -8.
-	addFixedSlotSplit value: 'fused_sub_two' value: 'bc_fused_add_imm' value: -16.
-	addSplit value: 'fused_add_imm' value: 'bc_fused_add_imm'.
-	addSplit value: 'fused_lt_imm_jfalse' value: 'bc_fused_lt_imm_jfalse'.
-	addSplit value: 'fused_le_imm_jfalse' value: 'bc_fused_le_imm_jfalse'.
+	addWith value: 'fused_add_one' value: 'bc_fused_add_imm' value: { #fixedSlot -> 8. split }.
+	addWith value: 'fused_sub_one' value: 'bc_fused_add_imm' value: { #fixedSlot -> -8. split }.
+	addWith value: 'fused_sub_two' value: 'bc_fused_add_imm' value: { #fixedSlot -> -16. split }.
+	addWith value: 'fused_add_imm' value: 'bc_fused_add_imm' value: { split }.
+	addWith value: 'fused_lt_imm_jfalse' value: 'bc_fused_lt_imm_jfalse' value: { split }.
+	addWith value: 'fused_le_imm_jfalse' value: 'bc_fused_le_imm_jfalse' value: { split }.
 
 	#(
 		#( 'fused_add_temp' 'bc_fused_add_temp' )
@@ -287,37 +177,19 @@ LLVMPass2StencilCompiler class >> buildStencilSpecs [
 		#( 'fused_le_temp_jfalse' 'bc_fused_le_temp_jfalse' )
 		#( 'fused_lt_temp_jfalse' 'bc_fused_lt_temp_jfalse' )
 	) do: [ :pair |
-		self
-			addSpecTo: specs
-			key: pair first
-			bcFn: pair second
-			states: #( 1 )
-			fixedSlot: nil
-			fixedFpOff: nil
-			fixedNargs: nil
-			flushOnBranch: false
-			splitColdGeneric: true ].
+		addIn value: #( 1 ) value: pair first value: pair second value: { split } ].
 
 	#(
 		#( 'fused_add1_temp_store' 'bc_fused_add1_temp_store' )
 		#( 'fused_sub1_temp_store' 'bc_fused_sub1_temp_store' )
 		#( 'fused_add_temps_store' 'bc_fused_add_temps_store' )
 	) do: [ :pair |
-		self
-			addSpecTo: specs
-			key: pair first
-			bcFn: pair second
-			states: #( 0 )
-			fixedSlot: nil
-			fixedFpOff: nil
-			fixedNargs: nil
-			flushOnBranch: false
-			splitColdGeneric: true ].
+		addIn value: #( 0 ) value: pair first value: pair second value: { split } ].
 
-	addSplit value: 'fused_is_nil_jfalse' value: 'bc_fused_is_nil_jfalse'.
-	addSplit value: 'fused_is_nil_jtrue' value: 'bc_fused_is_nil_jtrue'.
-	addSplit value: 'fused_dup_is_nil_jfalse' value: 'bc_fused_dup_is_nil_jfalse'.
-	addSplit value: 'fused_dup_is_nil_jtrue' value: 'bc_fused_dup_is_nil_jtrue'.
+	addWith value: 'fused_is_nil_jfalse' value: 'bc_fused_is_nil_jfalse' value: { split }.
+	addWith value: 'fused_is_nil_jtrue' value: 'bc_fused_is_nil_jtrue' value: { split }.
+	addWith value: 'fused_dup_is_nil_jfalse' value: 'bc_fused_dup_is_nil_jfalse' value: { split }.
+	addWith value: 'fused_dup_is_nil_jtrue' value: 'bc_fused_dup_is_nil_jtrue' value: { split }.
 
 	{
 		{ 'na0'. 0 }.
@@ -327,25 +199,8 @@ LLVMPass2StencilCompiler class >> buildStencilSpecs [
 		| naTag naVal |
 		naTag := pair first.
 		naVal := pair second.
-		self
-			addSpecTo: specs
-			key: 'fused_push_ivar_ret_top_' , naTag
-			bcFn: 'bc_fused_push_ivar_ret_top'
-			states: #( 0 )
-			fixedSlot: nil
-			fixedFpOff: nil
-			fixedNargs: naVal
-			flushOnBranch: false
-			splitColdGeneric: false;
-			addSpecTo: specs
-			key: 'fused_push_temp_ret_top_' , naTag
-			bcFn: 'bc_fused_push_temp_ret_top'
-			states: #( 0 )
-			fixedSlot: nil
-			fixedFpOff: nil
-			fixedNargs: naVal
-			flushOnBranch: false
-			splitColdGeneric: false ].
+		addIn value: #( 0 ) value: 'fused_push_ivar_ret_top_' , naTag value: 'bc_fused_push_ivar_ret_top' value: { #fixedNargs -> naVal }.
+		addIn value: #( 0 ) value: 'fused_push_temp_ret_top_' , naTag value: 'bc_fused_push_temp_ret_top' value: { #fixedNargs -> naVal } ].
 
 	add value: 'fused_push_rcvr_send_pic_0' value: 'bc_fused_push_rcvr_send_pic_0'.
 	add value: 'fused_push_temp_send_pic_0' value: 'bc_fused_push_temp_send_pic_0'.
@@ -356,9 +211,7 @@ LLVMPass2StencilCompiler class >> buildStencilSpecs [
 { #category : 'targets' }
 LLVMPass2StencilCompiler class >> callingConventionForTarget: targetString [
 
-	targetString = 'x86_64' ifTrue: [ ^ 'ghccc ' ].
-	targetString = 'aarch64' ifTrue: [ ^ 'preserve_nonecc ' ].
-	self error: 'Unsupported Pass-2 target: ' , targetString printString
+	^ LLVMPass2SpecializedStencils callingConventionForTarget: targetString
 ]
 
 { #category : 'compiling' }

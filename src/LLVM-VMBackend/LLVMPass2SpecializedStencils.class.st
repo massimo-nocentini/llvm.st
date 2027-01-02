@@ -331,87 +331,28 @@ LLVMPass2SpecializedStencils class >> emitAllForTarget: targetString callingConv
 
 	"13. Fast split equality & inequality stencils (SmallInt hot + SmallFloat/Character/Object/ByteSymbol/mega cold)"
 	#( 0 1 ) do: [ :s |
-		| sStr |
-		sStr := s printString.
-		partsOrderedCollection
-			add: (LLVMPass2CmpAndReturnStencils
-					 emitFastEqStencilNamed: 'send_eq_fast_s' , sStr
-					 callingConvention: ccStr
-					 inTos: s
-					 mode: 'push'
-					 negate: false);
-			add: (LLVMPass2CmpAndReturnStencils
-					 emitEqColdStencilNamed: 'send_eq_cold_s' , sStr
-					 callingConvention: ccStr
-					 target: targetString
-					 inTos: s
-					 mode: 'push'
-					 negate: false);
-			add: (LLVMPass2CmpAndReturnStencils
-					 emitFastEqStencilNamed: 'fused_eq_jfalse_fast_s' , sStr
-					 callingConvention: ccStr
-					 inTos: s
-					 mode: 'jfalse'
-					 negate: false);
-			add: (LLVMPass2CmpAndReturnStencils
-					 emitEqColdStencilNamed: 'fused_eq_jfalse_cold_s' , sStr
-					 callingConvention: ccStr
-					 target: targetString
-					 inTos: s
-					 mode: 'jfalse'
-					 negate: false);
-			add: (LLVMPass2CmpAndReturnStencils
-					 emitFastEqStencilNamed: 'fused_eq_jtrue_fast_s' , sStr
-					 callingConvention: ccStr
-					 inTos: s
-					 mode: 'jtrue'
-					 negate: false);
-			add: (LLVMPass2CmpAndReturnStencils
-					 emitEqColdStencilNamed: 'fused_eq_jtrue_cold_s' , sStr
-					 callingConvention: ccStr
-					 target: targetString
-					 inTos: s
-					 mode: 'jtrue'
-					 negate: false);
-			add: (LLVMPass2CmpAndReturnStencils
-					 emitFastEqStencilNamed: 'send_ne_fast_s' , sStr
-					 callingConvention: ccStr
-					 inTos: s
-					 mode: 'push'
-					 negate: true);
-			add: (LLVMPass2CmpAndReturnStencils
-					 emitEqColdStencilNamed: 'send_ne_cold_s' , sStr
-					 callingConvention: ccStr
-					 target: targetString
-					 inTos: s
-					 mode: 'push'
-					 negate: true);
-			add: (LLVMPass2CmpAndReturnStencils
-					 emitFastEqStencilNamed: 'fused_ne_jfalse_fast_s' , sStr
-					 callingConvention: ccStr
-					 inTos: s
-					 mode: 'jfalse'
-					 negate: true);
-			add: (LLVMPass2CmpAndReturnStencils
-					 emitEqColdStencilNamed: 'fused_ne_jfalse_cold_s' , sStr
-					 callingConvention: ccStr
-					 target: targetString
-					 inTos: s
-					 mode: 'jfalse'
-					 negate: true);
-			add: (LLVMPass2CmpAndReturnStencils
-					 emitFastEqStencilNamed: 'fused_ne_jtrue_fast_s' , sStr
-					 callingConvention: ccStr
-					 inTos: s
-					 mode: 'jtrue'
-					 negate: true);
-			add: (LLVMPass2CmpAndReturnStencils
-					 emitEqColdStencilNamed: 'fused_ne_jtrue_cold_s' , sStr
-					 callingConvention: ccStr
-					 target: targetString
-					 inTos: s
-					 mode: 'jtrue'
-					 negate: true) ].
+		#(
+			#( 'send_eq' 'push' false )
+			#( 'fused_eq_jfalse' 'jfalse' false )
+			#( 'fused_eq_jtrue' 'jtrue' false )
+			#( 'send_ne' 'push' true )
+			#( 'fused_ne_jfalse' 'jfalse' true )
+			#( 'fused_ne_jtrue' 'jtrue' true )
+		) do: [ :spec |
+			partsOrderedCollection
+				add: (LLVMPass2CmpAndReturnStencils
+						 emitFastEqStencilNamed: spec first , '_fast_s' , s printString
+						 callingConvention: ccStr
+						 inTos: s
+						 mode: spec second
+						 negate: spec third);
+				add: (LLVMPass2CmpAndReturnStencils
+						 emitEqColdStencilNamed: spec first , '_cold_s' , s printString
+						 callingConvention: ccStr
+						 target: targetString
+						 inTos: s
+						 mode: spec second
+						 negate: spec third) ] ].
 
 	"14. Specialized FP-offset + slot-offset remote temp stencils"
 	partsOrderedCollection add:
