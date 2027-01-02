@@ -5,7 +5,8 @@ Class {
 	#name : 'LLVMToolchain',
 	#superclass : 'Object',
 	#instVars : [
-		'directory'
+		'directory',
+		'secondsToRun'
 	],
 	#category : 'LLVM-AOT',
 	#package : 'LLVM-AOT'
@@ -44,6 +45,7 @@ LLVMToolchain >> directory [
 LLVMToolchain >> initialize [
 
 	super initialize.
+	secondsToRun := 10.
 	directory := FileLocator temp / ('llvm_toolchain_' , UUID new asString36).
 	directory ensureCreateDirectory
 ]
@@ -88,11 +90,12 @@ LLVMToolchain >> missingToolsToRun [
 
 { #category : 'running' }
 LLVMToolchain >> outputOf: aModule passes: passes [
-	"What the main function of the module prints, after these passes of opt."
+	"What the main function of the module prints, after these passes of opt. A program that needs more than secondsToRun:
+	is stopped with an error."
 
 	self compile: aModule passes: passes to: 'obj'.
 	self run: self linkerName with: 'program.o -o program'.
-	LibC uniqueInstance system: 'cd "' , directory fullName , '" && ./program > output.txt'.
+	self runProgram.
 	^ (directory / 'output.txt') contents
 ]
 
@@ -111,6 +114,24 @@ LLVMToolchain >> run: aToolName with: arguments [
 	tool := (self class toolNamed: aToolName) ifNil: [ self error: 'There is no ' , aToolName , ' on this machine' ].
 	status := LibC uniqueInstance system: 'cd "' , directory fullName , '" && "' , tool , '" ' , arguments , ' 2>stderr.txt'.
 	status = 0 ifFalse: [ self error: aToolName , ' ' , arguments , ' failed: ' , (directory / 'stderr.txt') contents ]
+]
+
+{ #category : 'private' }
+LLVMToolchain >> runProgram [
+	"The shell sets the limit of processor time. macOS has no command for a limit, but every shell has ulimit."
+
+	| status |
+	status := LibC uniqueInstance system:
+		          'cd "' , directory fullName , '" && { ulimit -c 0 && ulimit -S -t ' , secondsToRun printString
+		          , ' && ./program > output.txt; } 2>stderr.txt'.
+	status = 0 ifFalse: [ self error: 'The program was stopped after ' , secondsToRun printString , ' s of processor time' ]
+]
+
+{ #category : 'accessing' }
+LLVMToolchain >> secondsToRun: anInteger [
+	"The processor time that a program of outputOf:passes: may use."
+
+	secondsToRun := anInteger
 ]
 
 { #category : 'private' }

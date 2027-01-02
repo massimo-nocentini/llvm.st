@@ -60,6 +60,29 @@ LLVMToolchainTest >> testFailingToolShowsItsErrorText [
 		description: 'no error'
 ]
 
+{ #category : 'tests - running' }
+LLVMToolchainTest >> testLongProgramIsStopped [
+	"The program needs several seconds, and would end."
+
+	| module |
+	self skipWithout: toolchain missingToolsToRun.
+	module := self programDoing: [ :b |
+		          | counter value |
+		          counter := b alloca: LLVMType i64 name: 'counter' align: 8.
+		          b store: (LLVMValue i64: 0) to: counter align: 8.
+		          b
+			          while: [
+				          value := b loadVolatile: LLVMType i64 from: counter align: 8.
+				          b icmp: #ult lhs: value rhs: (LLVMValue i64: 4000000000) ]
+			          do: [ b store: (b add: value and: (LLVMValue i64: 1)) to: counter align: 8 ] ].
+	toolchain secondsToRun: 1.
+	self
+		should: [ toolchain outputOf: module passes: 'default<O2>' ]
+		raise: Error
+		whoseDescriptionIncludes: 'The program was stopped after 1 s of processor time'
+		description: 'no error'
+]
+
 { #category : 'tests - lowering' }
 LLVMToolchainTest >> testLowersAModule [
 
