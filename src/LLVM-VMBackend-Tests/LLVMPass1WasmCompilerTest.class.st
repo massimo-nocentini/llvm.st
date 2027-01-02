@@ -764,6 +764,34 @@ LLVMPass1WasmCompilerTest >> testColdBlocksCallTheFunctionOfTheirExit [
 ]
 
 { #category : 'tests' }
+LLVMPass1WasmCompilerTest >> testColdCallsPassTheStateInOrder [
+	"Every exit to the runtime is emitted by one method: a wrong order would be wrong everywhere. The base that the blocks
+	 share lies below the frame pointer, or is the frame pointer."
+
+	#( false true ) do: [ :address32 |
+		| compiler lines machine |
+		compiler := LLVMPass1WasmCompiler new
+			            canonicalModule: (LLVMCanonicalModule fromString: '');
+			            address32: address32;
+			            initializeCompilerState;
+			            yourself.
+		lines := OrderedCollection with: 'start:'.
+		LLVMPass1WasmRuntimeHelpers new
+			compiler: compiler;
+			emitColdCall: 'overflow' state: 'ov' moreArguments: '' into: lines.
+		lines add: '  unreachable'.
+		machine := LLVMIrMachine new.
+		machine
+			valueOf: '%vm' put: 16r4000;
+			valueOf: '%ov_ip' put: 16r6010;
+			valueOf: '%ov_sp' put: 16r3000;
+			valueOf: '%ov_fpb' put: 16r5000 - compiler fpBias;
+			valueOf: '%ov_m' put: 16r6000;
+			run: lines from: 'start'.
+		self assert: machine calls first asArray equals: #( 16r4000 16r6010 16r3000 16r5000 16r6000 ) ]
+]
+
+{ #category : 'tests' }
 LLVMPass1WasmCompilerTest >> testColdCallsPassTheStateOfTheirBlock [
 	"Every cold exit leaves ip, sp, fp and method in phis of its own; the runtime function it calls must get these four."
 
