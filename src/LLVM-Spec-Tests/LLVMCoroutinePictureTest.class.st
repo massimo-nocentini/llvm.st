@@ -219,3 +219,13 @@ LLVMCoroutinePictureTest >> testTitleIsOnTop [
 	self assert: explanation encompassingRectangle bottom < name encompassingRectangle top.
 	self assert: title encompassingRectangle left rounded equals: explanation encompassingRectangle left rounded
 ]
+
+{ #category : 'tests - picture' }
+LLVMCoroutinePictureTest >> testTitleStandsApartFromTheLanes [
+
+	| canvas explanation gap |
+	canvas := self canvasOf: #( 'main: a' ).
+	explanation := canvas shapes asArray detect: [ :each | each class = RSLabel and: [ each text beginsWith: 'Time goes down' ] ].
+	gap := (self labelOf: 'main' in: canvas) encompassingRectangle top - explanation encompassingRectangle bottom.
+	self assert: gap >= 14 description: 'only ' , gap rounded asString , ' pixels'
+]

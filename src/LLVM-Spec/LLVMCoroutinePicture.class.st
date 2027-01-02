@@ -236,7 +236,7 @@ LLVMCoroutinePicture >> titles [
 		              yourself.
 	explanation := self text: 'Time goes down. An arrow shows where control moves to another lane.' model: nil.
 	explanation color: self quietInk.
-	titleLabel translateTopLeftTo: 0 @ (self rowOf: -2).
+	titleLabel translateTopLeftTo: 0 @ ((self rowOf: -2) - 16).
 	explanation translateTopLeftTo: 0 @ (titleLabel encompassingRectangle bottom + 2).
 	^ {
 		  titleLabel.
