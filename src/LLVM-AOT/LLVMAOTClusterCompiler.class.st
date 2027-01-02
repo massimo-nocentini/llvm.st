@@ -18,8 +18,6 @@ Class {
 		'callerVirtualPointSites',
 		'callerVirtualPointBufs',
 		'callerVirtualInStatesByPc',
-		'callerLiveTempsByPc',
-		'callerLiveStackByPc',
 		'callerSendPlansByPc',
 		'callerVirtualHeadroomByPc',
 		'pointClassIdxCache'
@@ -74,8 +72,6 @@ LLVMAOTClusterCompiler >> initialize [
 	callerVirtualPointSites := Set new.
 	callerVirtualPointBufs := Dictionary new.
 	callerVirtualInStatesByPc := Dictionary new.
-	callerLiveTempsByPc := Dictionary new.
-	callerLiveStackByPc := Dictionary new.
 	callerSendPlansByPc := Dictionary new.
 	callerVirtualHeadroomByPc := Dictionary new
 ]
@@ -156,14 +152,11 @@ LLVMAOTClusterCompiler >> prepareFromLowering [
 	callerVirtualPointSites := Set new.
 	callerVirtualPointBufs := Dictionary new.
 	callerVirtualInStatesByPc := Dictionary new.
-	callerLiveTempsByPc := Dictionary new.
-	callerLiveStackByPc := Dictionary new.
 	callerSendPlansByPc := Dictionary new.
 	callerVirtualHeadroomByPc := Dictionary new.
 	self isActive ifFalse: [ ^ self ].
 	self lowering picFeedback ifNil: [ ^ self ].
 
-	self computeCallerBackwardLiveness.
 	self discoverCallerClusterSites.
 	self analyzeCallerVirtualPoints
 ]
@@ -180,40 +173,6 @@ LLVMAOTClusterCompiler >> emitEntryVirtualAllocas [
 			       name: 'cluster.vp.' , pc asString
 			       align: 8.
 		callerVirtualPointBufs at: pc put: buf ]
-]
-
-{ #category : 'private - liveness' }
-LLVMAOTClusterCompiler >> computeCallerBackwardLiveness [
-
-	| dec insns changed |
-	dec := self decoder.
-	insns := dec reachableInstructions.
-	insns do: [ :ins |
-		callerLiveTempsByPc at: ins pc put: Set new.
-		callerLiveStackByPc at: ins pc put: Set new ].
-
-	changed := true.
-	[ changed ] whileTrue: [
-		changed := false.
-		insns reverseDo: [ :ins |
-			| pc inDepth outT outS inT inS oldT oldS |
-			pc := ins pc.
-			inDepth := dec depthAtPc: pc.
-			outT := Set new.
-			outS := Set new.
-			ins successorPcs do: [ :spc |
-				(callerLiveTempsByPc at: spc ifAbsent: [ nil ]) ifNotNil: [ :s | outT addAll: s ].
-				(callerLiveStackByPc at: spc ifAbsent: [ nil ]) ifNotNil: [ :s | outS addAll: s ] ].
-			inT := outT copy.
-			inS := outS copy.
-			ins transferLivenessAtDepth: inDepth temps: inT stack: inS.
-			oldT := (callerLiveTempsByPc at: pc) size.
-			oldS := (callerLiveStackByPc at: pc) size.
-			(callerLiveTempsByPc at: pc) addAll: inT.
-			(callerLiveStackByPc at: pc) addAll: inS.
-			((callerLiveTempsByPc at: pc) size > oldT or: [
-				 (callerLiveStackByPc at: pc) size > oldS ]) ifTrue: [
-				changed := true ] ] ]
 ]
 
 { #category : 'private - discovery' }
@@ -1058,8 +1017,8 @@ LLVMAOTClusterCompiler >> analyzeCallerVirtualPoints [
 		state := callerVirtualInStatesByPc at: prodPc ifAbsent: [ nil ].
 		liveSet := Set with: prodPc.
 		state ifNotNil: [
-			liveT := callerLiveTempsByPc at: prodPc ifAbsent: [ #(  ) ].
-			liveS := callerLiveStackByPc at: prodPc ifAbsent: [ #(  ) ].
+			liveT := self decoder liveTempsAtPc: prodPc.
+			liveS := self decoder liveStackAtPc: prodPc.
 			liveT do: [ :ti |
 				| v |
 				v := state first at: ti + 1.
@@ -1120,9 +1079,9 @@ LLVMAOTClusterCompiler >> runCallerVirtualFlowCandidates: candidates escaped: es
 					 doesCallerInsForceLiveVirtualsToEscape: ins
 					 candidates: candidates
 					 escaped: escaped) ifTrue: [
-					(callerLiveTempsByPc at: pc ifAbsent: [ #(  ) ]) do: [ :ti |
+					(self decoder liveTempsAtPc: pc) do: [ :ti |
 						self markVirtualEscaped: (state first at: ti + 1) into: escaped ].
-					(callerLiveStackByPc at: pc ifAbsent: [ #(  ) ]) do: [ :si |
+					(self decoder liveStackAtPc: pc) do: [ :si |
 						(si between: 1 and: state second size) ifTrue: [
 							self markVirtualEscaped: (state second at: si) into: escaped ] ] ].
 				ins successorPcs do: [ :spc |
@@ -1176,7 +1135,7 @@ LLVMAOTClusterCompiler >> doesCallerInsForceLiveVirtualsToEscape: ins candidates
 LLVMAOTClusterCompiler >> mergeCallerVirtualState: outState intoPc: targetPc escaped: escaped [
 
 	| liveT masked cur changed newTemps newStack |
-	liveT := callerLiveTempsByPc at: targetPc ifAbsent: [ Set new ].
+	liveT := self decoder liveTempsAtPc: targetPc.
 	masked := outState first copy.
 	1 to: masked size do: [ :i |
 		(liveT includes: i - 1) ifFalse: [ masked at: i put: #unknown ] ].
@@ -1322,12 +1281,12 @@ LLVMAOTClusterCompiler >> hasLiveVirtualPointsAtPc: curPc [
 	| state |
 	callerVirtualPointSites isEmpty ifTrue: [ ^ false ].
 	state := callerVirtualInStatesByPc at: curPc ifAbsent: [ ^ false ].
-	((callerLiveTempsByPc at: curPc ifAbsent: [ #(  ) ]) anySatisfy: [ :ti |
+	((self decoder liveTempsAtPc: curPc) anySatisfy: [ :ti |
 		 | v |
 		 v := state first at: ti + 1.
 		 v isArray and: [ v first == #vpt and: [ callerVirtualPointSites includes: v second ] ] ])
 		ifTrue: [ ^ true ].
-	^ (callerLiveStackByPc at: curPc ifAbsent: [ #(  ) ]) anySatisfy: [ :si |
+	^ (self decoder liveStackAtPc: curPc) anySatisfy: [ :si |
 		  (si between: 1 and: state second size) and: [
 			  | v |
 			  v := state second at: si.
@@ -1350,8 +1309,8 @@ LLVMAOTClusterCompiler >> emitMaterializeVirtualPointsAtPc: curPc depth: curDept
 	| state liveT liveS tempTargets stackTargets siteOrder b tbaaVm tbaaHdr tbaaPay fsPtr fs curFs edenOopBySite |
 	callerVirtualPointSites isEmpty ifTrue: [ ^ self ].
 	state := callerVirtualInStatesByPc at: curPc ifAbsent: [ ^ self ].
-	liveT := callerLiveTempsByPc at: curPc ifAbsent: [ #(  ) ].
-	liveS := callerLiveStackByPc at: curPc ifAbsent: [ #(  ) ].
+	liveT := self decoder liveTempsAtPc: curPc.
+	liveS := self decoder liveStackAtPc: curPc.
 
 	tempTargets := OrderedCollection new.
 	stackTargets := OrderedCollection new.

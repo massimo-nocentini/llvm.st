@@ -13,6 +13,8 @@ Class {
 		'backEdgeTargets',
 		'readTemps',
 		'writtenTemps',
+		'liveTempsByPc',
+		'liveStackByPc',
 		'usesRemoteTemps',
 		'usesThisContext',
 		'usesSuperSend',
@@ -229,6 +231,34 @@ LLVMSistaDecoder >> computeStackDepthsAndCFG [
 	backEdgeTargets := targetsSet asArray sorted
 ]
 
+{ #category : 'private' }
+LLVMSistaDecoder >> computeLiveness [
+	"Iterate the backward dataflow over the reachable instructions until no set grows."
+
+	| reachable changed |
+	liveTempsByPc := Dictionary new.
+	liveStackByPc := Dictionary new.
+	reachable := self reachableInstructions.
+	reachable do: [ :ins |
+		liveTempsByPc at: ins pc put: Set new.
+		liveStackByPc at: ins pc put: Set new ].
+	[
+	changed := false.
+	reachable reverseDo: [ :ins |
+		| temps stack oldSize |
+		temps := Set new.
+		stack := Set new.
+		ins successorPcs do: [ :pc |
+			temps addAll: (liveTempsByPc at: pc).
+			stack addAll: (liveStackByPc at: pc) ].
+		ins transferLivenessAtDepth: (self depthAtPc: ins pc) temps: temps stack: stack.
+		oldSize := (liveTempsByPc at: ins pc) size + (liveStackByPc at: ins pc) size.
+		liveTempsByPc at: ins pc put: temps.
+		liveStackByPc at: ins pc put: stack.
+		temps size + stack size > oldSize ifTrue: [ changed := true ] ].
+	changed ] whileTrue
+]
+
 { #category : 'decoding' }
 LLVMSistaDecoder >> decodeBytecodes: aByteArray [
 
@@ -244,6 +274,8 @@ LLVMSistaDecoder >> decodeInstructionsOnlyFromBytecodes: aByteArray [
 	n := aByteArray size.
 	depthAt := Dictionary new.
 	backEdgeTargets := #(  ).
+	liveTempsByPc := nil.
+	liveStackByPc := nil.
 	n = 0 ifTrue: [
 		LLVMOrcUnsupportedMethod signal: 'Empty bytecode array' ].
 	instructions := OrderedCollection new.
@@ -360,6 +392,22 @@ LLVMSistaDecoder >> hasBackwardJump [
 LLVMSistaDecoder >> instructions [
 
 	^ instructions
+]
+
+{ #category : 'accessing' }
+LLVMSistaDecoder >> liveStackAtPc: aPc [
+	"The 1-based stack positions whose value is still needed before the instruction at aPc. Empty when aPc is not reachable."
+
+	liveStackByPc ifNil: [ self computeLiveness ].
+	^ liveStackByPc at: aPc ifAbsent: [ #(  ) ]
+]
+
+{ #category : 'accessing' }
+LLVMSistaDecoder >> liveTempsAtPc: aPc [
+	"The 0-based temps whose value is still needed before the instruction at aPc. Empty when aPc is not reachable."
+
+	liveTempsByPc ifNil: [ self computeLiveness ].
+	^ liveTempsByPc at: aPc ifAbsent: [ #(  ) ]
 ]
 
 { #category : 'accessing' }

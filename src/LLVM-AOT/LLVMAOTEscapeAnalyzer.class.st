@@ -25,8 +25,6 @@ Class {
 		'guardedNumericArgIndices',
 		'escapedSites',
 		'inStatesByPc',
-		'liveTempsByPc',
-		'liveStackByPc',
 		'pointSites',
 		'rectSites',
 		'consumersByPc',
@@ -80,12 +78,8 @@ LLVMAOTEscapeAnalyzer >> analyzeMethod: aMethod decoder: aDecoder numTemps: numT
 	rectConstituents := Dictionary new.
 	unorderedPointSites := Set new.
 	inStatesByPc := Dictionary new.
-	liveTempsByPc := Dictionary new.
-	liveStackByPc := Dictionary new.
 
 	allowedClasses isEmpty ifTrue: [ ^ self ].
-
-	self computeBackwardLiveness.
 
 	changed := true.
 	[ changed ] whileTrue: [
@@ -207,42 +201,6 @@ LLVMAOTEscapeAnalyzer >> canInstructionBailOut: ins abstractState: state inDepth
 			argVal := self stackValAt: inDepth in: state.
 			(self canBecomeRectOrigin: rcvrVal corner: argVal) ifTrue: [ ^ false ] ] ].
 	^ true
-]
-
-{ #category : 'private' }
-LLVMAOTEscapeAnalyzer >> computeBackwardLiveness [
-	"Standard backward dataflow liveness for temps (0..numTemps-1) and stack slots (1..maxDepth) at each PC."
-
-	| insns changed |
-	insns := decoder reachableInstructions.
-	insns do: [ :ins |
-		liveTempsByPc at: ins pc put: Set new.
-		liveStackByPc at: ins pc put: Set new ].
-
-	changed := true.
-	[ changed ] whileTrue: [
-		changed := false.
-		insns reverseDo: [ :ins |
-			| pc inDepth succs outTemps outStack inT inS oldTSize oldSSize |
-			pc := ins pc.
-			inDepth := decoder depthAtPc: pc.
-			succs := ins successorPcs.
-			outTemps := Set new.
-			outStack := Set new.
-			succs do: [ :spc |
-				(liveTempsByPc at: spc ifAbsent: [ nil ]) ifNotNil: [ :s | outTemps addAll: s ].
-				(liveStackByPc at: spc ifAbsent: [ nil ]) ifNotNil: [ :s | outStack addAll: s ] ].
-
-			inT := outTemps copy.
-			inS := outStack copy.
-			ins transferLivenessAtDepth: inDepth temps: inT stack: inS.
-
-			oldTSize := (liveTempsByPc at: pc) size.
-			oldSSize := (liveStackByPc at: pc) size.
-			(liveTempsByPc at: pc) addAll: inT.
-			(liveStackByPc at: pc) addAll: inS.
-			((liveTempsByPc at: pc) size > oldTSize or: [ (liveStackByPc at: pc) size > oldSSize ])
-				ifTrue: [ changed := true ] ] ]
 ]
 
 { #category : 'private' }
@@ -402,7 +360,7 @@ LLVMAOTEscapeAnalyzer >> mergeAbstractVal: a with: b [
 LLVMAOTEscapeAnalyzer >> mergeState: outState intoPc: targetPc [
 
 	| cur changed newTemps newStack liveT maskedTemps |
-	liveT := liveTempsByPc at: targetPc ifAbsent: [ Set new ].
+	liveT := decoder liveTempsAtPc: targetPc.
 	maskedTemps := outState first copy.
 	1 to: maskedTemps size do: [ :i |
 		(liveT includes: i - 1) ifFalse: [ maskedTemps at: i put: #unknown ] ].
@@ -439,8 +397,8 @@ LLVMAOTEscapeAnalyzer >> pruneEscapedAcrossBailouts [
 		state := inStatesByPc at: pc ifAbsent: [ nil ].
 		(state notNil and: [ self canInstructionBailOut: ins abstractState: state inDepth: inDepth ]) ifTrue: [
 			| liveT liveS |
-			liveT := liveTempsByPc at: pc ifAbsent: [ #(  ) ].
-			liveS := liveStackByPc at: pc ifAbsent: [ #(  ) ].
+			liveT := decoder liveTempsAtPc: pc.
+			liveS := decoder liveStackAtPc: pc.
 			liveT do: [ :tIdx |
 				(tIdx between: 0 and: numTemps - 1) ifTrue: [
 					self markAbstractValEscaped: (state first at: tIdx + 1) ] ].

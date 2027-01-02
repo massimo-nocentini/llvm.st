@@ -1365,60 +1365,6 @@ LLVMAOTSpecializationAndVectorPass >> combineIntervalsSub: iv1 with: iv2 [
 ]
 
 { #category : 'private - vec matching' }
-LLVMAOTSpecializationAndVectorPass >> computeLiveTempsAt: startPc [
-
-	| byPc reachable work useAt defAt liveIn changed |
-	byPc := self decoder byPc.
-	reachable := Set new.
-	work := OrderedCollection with: startPc.
-	[ work isEmpty ] whileFalse: [
-		| p |
-		p := work removeLast.
-		((reachable includes: p) not and: [ byPc includesKey: p ]) ifTrue: [
-			reachable add: p.
-			(self successorsForInstruction: (byPc at: p)) do: [ :s |
-				(reachable includes: s) ifFalse: [ work add: s ] ] ] ].
-
-	useAt := Dictionary new.
-	defAt := Dictionary new.
-	reachable do: [ :p |
-		| ins u d pt dt |
-		ins := byPc at: p.
-		u := Set new.
-		d := Set new.
-		pt := self decodePushTemp: ins.
-		pt
-			ifNotNil: [ u add: pt ]
-			ifNil: [
-				(ins opcode between: 251 and: 253) ifTrue: [
-					u add: ins remoteTempVectorIndex ] ].
-		dt := self decodePopStoreTemp: ins.
-		dt
-			ifNotNil: [ d add: dt ]
-			ifNil: [
-				ins opcode = 245 ifTrue: [ d add: ins operand ] ].
-		useAt at: p put: u.
-		defAt at: p put: d ].
-
-	liveIn := Dictionary new.
-	reachable do: [ :p | liveIn at: p put: Set new ].
-	changed := true.
-	[ changed ] whileTrue: [
-		changed := false.
-		reachable do: [ :p |
-			| outS newIn |
-			outS := Set new.
-			(self successorsForInstruction: (byPc at: p)) do: [ :s |
-				(liveIn at: s ifAbsent: [ nil ]) ifNotNil: [ :sIn | outS addAll: sIn ] ].
-			newIn := (useAt at: p) copy.
-			outS do: [ :t | ((defAt at: p) includes: t) ifFalse: [ newIn add: t ] ].
-			newIn ~= (liveIn at: p) ifTrue: [
-				liveIn at: p put: newIn.
-				changed := true ] ] ].
-	^ liveIn at: startPc ifAbsent: [ Set new ]
-]
-
-{ #category : 'private - vec matching' }
 LLVMAOTSpecializationAndVectorPass >> decodePopStoreTemp: ins [
 
 	| op |
@@ -1760,7 +1706,7 @@ LLVMAOTSpecializationAndVectorPass >> verifyAndBuildVectorPlanForHdr: hdrPc hdrM
 	((ctx at: #allArrays) isEmpty or: [
 		 (ctx at: #stores) isEmpty and: [ writtenTemps isEmpty ] ]) ifTrue: [ ^ nil ].
 
-	liveAtExit := self computeLiveTempsAt: (hdrMatch at: #exitPc).
+	liveAtExit := self decoder liveTempsAtPc: (hdrMatch at: #exitPc).
 	reductions := OrderedCollection new.
 	writtenTemps asSortedCollection do: [ :ti |
 		| finalE |

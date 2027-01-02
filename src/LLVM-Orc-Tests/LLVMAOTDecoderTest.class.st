@@ -41,3 +41,16 @@ LLVMAOTDecoderTest >> testRemoteTempAccessUsesTheTempVector [
 		self assert: liveTemps asSortedCollection asArray equals: usedTemps.
 		self assert: liveSlots asSortedCollection asArray equals: usedSlots ]
 ]
+
+{ #category : 'tests' }
+LLVMAOTDecoderTest >> testLivenessFlowsBackwardsThroughALoop [
+	"s (temp 1) is read after the loop only, so it is live in the whole loop. i (temp 2) is dead where it is assigned."
+
+	| dec |
+	"0 push 0; 1 pop s; 2 push 0; 3 pop i; 4 push i; 5 push arg; 6 <; 7 jumpFalse -> 16; 8 push i; 9 push 1; 10 +; 11 pop i; 12 long jump -> 4; 16 push s; 17 return"
+	dec := LLVMSistaDecoder decodeBytecodes: #[ 80 209 80 210 66 64 98 199 66 81 96 210 225 255 237 244 65 92 ].
+	#( 0 #( 0 ) 2 #( 0 1 ) 4 #( 0 1 2 ) 11 #( 0 1 ) 12 #( 0 1 2 ) 16 #( 1 ) 17 #( ) ) pairsDo: [ :pc :live |
+		self assert: (dec liveTempsAtPc: pc) asSortedCollection asArray equals: live ].
+	#( 0 #( ) 6 #( 1 2 ) 7 #( 1 ) 11 #( 1 ) 12 #( ) 17 #( 1 ) ) pairsDo: [ :pc :live |
+		self assert: (dec liveStackAtPc: pc) asSortedCollection asArray equals: live ]
+]
