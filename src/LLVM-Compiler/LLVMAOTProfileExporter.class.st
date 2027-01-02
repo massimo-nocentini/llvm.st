@@ -498,6 +498,17 @@ LLVMAOTProfileExporter class >> validateKnownSendLiterals: rawValue numLiterals:
 ]
 
 { #category : 'private' }
+LLVMAOTProfileExporter >> addEntry: baseEntry target: aTargetSymbol at: key [
+	"Add an entry with a neutral merge state"
+
+	aTargetSymbol == #all ifFalse: [
+		baseEntry at: 'aot_target' put: aTargetSymbol asString ].
+	byKey at: key put: baseEntry.
+	mergeStateByKey at: key put: self newMergeState.
+	entryOrder add: key
+]
+
+{ #category : 'private' }
 LLVMAOTProfileExporter >> byteArray: aBytes sortsBefore: bBytes [
 
 	| minLen |
@@ -649,7 +660,7 @@ LLVMAOTProfileExporter >> extractKnownSendLiteralsFrom: aCompiledMethod [
 { #category : 'private' }
 LLVMAOTProfileExporter >> finalizeEntry: entry fromState: state [
 
-	| specsByKey orderedStates specsOut kselSet genFastMath fromImage |
+	| specsByKey kselSet genFastMath |
 	entry at: 'sources' put: (state at: #sources) asArray sorted.
 	entry at: 'aliases' put: (state at: #aliases) asArray sorted.
 
@@ -660,7 +671,6 @@ LLVMAOTProfileExporter >> finalizeEntry: entry fromState: state [
 		ifTrue: [ entry at: 'aot_vectorize' put: true ]
 		ifFalse: [ entry removeKey: 'aot_vectorize' ifAbsent: [  ] ].
 	genFastMath := (state at: #genFastMath ifAbsent: [ false ]) == true.
-	fromImage := (state at: #fromImage ifAbsent: [ false ]) == true.
 	genFastMath
 		ifTrue: [ entry at: 'aot_fast_math' put: true ]
 		ifFalse: [ entry removeKey: 'aot_fast_math' ifAbsent: [  ] ].
@@ -671,29 +681,9 @@ LLVMAOTProfileExporter >> finalizeEntry: entry fromState: state [
 	specsByKey := state at: #specsByKey.
 	specsByKey isNotEmpty
 		ifTrue: [
-			orderedStates := specsByKey values asArray sorted: [ :a :b |
-				                 self typeMap: (a at: #types) sortsBefore: (b at: #types) ].
-			orderedStates size > self class maxSpecializations ifTrue: [
-				orderedStates := orderedStates copyFrom: 1 to: self class maxSpecializations ].
-			specsOut := orderedStates collect: [ :specState |
-				            | spec specFastMath |
-				            spec := Dictionary new.
-				            spec at: 'types' put: (specState at: #types) copy.
-				            ((specState at: #unrollConflict) not and: [ (specState at: #unroll) notNil ])
-					            ifTrue: [ spec at: 'unroll' put: (specState at: #unroll) ].
-				            (specState at: #vectorize)
-					            ifTrue: [ spec at: 'vectorize' put: true ].
-				            specFastMath := (specState at: #fastMath ifAbsent: [ false ]) == true.
-				            fromImage ifTrue: [ specFastMath := specFastMath and: [ genFastMath ] ].
-				            specFastMath
-					            ifTrue: [ spec at: 'fastMath' put: true ]
-					            ifFalse: [ genFastMath ifTrue: [ spec at: 'fastMath' put: false ] ].
-				            (specState at: #branchless ifAbsent: [ false ])
-					            ifTrue: [ spec at: 'branchless' put: true ].
-				            (specState at: #sources) isNotEmpty ifTrue: [
-					            spec at: 'sources' put: (specState at: #sources) asArray sorted ].
-				            spec ].
-			entry at: 'specializations' put: specsOut ]
+			entry
+				at: 'specializations'
+				put: (self specializationRecordsFrom: specsByKey methodFastMath: genFastMath) ]
 		ifFalse: [ entry removeKey: 'specializations' ifAbsent: [  ] ].
 
 	kselSet := state at: #kselSet.
@@ -718,55 +708,6 @@ LLVMAOTProfileExporter >> hexDigitValue: aCharacter [
 	(cp >= 65 and: [ cp <= 70 ]) ifTrue: [ ^ cp - 55 ].
 	(cp >= 97 and: [ cp <= 102 ]) ifTrue: [ ^ cp - 87 ].
 	^ -1
-]
-
-{ #category : 'private' }
-LLVMAOTProfileExporter >> initialMergeStateForHints: hints sourceTag: effectiveTag alias: aliasName kselSet: kselSet fromImage: fromImageFlag primaryMethod: aCompiledMethodOrNil [
-
-	| typeMap unrollVal vecVal fastMathVal branchlessVal incomingGenUnroll incomingGenVec incomingGenFastMath incomingGenBranchless state |
-	typeMap := hints at: #types.
-	unrollVal := hints at: #unroll.
-	vecVal := hints at: #vectorize.
-	fastMathVal := (hints at: #fastMath ifAbsent: [ false ]) == true.
-	branchlessVal := (hints at: #branchless ifAbsent: [ false ]) == true.
-	incomingGenUnroll := typeMap isEmpty
-		                     ifTrue: [ unrollVal ]
-		                     ifFalse: [ nil ].
-	incomingGenVec := typeMap isEmpty
-		                  ifTrue: [ vecVal ]
-		                  ifFalse: [ false ].
-	"Method-level <llvmFastMath> applies to both generic and specialized variants for Live ORC / Offline AOT parity."
-	incomingGenFastMath := fastMathVal.
-	incomingGenBranchless := typeMap isEmpty
-		                         ifTrue: [ branchlessVal ]
-		                         ifFalse: [ false ].
-	state := Dictionary new
-		         at: #sources put: (Set with: effectiveTag);
-		         at: #aliases put: (Set with: aliasName);
-		         at: #fromImage put: fromImageFlag;
-		         at: #primaryMethod put: aCompiledMethodOrNil;
-		         at: #genUnroll put: incomingGenUnroll;
-		         at: #genUnrollConflict put: false;
-		         at: #genVectorize put: incomingGenVec;
-		         at: #genFastMath put: incomingGenFastMath;
-		         at: #genBranchless put: incomingGenBranchless;
-		         at: #kselSet put: (kselSet ifNotNil: [ kselSet copy ]);
-		         at: #specsByKey put: Dictionary new;
-		         yourself.
-	typeMap isNotEmpty ifTrue: [
-		| sigKey |
-		sigKey := self canonicalTypeKeyFor: typeMap.
-		(state at: #specsByKey) at: sigKey put: (Dictionary new
-				 at: #types put: typeMap copy;
-				 at: #sources put: (Set with: effectiveTag);
-				 at: #fromImage put: fromImageFlag;
-				 at: #unroll put: unrollVal;
-				 at: #unrollConflict put: false;
-				 at: #vectorize put: vecVal;
-				 at: #fastMath put: fastMathVal;
-				 at: #branchless put: branchlessVal;
-				 yourself) ].
-	^ state
 ]
 
 { #category : 'initialization' }
@@ -829,78 +770,43 @@ LLVMAOTProfileExporter >> mergeHints: hints sourceTag: effectiveTag intoState: s
 	"Merge live-image pragma hints into `state`:
 	- unroll: nil + v -> v; v + v -> v; v1 + v2 (v1 ~= v2) -> dropped with persistent conflict flag;
 	- vectorize / branchless: false/absent + true -> true (opt-in logical OR union);
-	- fastMath: live image pragma is authoritative over any prior offline JSON entry; when two live methods share the same key, combine with logical AND so fast-math is never silently widened (dropFastMathSharedWithPlainTwins does the same for live methods that are not exported)."
+	- fastMath: live image pragma is authoritative over any prior offline JSON entry; when two live methods share the same key, combine with logical AND so fast-math is never silently widened (dropFastMathSharedWithPlainTwins does the same for live methods that are not exported). It applies to the generic code and to the specializations, unlike the other hints."
 
-	| typeMap unrollVal vecVal fastMathVal branchlessVal incomingGenUnroll incomingGenVec incomingGenFastMath incomingGenBranchless wasFromImage |
-	typeMap := hints at: #types.
-	unrollVal := hints at: #unroll.
-	vecVal := hints at: #vectorize.
-	fastMathVal := (hints at: #fastMath ifAbsent: [ false ]) == true.
-	branchlessVal := (hints at: #branchless ifAbsent: [ false ]) == true.
-	incomingGenUnroll := typeMap isEmpty
-		                     ifTrue: [ unrollVal ]
-		                     ifFalse: [ nil ].
-	incomingGenVec := typeMap isEmpty
-		                  ifTrue: [ vecVal ]
-		                  ifFalse: [ false ].
-	incomingGenFastMath := fastMathVal.
-	incomingGenBranchless := typeMap isEmpty
-		                         ifTrue: [ branchlessVal ]
-		                         ifFalse: [ false ].
-
-	self
-		mergeUnroll: incomingGenUnroll
-		into: state
-		key: #genUnroll
-		conflictKey: #genUnrollConflict.
-	incomingGenVec ifTrue: [ state at: #genVectorize put: true ].
-	wasFromImage := (state at: #fromImage ifAbsent: [ false ]) == true.
-	wasFromImage
+	| types fastMath |
+	types := hints at: #types.
+	fastMath := (hints at: #fastMath ifAbsent: [ false ]) == true.
+	state at: #genFastMath put: (fastMath and: [
+			 (state at: #fromImage) not or: [ state at: #genFastMath ] ]).
+	state at: #fromImage put: true.
+	types isEmpty
 		ifTrue: [
-			state
-				at: #genFastMath
-				put: ((state at: #genFastMath ifAbsent: [ false ]) and: [ incomingGenFastMath ]) ]
+			self
+				mergeUnroll: (hints at: #unroll)
+				into: state
+				key: #genUnroll
+				conflictKey: #genUnrollConflict.
+			(hints at: #vectorize) ifTrue: [ state at: #genVectorize put: true ].
+			(hints at: #branchless ifAbsent: [ false ]) == true ifTrue: [
+				state at: #genBranchless put: true ] ]
 		ifFalse: [
-			state at: #fromImage put: true.
-			state at: #genFastMath put: incomingGenFastMath.
-			incomingGenFastMath ifFalse: [
-				(state at: #specsByKey) valuesDo: [ :spSt | spSt at: #fastMath put: false ] ] ].
-	incomingGenBranchless ifTrue: [ state at: #genBranchless put: true ].
-
-	typeMap isNotEmpty ifTrue: [
-		| sigKey specsByKey specState |
-		sigKey := self canonicalTypeKeyFor: typeMap.
-		specsByKey := state at: #specsByKey.
-		specState := specsByKey at: sigKey ifAbsent: [ nil ].
-		specState
-			ifNil: [
-				specsByKey at: sigKey put: (Dictionary new
-						 at: #types put: typeMap copy;
-						 at: #sources put: (Set with: effectiveTag);
-						 at: #fromImage put: true;
-						 at: #unroll put: unrollVal;
-						 at: #unrollConflict put: false;
-						 at: #vectorize put: vecVal;
-						 at: #fastMath put: fastMathVal;
-						 at: #branchless put: branchlessVal;
-						 yourself) ]
-			ifNotNil: [
-				(specState at: #sources) add: effectiveTag.
-				self
-					mergeUnroll: unrollVal
-					into: specState
-					key: #unroll
-					conflictKey: #unrollConflict.
-				vecVal ifTrue: [ specState at: #vectorize put: true ].
-				(specState at: #fromImage ifAbsent: [ false ]) == true
-					ifTrue: [
-						specState
-							at: #fastMath
-							put: ((specState at: #fastMath ifAbsent: [ false ]) and: [ fastMathVal ]) ]
-					ifFalse: [
-						specState at: #fromImage put: true.
-						specState at: #fastMath put: fastMathVal ].
-				branchlessVal ifTrue: [ specState at: #branchless put: true ] ] ]
+			| specState |
+			specState := (state at: #specsByKey)
+				             at: (self canonicalTypeKeyFor: types)
+				             ifAbsentPut: [ self newSpecStateFor: types fastMath: true ].
+			(specState at: #sources) add: effectiveTag.
+			self
+				mergeUnroll: (hints at: #unroll)
+				into: specState
+				key: #unroll
+				conflictKey: #unrollConflict.
+			(hints at: #vectorize) ifTrue: [ specState at: #vectorize put: true ].
+			(hints at: #branchless ifAbsent: [ false ]) == true ifTrue: [
+				specState at: #branchless put: true ].
+			specState at: #fastMath put: (fastMath and: [
+					 (specState at: #fromImage) not or: [ specState at: #fastMath ] ]).
+			specState at: #fromImage put: true ].
+	(state at: #genFastMath) ifFalse: [
+		(state at: #specsByKey) valuesDo: [ :each | each at: #fastMath put: false ] ]
 ]
 
 { #category : 'private' }
@@ -918,7 +824,7 @@ LLVMAOTProfileExporter >> mergeKselSet: incomingKselSet intoState: state [
 { #category : 'private' }
 LLVMAOTProfileExporter >> mergeNormalizedProfileEntry: normEntry defaultSourceTag: defaultTag [
 
-	| key incomingTarget effectiveDefaultTag inSources inAliases inGenUnroll inGenVec inGenFastMath inGenBranchless inSpecs inKselRaw inKselSet existing name |
+	| key incomingTarget effectiveDefaultTag inSources inAliases inGenFastMath inSpecs inKselRaw state genFastMath name |
 	incomingTarget := (normEntry at: 'aot_target' ifAbsent: [ 'all' ]) asSymbol.
 	(self methodMatchesRequestedTarget: incomingTarget) ifFalse: [ ^ self ].
 
@@ -931,137 +837,56 @@ LLVMAOTProfileExporter >> mergeNormalizedProfileEntry: normEntry defaultSourceTa
 	inSources isEmpty ifTrue: [ inSources := { effectiveDefaultTag } ].
 	inAliases := normEntry at: 'aliases' ifAbsent: [ { name } ].
 	inAliases isEmpty ifTrue: [ inAliases := { name } ].
-	inGenUnroll := normEntry at: 'aot_unroll' ifAbsent: [ nil ].
-	inGenVec := (normEntry at: 'aot_vectorize' ifAbsent: [ false ]) == true.
 	inGenFastMath := (normEntry at: 'aot_fast_math' ifAbsent: [ false ]) == true.
-	inGenBranchless := (normEntry at: 'aot_branchless' ifAbsent: [ false ]) == true.
 	inSpecs := normEntry at: 'specializations' ifAbsent: [ #(  ) ].
 	inKselRaw := normEntry at: 'known_send_literals' ifAbsent: [ nil ].
-	inKselSet := inKselRaw ifNotNil: [
-		             (inKselRaw collect: [ :pair | pair first -> pair second ]) asSet ].
 
-	existing := byKey at: key ifAbsent: [ nil ].
-	existing
-		ifNotNil: [
-			| state prevTarget mergedTarget specsByKey genFastMath |
-			state := mergeStateByKey at: key.
-			prevTarget := (existing at: 'aot_target' ifAbsent: [ 'all' ]) asSymbol.
-			mergedTarget := self mergeTarget: prevTarget with: incomingTarget.
-			mergedTarget ~= prevTarget ifTrue: [
-				existing removeKey: 'aot_target' ifAbsent: [  ] ].
+	byKey
+		at: key
+		ifPresent: [ :existing |
+			self mergeTarget: incomingTarget intoEntry: existing.
+			((mergeStateByKey at: key) at: #fromImage) ifFalse: [
+				name < (existing at: 'name') ifTrue: [ existing at: 'name' put: name ] ] ]
+		ifAbsent: [
+			| baseEntry |
+			baseEntry := Dictionary new.
+			#( 'name' 'header_oop' 'num_args' 'num_temps' 'num_literals' 'bc_start' 'bc_len' 'fnv1a_64' 'bytecodes' )
+				do: [ :each | baseEntry at: each put: (normEntry at: each) ].
+			self addEntry: baseEntry target: incomingTarget at: key ].
 
-			(state at: #sources) addAll: inSources.
-			(state at: #aliases) addAll: inAliases.
-			(state at: #fromImage) ifFalse: [
-				name < (existing at: 'name') ifTrue: [
-					existing at: 'name' put: name ] ].
+	state := mergeStateByKey at: key.
+	(state at: #sources) addAll: inSources.
+	(state at: #aliases) addAll: inAliases.
+	self
+		mergeUnroll: (normEntry at: 'aot_unroll' ifAbsent: [ nil ])
+		into: state
+		key: #genUnroll
+		conflictKey: #genUnrollConflict.
+	(normEntry at: 'aot_vectorize' ifAbsent: [ false ]) == true ifTrue: [
+		state at: #genVectorize put: true ].
+	(normEntry at: 'aot_branchless' ifAbsent: [ false ]) == true ifTrue: [
+		state at: #genBranchless put: true ].
+	self
+		mergeKselSet: (inKselRaw ifNotNil: [
+				 (inKselRaw collect: [ :pair | pair first -> pair second ]) asSet ])
+		intoState: state.
 
-			self
-				mergeUnroll: inGenUnroll
-				into: state
-				key: #genUnroll
-				conflictKey: #genUnrollConflict.
-			inGenVec ifTrue: [ state at: #genVectorize put: true ].
-			"An entry without a specialization uses its method-level fast math for those types"
-			genFastMath := state at: #genFastMath ifAbsent: [ false ].
-			(state at: #fromImage) ifFalse: [
-				state at: #genFastMath put: (genFastMath and: [ inGenFastMath ]).
-				inGenFastMath ifFalse: [
-					| inSpecKeys |
-					inSpecKeys := inSpecs collect: [ :sp | self canonicalTypeKeyFor: (sp at: 'types') ].
-					(state at: #specsByKey) keysAndValuesDo: [ :specKey :specState |
-						(inSpecKeys includes: specKey) ifFalse: [ specState at: #fastMath put: false ] ] ] ].
-			inGenBranchless ifTrue: [ state at: #genBranchless put: true ].
-			self mergeKselSet: inKselSet intoState: state.
-
-			specsByKey := state at: #specsByKey.
-			inSpecs do: [ :sp |
-				| spTypes sigKey spSources spUnroll spVec spFastMath spBranchless specState |
-				spTypes := sp at: 'types'.
-				sigKey := self canonicalTypeKeyFor: spTypes.
-				spSources := sp at: 'sources' ifAbsent: [ inSources ].
-				spSources isEmpty ifTrue: [ spSources := inSources ].
-				spUnroll := sp at: 'unroll' ifAbsent: [ nil ].
-				spVec := (sp at: 'vectorize' ifAbsent: [ false ]) == true.
-				spFastMath := (sp at: 'fastMath' ifAbsent: [ inGenFastMath ]) == true.
-				spBranchless := (sp at: 'branchless' ifAbsent: [ false ]) == true.
-				specState := specsByKey at: sigKey ifAbsent: [ nil ].
-				specState
-					ifNil: [
-						specsByKey at: sigKey put: (Dictionary new
-								 at: #types put: spTypes copy;
-								 at: #sources put: spSources asSet;
-								 at: #fromImage put: false;
-								 at: #unroll put: spUnroll;
-								 at: #unrollConflict put: false;
-								 at: #vectorize put: spVec;
-								 at: #fastMath put: (spFastMath and: [ genFastMath ]);
-								 at: #branchless put: spBranchless;
-								 yourself) ]
-					ifNotNil: [
-						(specState at: #sources) addAll: spSources.
-						self
-							mergeUnroll: spUnroll
-							into: specState
-							key: #unroll
-							conflictKey: #unrollConflict.
-						spVec ifTrue: [ specState at: #vectorize put: true ].
-						(specState at: #fromImage ifAbsent: [ false ]) ifFalse: [
-							specState
-								at: #fastMath
-								put: ((specState at: #fastMath ifAbsent: [ false ]) and: [ spFastMath ]) ].
-						spBranchless ifTrue: [ specState at: #branchless put: true ] ] ] ]
-		ifNil: [
-			| baseEntry state specsByKey |
-			baseEntry := Dictionary new
-				             at: 'name' put: name;
-				             at: 'header_oop' put: (normEntry at: 'header_oop');
-				             at: 'num_args' put: (normEntry at: 'num_args');
-				             at: 'num_temps' put: (normEntry at: 'num_temps');
-				             at: 'num_literals' put: (normEntry at: 'num_literals');
-				             at: 'bc_start' put: (normEntry at: 'bc_start');
-				             at: 'bc_len' put: (normEntry at: 'bc_len');
-				             at: 'fnv1a_64' put: (normEntry at: 'fnv1a_64');
-				             at: 'bytecodes' put: (normEntry at: 'bytecodes');
-				             yourself.
-			incomingTarget == #all ifFalse: [
-				baseEntry at: 'aot_target' put: incomingTarget asString ].
-
-			specsByKey := Dictionary new.
-			inSpecs do: [ :sp |
-				| spTypes sigKey spSources |
-				spTypes := sp at: 'types'.
-				sigKey := self canonicalTypeKeyFor: spTypes.
-				spSources := sp at: 'sources' ifAbsent: [ inSources ].
-				spSources isEmpty ifTrue: [ spSources := inSources ].
-				specsByKey at: sigKey put: (Dictionary new
-						 at: #types put: spTypes copy;
-						 at: #sources put: spSources asSet;
-						 at: #fromImage put: false;
-						 at: #unroll put: (sp at: 'unroll' ifAbsent: [ nil ]);
-						 at: #unrollConflict put: false;
-						 at: #vectorize put: ((sp at: 'vectorize' ifAbsent: [ false ]) == true);
-						 at: #fastMath put: ((sp at: 'fastMath' ifAbsent: [ inGenFastMath ]) == true);
-						 at: #branchless put: ((sp at: 'branchless' ifAbsent: [ false ]) == true);
-						 yourself) ].
-
-			state := Dictionary new
-				         at: #sources put: inSources asSet;
-				         at: #aliases put: inAliases asSet;
-				         at: #fromImage put: false;
-				         at: #primaryMethod put: nil;
-				         at: #genUnroll put: inGenUnroll;
-				         at: #genUnrollConflict put: false;
-				         at: #genVectorize put: inGenVec;
-				         at: #genFastMath put: inGenFastMath;
-				         at: #genBranchless put: inGenBranchless;
-				         at: #kselSet put: (inKselSet ifNotNil: [ inKselSet copy ]);
-				         at: #specsByKey put: specsByKey;
-				         yourself.
-
-			byKey at: key put: baseEntry.
-			mergeStateByKey at: key put: state.
-			entryOrder add: key ]
+	"An entry without a specialization uses its method-level fast math for those types"
+	genFastMath := state at: #genFastMath.
+	((state at: #fromImage) or: [ inGenFastMath ]) ifFalse: [
+		| inSpecKeys |
+		state at: #genFastMath put: false.
+		inSpecKeys := inSpecs collect: [ :sp | self canonicalTypeKeyFor: (sp at: 'types') ].
+		(state at: #specsByKey) keysAndValuesDo: [ :specKey :specState |
+			(inSpecKeys includes: specKey) ifFalse: [ specState at: #fastMath put: false ] ] ].
+	inSpecs do: [ :sp |
+		self
+			mergeSpecialization: sp
+			intoSpecState: ((state at: #specsByKey)
+					 at: (self canonicalTypeKeyFor: (sp at: 'types'))
+					 ifAbsentPut: [ self newSpecStateFor: (sp at: 'types') fastMath: genFastMath ])
+			defaultSources: inSources
+			methodFastMath: inGenFastMath ]
 ]
 
 { #category : 'merging' }
@@ -1131,6 +956,37 @@ LLVMAOTProfileExporter >> mergeProfileJSON: aJSONString defaultSourceTag: defaul
 ]
 
 { #category : 'private' }
+LLVMAOTProfileExporter >> mergeSpecialization: aSpecDict intoSpecState: specState defaultSources: defaultSources methodFastMath: methodFastMath [
+	"Merge a normalized specialization of a profile. The fast math of a live method wins over the one of a profile."
+
+	| sources |
+	sources := aSpecDict at: 'sources' ifAbsent: [ #(  ) ].
+	sources isEmpty ifTrue: [ sources := defaultSources ].
+	(specState at: #sources) addAll: sources.
+	self
+		mergeUnroll: (aSpecDict at: 'unroll' ifAbsent: [ nil ])
+		into: specState
+		key: #unroll
+		conflictKey: #unrollConflict.
+	(aSpecDict at: 'vectorize' ifAbsent: [ false ]) == true ifTrue: [
+		specState at: #vectorize put: true ].
+	(aSpecDict at: 'branchless' ifAbsent: [ false ]) == true ifTrue: [
+		specState at: #branchless put: true ].
+	((specState at: #fromImage) or: [
+		 (aSpecDict at: 'fastMath' ifAbsent: [ methodFastMath ]) == true ]) ifFalse: [
+		specState at: #fastMath put: false ]
+]
+
+{ #category : 'private' }
+LLVMAOTProfileExporter >> mergeTarget: aTargetSymbol intoEntry: baseEntry [
+
+	| previous |
+	previous := (baseEntry at: 'aot_target' ifAbsent: [ #all ]) asSymbol.
+	(self mergeTarget: previous with: aTargetSymbol) = previous ifFalse: [
+		baseEntry removeKey: 'aot_target' ]
+]
+
+{ #category : 'private' }
 LLVMAOTProfileExporter >> mergeTarget: existingTarget with: newTarget [
 
 	existingTarget == newTarget ifTrue: [ ^ existingTarget ].
@@ -1157,6 +1013,41 @@ LLVMAOTProfileExporter >> methodMatchesRequestedTarget: declaredTarget [
 
 	target == #all ifTrue: [ ^ true ].
 	^ declaredTarget == #all or: [ declaredTarget == target ]
+]
+
+{ #category : 'private' }
+LLVMAOTProfileExporter >> newMergeState [
+	"The merge state of an entry before anything is merged into it. Fast math is combined with AND, so it starts true."
+
+	^ Dictionary new
+		  at: #sources put: Set new;
+		  at: #aliases put: Set new;
+		  at: #fromImage put: false;
+		  at: #primaryMethod put: nil;
+		  at: #genUnroll put: nil;
+		  at: #genUnrollConflict put: false;
+		  at: #genVectorize put: false;
+		  at: #genFastMath put: true;
+		  at: #genBranchless put: false;
+		  at: #kselSet put: nil;
+		  at: #specsByKey put: Dictionary new;
+		  yourself
+]
+
+{ #category : 'private' }
+LLVMAOTProfileExporter >> newSpecStateFor: aTypeDict fastMath: aBoolean [
+	"The merge state of a specialization before anything is merged into it. aBoolean is the fast math of what was merged into its entry before."
+
+	^ Dictionary new
+		  at: #types put: aTypeDict copy;
+		  at: #sources put: Set new;
+		  at: #fromImage put: false;
+		  at: #unroll put: nil;
+		  at: #unrollConflict put: false;
+		  at: #vectorize put: false;
+		  at: #fastMath put: aBoolean;
+		  at: #branchless put: false;
+		  yourself
 ]
 
 { #category : 'private' }
@@ -1197,7 +1088,7 @@ LLVMAOTProfileExporter >> parseUint64: aValue ifInvalid: aBlock [
 { #category : 'private' }
 LLVMAOTProfileExporter >> processMethod: aCompiledMethod [
 
-	| invalidReason rawTarget declaredTarget hints report headerOop headerHex bytecodes key name existing effectiveTag ksels kselSet |
+	| invalidReason rawTarget declaredTarget hints report headerOop headerHex bytecodes key name state effectiveTag ksels kselSet |
 	invalidReason := nil.
 	rawTarget := LLVMAOTPragmaPlugin
 		             aotTargetForMethod: aCompiledMethod
@@ -1237,20 +1128,10 @@ LLVMAOTProfileExporter >> processMethod: aCompiledMethod [
 	ksels := self extractKnownSendLiteralsFrom: aCompiledMethod.
 	kselSet := (ksels collect: [ :pair | pair first -> pair second ]) asSet.
 
-	existing := byKey at: key ifAbsent: [ nil ].
-	existing
-		ifNotNil: [
-			| state prevTarget mergedTarget |
-			state := mergeStateByKey at: key.
-			prevTarget := (existing at: 'aot_target' ifAbsent: [ #all ]) asSymbol.
-			mergedTarget := self mergeTarget: prevTarget with: declaredTarget.
-			mergedTarget ~= prevTarget ifTrue: [
-				existing removeKey: 'aot_target' ifAbsent: [  ] ].
-			(state at: #sources) add: effectiveTag.
-			(state at: #aliases) add: name.
-			self mergeHints: hints sourceTag: effectiveTag intoState: state.
-			self mergeKselSet: kselSet intoState: state ]
-		ifNil: [
+	byKey
+		at: key
+		ifPresent: [ :existing | self mergeTarget: declaredTarget intoEntry: existing ]
+		ifAbsent: [
 			| entry |
 			entry := Dictionary new.
 			entry at: 'name' put: name.
@@ -1262,19 +1143,14 @@ LLVMAOTProfileExporter >> processMethod: aCompiledMethod [
 			entry at: 'bc_len' put: bytecodes size.
 			entry at: 'fnv1a_64' put: report contentHashHex.
 			entry at: 'bytecodes' put: bytecodes.
-			declaredTarget == #all ifFalse: [
-				entry at: 'aot_target' put: declaredTarget asString ].
-			byKey at: key put: entry.
-			mergeStateByKey
-				at: key
-				put: (self
-						 initialMergeStateForHints: hints
-						 sourceTag: effectiveTag
-						 alias: name
-						 kselSet: kselSet
-						 fromImage: true
-						 primaryMethod: aCompiledMethod).
-			entryOrder add: key ]
+			self addEntry: entry target: declaredTarget at: key ].
+
+	state := mergeStateByKey at: key.
+	(state at: #primaryMethod) ifNil: [ state at: #primaryMethod put: aCompiledMethod ].
+	(state at: #sources) add: effectiveTag.
+	(state at: #aliases) add: name.
+	self mergeHints: hints sourceTag: effectiveTag intoState: state.
+	self mergeKselSet: kselSet intoState: state
 ]
 
 { #category : 'private' }
@@ -1362,6 +1238,30 @@ LLVMAOTProfileExporter >> sourceTag [
 LLVMAOTProfileExporter >> sourceTag: aString [
 
 	sourceTag := aString
+]
+
+{ #category : 'private' }
+LLVMAOTProfileExporter >> specializationRecordsFrom: specsByKey methodFastMath: methodFastMath [
+	"Answer the first maxSpecializations specializations in a fixed order, as they appear in the profile"
+
+	| ordered |
+	ordered := specsByKey values asArray sorted: [ :a :b |
+		           self typeMap: (a at: #types) sortsBefore: (b at: #types) ].
+	^ (ordered first: (ordered size min: self class maxSpecializations)) collect: [ :specState |
+		  | record |
+		  record := Dictionary new
+			            at: 'types' put: (specState at: #types) copy;
+			            yourself.
+		  ((specState at: #unrollConflict) not and: [ (specState at: #unroll) notNil ]) ifTrue: [
+			  record at: 'unroll' put: (specState at: #unroll) ].
+		  (specState at: #vectorize) ifTrue: [ record at: 'vectorize' put: true ].
+		  (specState at: #fastMath)
+			  ifTrue: [ record at: 'fastMath' put: true ]
+			  ifFalse: [ methodFastMath ifTrue: [ record at: 'fastMath' put: false ] ].
+		  (specState at: #branchless) ifTrue: [ record at: 'branchless' put: true ].
+		  (specState at: #sources) isNotEmpty ifTrue: [
+			  record at: 'sources' put: (specState at: #sources) asArray sorted ].
+		  record ]
 ]
 
 { #category : 'accessing' }
@@ -1531,63 +1431,25 @@ LLVMAOTProfileExporter >> validateAndNormalizeProfileEntry: rawEntry ifInvalid: 
 		| rawSpecs |
 		rawSpecs := rawEntry at: 'specializations'.
 		rawSpecs ifNotNil: [
-			| specBySig orderedStates |
+			| specBySig |
 			(rawSpecs isCollection and: [ rawSpecs isSequenceable and: [ rawSpecs isString not ] ]) ifFalse: [
 				^ invalidBlock value: '''specializations'' must be a list' ].
 			specBySig := Dictionary new.
 			rawSpecs do: [ :rawSp |
-				| sp spTypes sigKey cur |
+				| sp spTypes |
 				sp := self
 					      validateSpecializationDict: rawSp
 					      numArgs: expArgs
 					      ifInvalid: [ :msg | ^ invalidBlock value: msg ].
 				spTypes := sp at: 'types'.
-				sigKey := self canonicalTypeKeyFor: spTypes.
-				cur := specBySig at: sigKey ifAbsent: [ nil ].
-				cur
-					ifNil: [
-						specBySig at: sigKey put: (Dictionary new
-								 at: #types put: spTypes;
-								 at: #sources put: (sp at: 'sources' ifAbsent: [ #(  ) ]) asSet;
-								 at: #unroll put: (sp at: 'unroll' ifAbsent: [ nil ]);
-								 at: #unrollConflict put: false;
-								 at: #vectorize put: ((sp at: 'vectorize' ifAbsent: [ false ]) == true);
-								 at: #fastMath put: ((sp at: 'fastMath' ifAbsent: [ aotFastMath ]) == true);
-								 at: #branchless put: ((sp at: 'branchless' ifAbsent: [ false ]) == true);
-								 yourself) ]
-					ifNotNil: [
-						(cur at: #sources) addAll: (sp at: 'sources' ifAbsent: [ #(  ) ]).
-						self
-							mergeUnroll: (sp at: 'unroll' ifAbsent: [ nil ])
-							into: cur
-							key: #unroll
-							conflictKey: #unrollConflict.
-						(sp at: 'vectorize' ifAbsent: [ false ]) == true ifTrue: [
-							cur at: #vectorize put: true ].
-						cur
-							at: #fastMath
-							put: ((cur at: #fastMath ifAbsent: [ false ]) and: [
-								 (sp at: 'fastMath' ifAbsent: [ aotFastMath ]) == true ]).
-						(sp at: 'branchless' ifAbsent: [ false ]) == true ifTrue: [
-							cur at: #branchless put: true ] ] ].
-			orderedStates := specBySig values asArray sorted: [ :a :b |
-				                 self typeMap: (a at: #types) sortsBefore: (b at: #types) ].
-			orderedStates size > self class maxSpecializations ifTrue: [
-				orderedStates := orderedStates copyFrom: 1 to: self class maxSpecializations ].
-			normSpecs := orderedStates collect: [ :st |
-				             | srec |
-				             srec := Dictionary new.
-				             srec at: 'types' put: (st at: #types).
-				             ((st at: #unrollConflict) not and: [ (st at: #unroll) notNil ]) ifTrue: [
-					             srec at: 'unroll' put: (st at: #unroll) ].
-				             (st at: #vectorize) ifTrue: [ srec at: 'vectorize' put: true ].
-				             (st at: #fastMath)
-					             ifTrue: [ srec at: 'fastMath' put: true ]
-					             ifFalse: [ aotFastMath ifTrue: [ srec at: 'fastMath' put: false ] ].
-				             (st at: #branchless) ifTrue: [ srec at: 'branchless' put: true ].
-				             (st at: #sources) isNotEmpty ifTrue: [
-					             srec at: 'sources' put: (st at: #sources) asArray sorted ].
-				             srec ] ] ].
+				self
+					mergeSpecialization: sp
+					intoSpecState: (specBySig
+							 at: (self canonicalTypeKeyFor: spTypes)
+							 ifAbsentPut: [ self newSpecStateFor: spTypes fastMath: true ])
+					defaultSources: #(  )
+					methodFastMath: aotFastMath ].
+			normSpecs := self specializationRecordsFrom: specBySig methodFastMath: aotFastMath ] ].
 
 	eligReport := LLVMAOTEligibility checkBytecodes: bc.
 	eligReport isEligible ifFalse: [

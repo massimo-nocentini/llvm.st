@@ -363,6 +363,66 @@ LLVMAOTProfileExporterTest >> testMergeDoesNotRelaxASpecializationThatTheOtherPr
 ]
 
 { #category : 'tests' }
+LLVMAOTProfileExporterTest >> testMergeOfAProfileWithItselfChangesNothing [
+	"A merge starts from a neutral state: one copy of a profile with every kind of hint comes out as it went in, and a second copy adds nothing"
+
+	| types profile once methodsOf |
+	types := [ :argIndex :typeName | Dictionary new at: argIndex put: typeName; yourself ].
+	profile := self makeSyntheticProfileJSONWithEntries: {
+			           (self
+				            makeSyntheticProfileEntryNamed: 'SelfMerge>>#hints:with:'
+				            bytecodes: #( 64 65 96 92 )
+				            args: 2
+				            temps: 2
+				            literals: 4
+				            extra: (Dictionary new
+						             at: 'sources' put: #( 'a' 'b' );
+						             at: 'aliases' put: #( 'Other>>#alias:with:' 'SelfMerge>>#hints:with:' );
+						             at: 'aot_target' put: 'native';
+						             at: 'aot_unroll' put: 4;
+						             at: 'aot_vectorize' put: true;
+						             at: 'aot_fast_math' put: true;
+						             at: 'aot_branchless' put: true;
+						             at: 'known_send_literals' put: #( #( 0 'bitXor:' ) );
+						             at: 'specializations' put: {
+								             (Dictionary new
+									              at: 'types' put: (types value: '0' value: 'ByteArray');
+									              at: 'unroll' put: 8;
+									              at: 'vectorize' put: true;
+									              at: 'fastMath' put: false;
+									              at: 'sources' put: #( 'a' );
+									              yourself).
+								             (Dictionary new
+									              at: 'types' put: (types value: '1' value: 'SmallFloat64');
+									              at: 'fastMath' put: true;
+									              at: 'branchless' put: true;
+									              at: 'sources' put: #( 'b' );
+									              yourself) };
+						             yourself)).
+			           (self
+				            makeSyntheticProfileEntryNamed: 'SelfMerge>>#plain'
+				            bytecodes: #( 232 1 92 )
+				            args: 0
+				            temps: 0
+				            literals: 2
+				            extra: (Dictionary new
+						             at: 'sources' put: #( 'a' );
+						             at: 'aliases' put: #( 'SelfMerge>>#plain' );
+						             yourself)) }.
+	once := LLVMAOTProfileExporter mergeProfileJSONStrings: { profile }.
+	methodsOf := [ :json |
+	             ((LLVMAOTProfileAuditor parseJSONString: json) at: 'methods') collect: [ :each |
+		             each removeKey: 'id' ifAbsent: [  ].
+		             each ] ].
+	self
+		assert: (methodsOf value: once toJSONString) asSet
+		equals: (methodsOf value: profile) asSet.
+	self
+		assert: (LLVMAOTProfileExporter mergeProfileJSONStrings: { profile. profile }) toJSONString
+		equals: once toJSONString
+]
+
+{ #category : 'tests' }
 LLVMAOTProfileExporterTest >> testSkippedIneligibleAndMalformedMethodsRecorded [
 	"Methods with unsupported opcodes (storeIntoLiteralVariable) or malformed <llvmAot:> pragmas compiled while plugin was uninstalled are recorded in skipped"
 
