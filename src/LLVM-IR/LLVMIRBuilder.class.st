@@ -515,8 +515,8 @@ LLVMIRBuilder >> coroSize: anIntegerType [
 
 { #category : 'coroutines - handles' }
 LLVMIRBuilder >> coroSubfunctionAddress: handleValue index: anInteger [
-	"Emit `@llvm.coro.subfn.addr`: the address of the resume (0) or destroy (1) function of a suspended coroutine.
-	Internal: LLVM makes it from coroResume: and coroDestroy:, and a frontend should use these. The functions are fastcc."
+	"Emit `@llvm.coro.subfn.addr`: the address of the resume (0) or destroy (1) function void (ptr) of a suspended coroutine.
+	Internal: LLVM makes it from coroResume: and coroDestroy:, and a frontend should use these."
 
 	self coroCheckPointer: handleValue for: 'llvm.coro.subfn.addr'.
 	(anInteger = 0 or: [ anInteger = 1 ]) ifFalse: [

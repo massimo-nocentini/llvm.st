@@ -299,6 +299,47 @@ LLVMCoroutineLoweringTest >> testGeneratorRuns [
 ]
 
 { #category : 'tests - switched-resume' }
+LLVMCoroutineLoweringTest >> testNoopFrameRampAndSubfunction [
+
+	self defineFunction: 'co' returning: LLVMType ptr parameters: {  } do: [ :b |
+		| coroutine promise |
+		coroutine := LLVMCoroutine on: b.
+		promise := coroutine promise: LLVMType ptr align: 8.
+		coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
+		b store: b coroFrame to: promise align: 8.
+		self print: (b zext: b coroIsInRamp to: LLVMType i32) on: b.
+		coroutine suspend.
+		self print: (b zext: b coroIsInRamp to: LLVMType i32) on: b.
+		coroutine finalSuspend.
+		b positionAtEnd: coroutine cleanupBlock.
+		self print: 'cleanup' on: b.
+		coroutine endFreeingWith: 'free' ].
+	self defineMain: [ :b |
+		| handle promise isSame same call |
+		b
+			coroResume: b coroNoop;
+			coroDestroy: b coroNoop.
+		handle := b call: 'co' returnType: LLVMType ptr args: {  }.
+		promise := b coroPromise: handle align: 8.
+		isSame := [ :pointer |
+		          same := b icmp: #eq lhs: pointer rhs: handle.
+		          self print: (b zext: same to: LLVMType i32) on: b ].
+		isSame value: (b load: LLVMType ptr from: promise align: 8).
+		isSame value: (b coroHandleFromPromise: promise align: 8).
+		call := [ :index |
+		        b
+			        callIndirect: (b coroSubfunctionAddress: handle index: index)
+			        returnType: LLVMType void
+			        paramTypes: { LLVMType ptr }
+			        args: { handle } ].
+		call
+			value: 0;
+			value: 1.
+		self print: 'end' on: b ].
+	self assertOutput: '1 1 1 0 cleanup end'
+]
+
+{ #category : 'tests - switched-resume' }
 LLVMCoroutineLoweringTest >> testSymmetricTransferDoesNotGrowTheStack [
 
 	"The cell holds the coroutine that waits. swap puts the current one there and answers the other."
