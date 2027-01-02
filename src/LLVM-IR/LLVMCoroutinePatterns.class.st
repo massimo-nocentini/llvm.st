@@ -1,0 +1,74 @@
+"
+I show what coroutines are good for. Each of my patterns is a complete program, short enough to read.
+
+A coroutine is a function that can stop in the middle and go on later from the same place, with its variables as they were. The words that the patterns use:
+- To *suspend* is to stop and return to whoever runs the coroutine. To *resume* is to let it go on.
+- The variables that have to survive live in a *frame*. Its address, the *handle*, is what one needs to resume the coroutine.
+- The *promise* is a variable in the frame that others can reach through the handle. Values come out of the coroutine there.
+- At its *final suspend* a coroutine is done: it cannot be resumed any more. To *destroy* it, done or not, runs its cleanup and frees the frame.
+
+Each pattern answers an `LLVMModule`. Its program prints lines of the form 'who: what', so the output shows how control moves. Click on the icon of a method to inspect the module, or run it:
+
+```smalltalk
+| toolchain |
+toolchain := LLVMToolchain new.
+[ toolchain outputOf: LLVMCoroutinePatterns generator passes: 'default<O2>' ] ensure: [ toolchain release ]
+```
+"
+Class {
+	#name : 'LLVMCoroutinePatterns',
+	#superclass : 'Object',
+	#category : 'LLVM-IR-Examples',
+	#package : 'LLVM-IR',
+	#tag : 'Examples'
+}
+
+{ #category : 'patterns' }
+LLVMCoroutinePatterns class >> generator [
+	"A generator hands out many values, one at a time, and keeps its place in between. It gives a sequence without a list
+	that holds all of it, and its loop is written as if it just printed the values.
+
+	main calls the coroutine, which runs up to its first yield:. That stores a value into the promise and suspends, and main
+	goes on. Each resume continues the loop up to the next value. After the last one the coroutine stays at its final
+	suspend, coroDone: answers true, and main destroys it.
+
+	I print 'generator: yield 4', 'main: got 4' and so on for the squares of 0 to 4: a value is made only when main asks."
+
+	<script: 'self generator inspect'>
+	| module |
+	module := LLVMModule named: 'generator'.
+	module defineFunction: 'generator' returnType: LLVMType ptr paramTypes: { LLVMType i32 } do: [ :b :function |
+		| coroutine counter value square |
+		coroutine := LLVMCoroutine on: b.
+		coroutine promise: LLVMType i32 align: 4.
+		counter := b alloca: LLVMType i32 name: 'counter' align: 4.
+		coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
+		b store: (LLVMValue i32: 0) to: counter align: 4.
+		b
+			while: [
+				value := b load: LLVMType i32 from: counter align: 4.
+				b icmp: #slt lhs: value rhs: (function argumentAt: 1) ]
+			do: [
+				square := b mul: value and: value.
+				b printLine: 'generator: yield %d' with: { square }.
+				coroutine yield: square.
+				b store: (b add: value and: (LLVMValue i32: 1)) to: counter align: 4 ].
+		b printLine: 'generator: done' with: {  }.
+		coroutine
+			finalSuspend;
+			endFreeingWith: 'free' ].
+	module defineFunction: 'main' returnType: LLVMType i32 paramTypes: {  } do: [ :b |
+		| handle |
+		b printLine: 'main: call' with: {  }.
+		handle := b call: 'generator' returnType: LLVMType ptr args: { LLVMValue i32: 5 }.
+		b
+			while: [ b icmp: #eq lhs: (b coroDone: handle) rhs: (LLVMValue i1: false) ]
+			do: [
+				b printLine: 'main: got %d' with: { b load: LLVMType i32 fromPromiseOf: handle align: 4 }.
+				b coroResume: handle ].
+		b
+			printLine: 'main: destroy' with: {  };
+			coroDestroy: handle;
+			ret: (LLVMValue i32: 0) ].
+	^ module
+]

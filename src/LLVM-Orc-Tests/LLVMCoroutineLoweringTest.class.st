@@ -42,6 +42,14 @@ LLVMCoroutineLoweringTest >> assertOutput: aString optimized: anotherString [
 			'Expected ' , each value printString , ' with ' , each key , ', got ' , output printString ] ]
 ]
 
+{ #category : 'helpers - running' }
+LLVMCoroutineLoweringTest >> assertProgram: aModule prints: someLines [
+	"The same lines with the coroutine passes alone and with a whole pipeline."
+
+	module := aModule.
+	{ toolchain coroutinePasses. 'default<O2>' } do: [ :passes | self assert: (self linesWithPasses: passes) equals: someLines ]
+]
+
 { #category : 'helpers - modules' }
 LLVMCoroutineLoweringTest >> defineAsker [
 	"ptr @asker(i1 answer) awaits with the bool form and the function @ask, which answers what the coroutine got."
@@ -170,6 +178,14 @@ LLVMCoroutineLoweringTest >> linesOf: aFunctionName in: irString [
 	^ (lines allButFirst: start) copyUpTo: '}'
 ]
 
+{ #category : 'helpers - running' }
+LLVMCoroutineLoweringTest >> linesWithPasses: passes [
+	"The lines that the program prints."
+
+	toolchain missingToolsToRun ifNotNil: [ :text | self skip: text ].
+	^ (toolchain outputOf: module passes: passes) lines
+]
+
 { #category : 'helpers - tools' }
 LLVMCoroutineLoweringTest >> lowered [
 	"The module after the coroutine passes, which leave no llvm.coro call."
@@ -196,8 +212,7 @@ LLVMCoroutineLoweringTest >> newToolchain [
 LLVMCoroutineLoweringTest >> outputWithPasses: passes [
 	"The lines that the program prints, separated by spaces."
 
-	toolchain missingToolsToRun ifNotNil: [ :text | self skip: text ].
-	^ ' ' join: (toolchain outputOf: module passes: passes) lines
+	^ ' ' join: (self linesWithPasses: passes)
 ]
 
 { #category : 'helpers - modules' }
@@ -711,6 +726,25 @@ LLVMCoroutineLoweringTest >> testOnlyDestroyWhenComplete [
 	cleanups := #( 'marked' 'plain' ) collect: [ :name |
 		            (self linesOf: name , '.destroy' in: lowered) anySatisfy: [ :each | each includesSubstring: '@printf' ] ].
 	self assert: cleanups equals: #( false true )
+]
+
+{ #category : 'tests - patterns' }
+LLVMCoroutineLoweringTest >> testPatternGenerator [
+
+	self assertProgram: LLVMCoroutinePatterns generator prints: #(
+		'main: call'
+		'generator: yield 0'
+		'main: got 0'
+		'generator: yield 1'
+		'main: got 1'
+		'generator: yield 4'
+		'main: got 4'
+		'generator: yield 9'
+		'main: got 9'
+		'generator: yield 16'
+		'main: got 16'
+		'generator: done'
+		'main: destroy' )
 ]
 
 { #category : 'tests - pipelines' }
