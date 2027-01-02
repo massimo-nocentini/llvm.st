@@ -39,6 +39,28 @@ LLVMCoroutinePatterns class >> count: counter on: b below: limitValue do: aBlock
 			b store: (b add: value and: (LLVMValue i32: 1)) to: counter align: 4 ]
 ]
 
+{ #category : 'private' }
+LLVMCoroutinePatterns class >> defineStage: aName in: module do: aBlock [
+	"Emit a coroutine ptr (ptr source) that works on the values of another one. aBlock emits what to do with a value; it
+	gets the builder, the coroutine, to yield: with, and the value. The source belongs to the stage, which destroys it."
+
+	module defineFunction: aName returnType: LLVMType ptr paramTypes: { LLVMType ptr } do: [ :b :function |
+		| coroutine source |
+		source := function argumentAt: 1.
+		coroutine := LLVMCoroutine on: b.
+		coroutine promise: LLVMType i32 align: 4.
+		coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
+		self valuesOf: source on: b do: [ :value |
+			b printLine: aName , ': got %d' with: { value }.
+			aBlock value: b value: coroutine value: value ].
+		coroutine
+			finalSuspend;
+			endFreeingWith: 'free' after: [
+				b
+					coroDestroy: source;
+					printLine: aName , ': close' ] ]
+]
+
 { #category : 'patterns' }
 LLVMCoroutinePatterns class >> earlyCancel [
 	"A coroutine can be stopped for good in the middle of its work, and still gives back what it holds. Use it when the
@@ -87,10 +109,10 @@ LLVMCoroutinePatterns class >> earlyCancel [
 	self mainIn: module do: [ :b |
 		| parser |
 		parser := b call: 'parser' returnType: LLVMType ptr args: {  }.
+		self printValueOf: parser on: b.
+		b coroResume: parser.
+		self printValueOf: parser on: b.
 		b
-			printLine: 'main: got %d' with: { b load: LLVMType i32 fromPromiseOf: parser align: 4 };
-			coroResume: parser;
-			printLine: 'main: got %d' with: { b load: LLVMType i32 fromPromiseOf: parser align: 4 };
 			printLine: 'main: cancel';
 			coroDestroy: parser ].
 	^ module
@@ -136,6 +158,54 @@ LLVMCoroutinePatterns class >> generator [
 	^ module
 ]
 
+{ #category : 'patterns' }
+LLVMCoroutinePatterns class >> lazyPipeline [
+	"A pipeline of stages, each a coroutine that takes values from the one before it: here a source, a filter and a map. Use
+	it to put together small steps that know nothing of each other. It is lazy: no stage runs before someone asks for a
+	value, so the source may be endless, and no list is made in between.
+
+	main resumes only the last stage. squares needs a value and resumes odd, and odd resumes numbers. The value comes back
+	the same way. When odd gets an even number it does not yield, but asks numbers again.
+
+	I print how the values 1, 9, 25 and 49 get to main. An even number ends at odd, as in 'odd: got 2', and no number is made
+	after 7. At the end main destroys squares, and every stage destroys the one before it."
+
+	<script: 'self lazyPipeline inspect'>
+	| module |
+	module := LLVMModule named: 'lazyPipeline'.
+	module defineFunction: 'numbers' returnType: LLVMType ptr paramTypes: {  } do: [ :b |
+		| coroutine counter |
+		coroutine := LLVMCoroutine on: b.
+		coroutine promise: LLVMType i32 align: 4.
+		counter := b alloca: LLVMType i32 name: 'counter' align: 4.
+		coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
+		b store: (LLVMValue i32: 1) to: counter align: 4.
+		b while: [ LLVMValue i1: true ] do: [
+			| value |
+			value := b load: LLVMType i32 from: counter align: 4.
+			b printLine: 'numbers: yield %d' with: { value }.
+			coroutine yield: value.
+			b store: (b add: value and: (LLVMValue i32: 1)) to: counter align: 4 ].
+		b unreachable.
+		coroutine endFreeingWith: 'free' after: [ b printLine: 'numbers: close' ] ].
+	self defineStage: 'odd' in: module do: [ :b :coroutine :value |
+		b if: (b trunc: value to: LLVMType i1) then: [ coroutine yield: value ] ].
+	self defineStage: 'squares' in: module do: [ :b :coroutine :value | coroutine yield: (b mul: value and: value) ].
+	self mainIn: module do: [ :b |
+		| numbers odd squares |
+		numbers := b call: 'numbers' returnType: LLVMType ptr args: {  }.
+		odd := b call: 'odd' returnType: LLVMType ptr args: { numbers }.
+		squares := b call: 'squares' returnType: LLVMType ptr args: { odd }.
+		self printValueOf: squares on: b.
+		3 timesRepeat: [
+			b coroResume: squares.
+			self printValueOf: squares on: b ].
+		b
+			printLine: 'main: enough';
+			coroDestroy: squares ].
+	^ module
+]
+
 { #category : 'private' }
 LLVMCoroutinePatterns class >> mainIn: module do: aBlock [
 	"Emit the function that the system calls. aBlock gets its builder."
@@ -143,6 +213,13 @@ LLVMCoroutinePatterns class >> mainIn: module do: aBlock [
 	module defineFunction: 'main' returnType: LLVMType i32 paramTypes: {  } do: [ :b |
 		aBlock value: b.
 		b ret: (LLVMValue i32: 0) ]
+]
+
+{ #category : 'private' }
+LLVMCoroutinePatterns class >> printValueOf: handle on: b [
+	"Main takes one value."
+
+	b printLine: 'main: got %d' with: { b load: LLVMType i32 fromPromiseOf: handle align: 4 }
 ]
 
 { #category : 'private' }

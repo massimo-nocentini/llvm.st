@@ -756,6 +756,38 @@ LLVMCoroutineLoweringTest >> testPatternGenerator [
 ]
 
 { #category : 'tests - patterns' }
+LLVMCoroutineLoweringTest >> testPatternLazyPipeline [
+
+	self assertProgram: LLVMCoroutinePatterns lazyPipeline prints: #(
+		'numbers: yield 1'
+		'odd: got 1'
+		'squares: got 1'
+		'main: got 1'
+		'numbers: yield 2'
+		'odd: got 2'
+		'numbers: yield 3'
+		'odd: got 3'
+		'squares: got 3'
+		'main: got 9'
+		'numbers: yield 4'
+		'odd: got 4'
+		'numbers: yield 5'
+		'odd: got 5'
+		'squares: got 5'
+		'main: got 25'
+		'numbers: yield 6'
+		'odd: got 6'
+		'numbers: yield 7'
+		'odd: got 7'
+		'squares: got 7'
+		'main: got 49'
+		'main: enough'
+		'numbers: close'
+		'odd: close'
+		'squares: close' )
+]
+
+{ #category : 'tests - patterns' }
 LLVMCoroutineLoweringTest >> testPatternsAnswerValidModules [
 	"The browser evaluates the script when the icon of the method is clicked."
 
