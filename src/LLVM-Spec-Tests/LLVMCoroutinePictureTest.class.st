@@ -41,9 +41,47 @@ LLVMCoroutinePictureTest >> labelsOfEventsIn: aCanvas [
 ]
 
 { #category : 'helpers' }
+LLVMCoroutinePictureTest >> numbersProgram [
+	"The coroutine numbers yields 0 and 1, and main asks twice."
+
+	| module |
+	module := LLVMModule named: 'numbers'.
+	module defineFunction: 'numbers' returnType: LLVMType ptr paramTypes: {  } do: [ :b |
+		| coroutine |
+		coroutine := LLVMCoroutine on: b.
+		coroutine
+			promise: LLVMType i32 align: 4;
+			beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
+		#( 0 1 ) do: [ :each |
+			b printLine: 'numbers: yields %d' with: { LLVMValue i32: each }.
+			coroutine yield: (LLVMValue i32: each) ].
+		coroutine
+			finalSuspend;
+			endFreeingWith: 'free' ].
+	module defineFunction: 'main' returnType: LLVMType i32 paramTypes: {  } do: [ :b |
+		| handle |
+		handle := b call: 'numbers' returnType: LLVMType ptr args: {  }.
+		b printLine: 'main: got %d' with: { b load: LLVMType i32 fromPromiseOf: handle align: 4 }.
+		b coroResume: handle.
+		b printLine: 'main: got %d' with: { b load: LLVMType i32 fromPromiseOf: handle align: 4 }.
+		b
+			coroDestroy: handle;
+			ret: (LLVMValue i32: 0) ].
+	^ module
+]
+
+{ #category : 'helpers' }
 LLVMCoroutinePictureTest >> pictureOf: lines [
 
 	^ LLVMCoroutinePicture of: (String lf join: lines) title: 'test'
+]
+
+{ #category : 'helpers' }
+LLVMCoroutinePictureTest >> skipWithoutTools [
+
+	| toolchain |
+	toolchain := LLVMToolchain new.
+	[ toolchain missingToolsToRun ifNotNil: [ :text | self skip: text ] ] ensure: [ toolchain release ]
 ]
 
 { #category : 'tests - picture' }
@@ -168,6 +206,18 @@ LLVMCoroutinePictureTest >> testLongTextsDoNotOverlap [
 		self assert: left encompassingRectangle right + 20 < right encompassingRectangle left ].
 	widths := labels overlappingPairsCollect: [ :left :right | right position x - left position x ].
 	self assert: widths last < widths first
+]
+
+{ #category : 'tests - modules' }
+LLVMCoroutinePictureTest >> testPictureOfAProgram [
+
+	| picture |
+	self skipWithoutTools.
+	picture := self numbersProgram coroutinePicture.
+	self assert: picture title equals: 'numbers'.
+	self
+		assert: picture events asArray
+		equals: { ('numbers' -> 'yields 0'). ('main' -> 'got 0'). ('numbers' -> 'yields 1'). ('main' -> 'got 1') }
 ]
 
 { #category : 'tests - picture' }

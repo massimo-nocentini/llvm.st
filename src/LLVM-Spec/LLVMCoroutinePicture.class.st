@@ -234,6 +234,12 @@ LLVMCoroutinePicture >> text: aString model: anObject [
 		  yourself
 ]
 
+{ #category : 'accessing' }
+LLVMCoroutinePicture >> title [
+
+	^ title
+]
+
 { #category : 'drawing' }
 LLVMCoroutinePicture >> titles [
 	"The title and how to read the picture."
