@@ -5,6 +5,12 @@ A `Point` (`@`, opcode 107) or `Rectangle` (`Point>>corner:` on two non-escaping
 1. The allocated object never escapes via return, ivar/remote-temp/array/closure/global store, unknown send, identity comparison, or ambiguous CFG join;
 2. The allocated object is never live across any instruction that can bail out or trigger a safepoint/GC, ensuring 100% deoptimization and GC soundness without needing runtime heap materialization on cold paths.
 
+`Point>>corner:` sorts the coordinates of its two points, so a `Rectangle` is scalarised only when all four are known `SmallInteger`s, which the lowering can sort inline.
+
+Some of these proofs read the literal frame (the selector `corner:` and numeric literals), which is not part of the AOT key. `dependsOnLiterals` tells the lowering that the code must be keyed on the literals too; with `trustsLiterals: false` (static tables) I make no such proof.
+
+Limit: `<llvmStackAlloc:>` with `Rectangle` assumes the standard `Point>>corner:` and `Rectangle` accessors. Installed code does not notice a later redefinition of them; retire it by hand.
+
 Any allocation that escapes or is live across a bailout is conservatively rejected and falls back to standard Spur64 heap allocation.
 "
 Class {
@@ -24,7 +30,9 @@ Class {
 		'pointSites',
 		'rectSites',
 		'consumersByPc',
-		'rectConstituents'
+		'rectConstituents',
+		'trustsLiterals',
+		'unorderedPointSites'
 	],
 	#category : 'LLVM-AOT',
 	#package : 'LLVM-AOT'
@@ -70,6 +78,7 @@ LLVMAOTEscapeAnalyzer >> analyzeMethod: aMethod decoder: aDecoder numTemps: numT
 	rectSites := Set new.
 	consumersByPc := Dictionary new.
 	rectConstituents := Dictionary new.
+	unorderedPointSites := Set new.
 	inStatesByPc := Dictionary new.
 	liveTempsByPc := Dictionary new.
 	liveStackByPc := Dictionary new.
@@ -147,7 +156,16 @@ LLVMAOTEscapeAnalyzer >> allowsPoint [
 { #category : 'private' }
 LLVMAOTEscapeAnalyzer >> allowsRectangle [
 
-	^ (allowedClasses identityIncludes: #Rectangle) and: [ self allowsPoint ]
+	^ (allowedClasses identityIncludes: #Rectangle) and: [ self allowsPoint and: [ self trustsLiterals ] ]
+]
+
+{ #category : 'private' }
+LLVMAOTEscapeAnalyzer >> canBecomeRectOrigin: rcvrVal corner: argVal [
+	"corner: sorts the coordinates. A rectangle is made only of SmallInteger coordinates, so the points of another rectangle qualify."
+
+	^ { rcvrVal. argVal } allSatisfy: [ :each |
+		  (self isPointLikeAbstractVal: each) and: [
+			  each first ~~ #point or: [ (unorderedPointSites includes: each second) not ] ] ]
 ]
 
 { #category : 'private' }
@@ -170,7 +188,7 @@ LLVMAOTEscapeAnalyzer >> canInstructionBailOut: ins abstractState: state inDepth
 		| xv yv |
 		xv := self stackValAt: inDepth - 1 in: state.
 		yv := self stackValAt: inDepth in: state.
-		((xv == #knownNumeric) and: [ yv == #knownNumeric ]) ifTrue: [ ^ false ] ].
+		((self isNumericAbstractVal: xv) and: [ self isNumericAbstractVal: yv ]) ifTrue: [ ^ false ] ].
 	"Scalarized Point x/y never bail."
 	(op = 126 or: [ op = 127 ]) ifTrue: [
 		| rcvrVal |
@@ -187,8 +205,7 @@ LLVMAOTEscapeAnalyzer >> canInstructionBailOut: ins abstractState: state inDepth
 		(na = 1 and: [ sel == #corner: and: [ self allowsRectangle and: [ (escapedSites includes: ins pc) not ] ] ]) ifTrue: [
 			| argVal |
 			argVal := self stackValAt: inDepth in: state.
-			((self isPointLikeAbstractVal: rcvrVal) and: [ self isPointLikeAbstractVal: argVal ])
-				ifTrue: [ ^ false ] ] ].
+			(self canBecomeRectOrigin: rcvrVal corner: argVal) ifTrue: [ ^ false ] ] ].
 	^ true
 ]
 
@@ -245,6 +262,19 @@ LLVMAOTEscapeAnalyzer >> emptyStateForDepth: aDepth [
 	^ { temps. stack }
 ]
 
+{ #category : 'testing' }
+LLVMAOTEscapeAnalyzer >> dependsOnLiterals [
+	"Answer true if my plan holds only for this literal frame: a rectangle (selector corner:) or a scalarised point with a literal coordinate."
+
+	^ rectSites isNotEmpty or: [
+		  pointSites anySatisfy: [ :pc |
+			  | inDepth state |
+			  inDepth := decoder depthAtPc: pc.
+			  state := inStatesByPc at: pc.
+			  (self isLiteralAbstractVal: (self stackValAt: inDepth - 1 in: state)) or: [
+				  self isLiteralAbstractVal: (self stackValAt: inDepth in: state) ] ] ]
+]
+
 { #category : 'accessing' }
 LLVMAOTEscapeAnalyzer >> guardedNumericArgIndices: aCollection [
 
@@ -291,7 +321,7 @@ LLVMAOTEscapeAnalyzer >> finalizePlan [
 				(na = 1 and: [ sel == #corner: and: [ self allowsRectangle and: [ (escapedSites includes: pc) not ] ] ]) ifTrue: [
 					| av |
 					av := self stackValAt: inDepth in: state.
-					((self isPointLikeAbstractVal: rv) and: [ self isPointLikeAbstractVal: av ]) ifTrue: [
+					(self canBecomeRectOrigin: rv corner: av) ifTrue: [
 						allRcs add: pc.
 						consumersByPc at: pc put: (Dictionary new
 							 at: #kind put: #makeRect;
@@ -309,6 +339,18 @@ LLVMAOTEscapeAnalyzer >> finalizePlan [
 
 	pointSites := allPts.
 	rectSites := allRcs
+]
+
+{ #category : 'private' }
+LLVMAOTEscapeAnalyzer >> isLiteralAbstractVal: aVal [
+
+	^ #( #literalSmallInteger #literalNumeric ) identityIncludes: aVal
+]
+
+{ #category : 'private' }
+LLVMAOTEscapeAnalyzer >> isNumericAbstractVal: aVal [
+
+	^ #( #knownNumeric #knownSmallInteger #literalNumeric #literalSmallInteger ) identityIncludes: aVal
 ]
 
 { #category : 'private' }
@@ -350,6 +392,10 @@ LLVMAOTEscapeAnalyzer >> mergeAbstractVal: a with: b [
 	a = b ifTrue: [ ^ a ].
 	a == #uninit ifTrue: [ ^ b ].
 	b == #uninit ifTrue: [ ^ a ].
+	((self isNumericAbstractVal: a) and: [ self isNumericAbstractVal: b ]) ifTrue: [
+		^ ((self isLiteralAbstractVal: a) or: [ self isLiteralAbstractVal: b ])
+			  ifTrue: [ #literalNumeric ]
+			  ifFalse: [ #knownNumeric ] ].
 	"Any mismatch involving an allocated site forces that site to escape conservatively."
 	self markAbstractValEscaped: a.
 	self markAbstractValEscaped: b.
@@ -505,9 +551,10 @@ LLVMAOTEscapeAnalyzer >> stepLiteralPush: ins temps: temps stack: stack inDepth:
 	lit := method isCompiledMethod
 		       ifTrue: [ [ method literalAt: litIdx + 1 ] on: Error do: [ :ignore | nil ] ]
 		       ifFalse: [ nil ].
-	litVal := (lit class == SmallInteger or: [ lit class == SmallFloat64 ])
-		          ifTrue: [ #knownNumeric ]
-		          ifFalse: [ #unknown ].
+	litVal := #unknown.
+	self trustsLiterals ifTrue: [
+		lit class == SmallInteger ifTrue: [ litVal := #literalSmallInteger ].
+		lit class == SmallFloat64 ifTrue: [ litVal := #literalNumeric ] ].
 	^ { temps. (self pushAbstractValue: litVal ontoStack: stack depth: inDepth) }
 ]
 
@@ -520,6 +567,8 @@ LLVMAOTEscapeAnalyzer >> stepSpecialSend: ins temps: temps stack: stack inDepth:
 		| resVal |
 		self markAbstractValEscaped: (stack at: inDepth - 1).
 		self markAbstractValEscaped: (stack at: inDepth).
+		(#( #knownSmallInteger #literalSmallInteger ) includesAll: { (stack at: inDepth - 1). (stack at: inDepth) }) ifFalse: [
+			unorderedPointSites add: ins pc ].
 		resVal := (self allowsPoint and: [ (escapedSites includes: ins pc) not ])
 			          ifTrue: [ { #point. ins pc } ]
 			          ifFalse: [ #unknown ].
@@ -549,7 +598,7 @@ LLVMAOTEscapeAnalyzer >> stepLiteralSend: ins temps: temps stack: stack inDepth:
 	rv := stack at: base.
 	(na = 1 and: [ sel == #corner: and: [ self allowsRectangle and: [ (escapedSites includes: ins pc) not ] ] ]) ifTrue: [
 		av := stack at: inDepth.
-		((self isPointLikeAbstractVal: rv) and: [ self isPointLikeAbstractVal: av ]) ifTrue: [
+		(self canBecomeRectOrigin: rv corner: av) ifTrue: [
 			rectConstituents at: ins pc put: { rv. av }.
 			^ { temps. (self replaceTopN: na + 1 onStack: stack depth: inDepth with: { #rect. ins pc }) } ] ].
 	(na = 0 and: [ self isRectAbstractVal: rv ]) ifTrue: [
@@ -617,9 +666,9 @@ LLVMAOTEscapeAnalyzer >> stepAbstractInstruction: ins state: state inDepth: inDe
 	op = 216 ifTrue: [
 		^ { temps. (stack copyFrom: 1 to: inDepth - 1) } ].
 
-	"Numeric literal pushes (0, 1, pushInteger 232) produce #knownNumeric"
+	"Numeric literal pushes (0, 1, pushInteger 232) are in the bytecodes"
 	(op = 80 or: [ op = 81 or: [ op = 232 ] ]) ifTrue: [
-		^ { temps. (self pushAbstractValue: #knownNumeric ontoStack: stack depth: inDepth) } ].
+		^ { temps. (self pushAbstractValue: #knownSmallInteger ontoStack: stack depth: inDepth) } ].
 
 	"Literal pushes (32..63, 228)"
 	((op between: 32 and: 63) or: [ op = 228 ]) ifTrue: [
@@ -767,4 +816,16 @@ LLVMAOTEscapeAnalyzer >> transferLivenessFor: ins inDepth: inDepth temps: liveT 
 		liveS remove: base ifAbsent: [ ].
 		base to: inDepth do: [ :i | liveS add: i ].
 		^ self ]
+]
+
+{ #category : 'accessing' }
+LLVMAOTEscapeAnalyzer >> trustsLiterals [
+
+	^ trustsLiterals ~~ false
+]
+
+{ #category : 'accessing' }
+LLVMAOTEscapeAnalyzer >> trustsLiterals: aBoolean [
+
+	trustsLiterals := aBoolean
 ]

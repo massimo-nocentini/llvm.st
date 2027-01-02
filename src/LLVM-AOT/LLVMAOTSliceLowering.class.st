@@ -1174,6 +1174,15 @@ LLVMAOTSliceLowering >> emitSroaEntryAllocas [
 ]
 
 { #category : 'private - sroa' }
+LLVMAOTSliceLowering >> analyzeEscapes [
+
+	^ LLVMAOTEscapeAnalyzer new
+		  trustsLiterals: self staticBatchMode not;
+		  analyzeMethod: method decoder: decoder numTemps: numTemps;
+		  yourself
+]
+
+{ #category : 'private - sroa' }
 LLVMAOTSliceLowering >> loadSroaPointCoordFromSource: srcArray isY: isYBool [
 
 	| kind siteId |
@@ -1211,10 +1220,18 @@ LLVMAOTSliceLowering >> tryLowerSroaLiteralSend: ins inDepth: inDepth nextBlock:
 		oy := self loadSroaPointCoordFromSource: origSrc isY: true.
 		cx := self loadSroaPointCoordFromSource: cornSrc isY: false.
 		cy := self loadSroaPointCoordFromSource: cornSrc isY: true.
-		builder store: ox to: (quad at: 1) align: 8.
-		builder store: oy to: (quad at: 2) align: 8.
-		builder store: cx to: (quad at: 3) align: 8.
-		builder store: cy to: (quad at: 4) align: 8.
+		"corner: sorts the coordinates. All are SmallIntegers here, so the tagged values compare like the integers."
+		{ { ox. cx. 1. 3 }. { oy. cy. 2. 4 } } do: [ :each |
+			| ordered |
+			ordered := builder icmp: #slt lhs: each first rhs: each second.
+			builder
+				store: (builder select: ordered then: each first else: each second)
+				to: (quad at: each third)
+				align: 8.
+			builder
+				store: (builder select: ordered then: each second else: each first)
+				to: (quad at: each fourth)
+				align: 8 ].
 		builder store: vmNil to: (stackSlots at: inDepth - 1) align: 8.
 		builder br: rawNextBlk.
 		^ true ].
@@ -1573,10 +1590,14 @@ LLVMAOTSliceLowering >> lowerMethod: aCompiledMethod allowLiteralHashRetry: allo
 	speculativeInliner := LLVMAOTSpeculativeInliner on: self.
 	specializationPass := LLVMAOTSpecializationAndVectorPass on: self.
 	specializationPass prepareFromLowering.
-	escapeAnalyzer := LLVMAOTEscapeAnalyzer
-		                  analyzeMethod: method
-		                  decoder: decoder
-		                  numTemps: numTemps.
+	escapeAnalyzer := self analyzeEscapes.
+	(self staticBatchMode not and: [ method isCompiledMethod and: [
+		 escapeAnalyzer dependsOnLiterals ] ]) ifTrue: [
+		"Literals are in neither the header nor the bytecodes. The literal hash includes selector and class, so a twin does not get this code. Hash first, then read the literals."
+		usedLiteralKeying := true.
+		preLitHash ifNil: [
+			preLitHash := LLVMAOTRuntimeABI literalHashForMethod: method.
+			escapeAnalyzer := self analyzeEscapes ] ].
 	clusterCompiler := (LLVMAOTClusterCompiler on: self)
 		                   picResolverBlock: picResolverBlock;
 		                   yourself.

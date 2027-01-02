@@ -184,6 +184,88 @@ LLVMStackAllocSROATest >> testNonEscapingRectangleSroaAndLiveOrc [
 ]
 
 { #category : 'tests' }
+LLVMStackAllocSROATest >> testRectangleCoordinatesAreSortedLikeCorner [
+	"Point>>corner: puts the smaller coordinates in the origin. Only SmallInteger coordinates are sorted inline."
+
+	| expectations |
+	testClass compile: 'reversed
+	<llvmStackAlloc: #(Point Rectangle)>
+	| r l t ri bo |
+	r := (10 @ 20) corner: (3 @ 5).
+	l := r left. t := r top. ri := r right. bo := r bottom.
+	^ { l. t. ri. bo }'.
+	testClass compile: 'mixedSigns
+	<llvmStackAlloc: #(Point Rectangle)>
+	| r l t ri bo |
+	r := (1000 @ -2000) corner: (-3000 @ 4000).
+	l := r left. t := r top. ri := r right. bo := r bottom.
+	^ { l. t. ri. bo }'.
+	testClass compile: 'floats
+	<llvmStackAlloc: #(Point Rectangle)>
+	| r l t ri bo |
+	r := (10 @ 2.5) corner: (3.5 @ 1).
+	l := r left. t := r top. ri := r right. bo := r bottom.
+	^ { l. t. ri. bo }'.
+	expectations := {
+		                (#reversed -> #( 3 5 10 20 )).
+		                (#mixedSigns -> #( -3000 -2000 1000 4000 )).
+		                (#floats -> #( 3.5 1 10 2.5 )) }.
+	expectations do: [ :each |
+		| m ir |
+		m := testClass >> each key.
+		ir := self methodIrFor: (LLVMAOTSliceLowering lowerMethod: m layout: LLVMTargetLayout defaultOffline).
+		self assert: (ir includesSubstring: 'sroa.rc.') equals: each key ~~ #floats.
+		self assert: (testClass new perform: each key) equals: each value.
+		engine isAvailable ifTrue: [
+			| installed |
+			installed := engine compileAndInstall: m.
+			[
+			5 timesRepeat: [ self assert: (testClass new perform: each key) equals: each value ].
+			self assert: installed hits >= 1 ] ensure: [ installed retire ] ] ]
+]
+
+{ #category : 'tests' }
+LLVMStackAllocSROATest >> testScalarisedCodeIsNotSharedWithTwinOfOtherLiterals [
+	"The AOT key has no literals, but the selector corner: and numeric literals are part of the escape proof."
+
+	| twinClass |
+	engine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
+	twinClass := Object newAnonymousSubclass.
+	testClass compile: 'rect
+	<llvmStackAlloc: #(Point Rectangle)>
+	| r |
+	r := (10 @ 20) corner: (30 @ 50).
+	^ r right'.
+	twinClass compile: 'rect
+	<someTag: #(Point Rectangle)>
+	| r |
+	r := (10 @ 20) extent: (30 @ 50).
+	^ r right'.
+	testClass compile: 'points
+	| p q |
+	p := 1000 @ 2000.
+	q := 3000 @ 4000.
+	^ p x + q x'.
+	twinClass compile: 'points
+	| p q |
+	p := 1000 @ 2000.
+	q := 12345678901234567890123 @ 4000.
+	^ p x + q x'.
+	{
+		{ #rect. 30. 40 }.
+		{ #points. 4000. 12345678901234567891123 } } do: [ :each |
+		| installed |
+		self assert: (testClass >> each first) bytecodes equals: (twinClass >> each first) bytecodes.
+		installed := engine compileAndInstall: testClass >> each first.
+		[
+		self assert: (installed artifact irString includesSubstring: 'sroa.').
+		5 timesRepeat: [
+			self assert: (testClass new perform: each first) equals: each second.
+			self assert: (twinClass new perform: each first) equals: each third ].
+		self assert: installed hits >= 1 ] ensure: [ installed retire ] ]
+]
+
+{ #category : 'tests' }
 LLVMStackAllocSROATest >> testStackAllocPragmaValidation [
 
 	| m |
