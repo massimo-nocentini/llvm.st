@@ -81,6 +81,30 @@ LLVMAOTDecoderTest >> testRemoteTempAccessUsesTheTempVector [
 ]
 
 { #category : 'tests' }
+LLVMAOTDecoderTest >> testLiveSlotsOfInstructionsThatRearrangeTheStack [
+	"dup, pop, a new array and a full closure: each row has the pc, the slots live after it and the slots live before it."
+
+	| dec |
+	"0 push 0; 1 push 1; 2 dup; 3 pop; 4 array of the 2 popped values; 6 empty array of 2; 8 pop; 9 push 1; 10 closure that copies 2 values; 13 closure without copied values; 16 returnTop"
+	dec := LLVMSistaDecoder decodeBytecodes: #[ 80 81 83 216 231 130 231 2 216 81 249 0 2 249 0 0 92 ].
+	#( 2 #( 3 ) #( 2 )
+	   2 #( 1 2 ) #( 1 2 )
+	   3 #( 1 2 3 ) #( 1 2 )
+	   4 #( ) #( 1 2 )
+	   6 #( 1 2 ) #( 1 )
+	   10 #( 1 ) #( 1 2 )
+	   10 #( ) #( 1 2 )
+	   13 #( 1 2 ) #( 1 ) ) groupsOf: 3 atATimeDo: [ :pc :slotsAfter :slotsBefore |
+		| liveSlots |
+		liveSlots := slotsAfter asSet.
+		(dec byPc at: pc)
+			transferLivenessAtDepth: (dec depthAtPc: pc)
+			temps: Set new
+			stack: liveSlots.
+		self assert: liveSlots asSortedCollection asArray equals: slotsBefore ]
+]
+
+{ #category : 'tests' }
 LLVMAOTDecoderTest >> testLivenessFlowsBackwardsThroughALoop [
 	"s (temp 1) is read after the loop only, so it is live in the whole loop. i (temp 2) is dead where it is assigned."
 
