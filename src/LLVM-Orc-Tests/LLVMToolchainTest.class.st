@@ -31,6 +31,13 @@ LLVMToolchainTest >> skipWithout: aTextOrNil [
 	aTextOrNil ifNotNil: [ self skip: aTextOrNil ]
 ]
 
+{ #category : 'running' }
+LLVMToolchainTest >> tearDown [
+
+	toolchain ifNotNil: [ toolchain release ].
+	super tearDown
+]
+
 { #category : 'tests - lowering' }
 LLVMToolchainTest >> testLowersAModule [
 
@@ -52,6 +59,14 @@ LLVMToolchainTest >> testMissingToolIsReported [
 			self assert: toolchain missingTools equals: 'opt/llc not available on PATH: no llc'.
 			OSEnvironment current at: 'LLVMIR_LLC' put: '/bin/sh'.
 			self assert: toolchain missingTools isNil ]
+]
+
+{ #category : 'tests - lowering' }
+LLVMToolchainTest >> testReleaseDeletesTheFiles [
+
+	self assert: toolchain directory exists.
+	toolchain release.
+	self deny: toolchain directory exists
 ]
 
 { #category : 'tests - finding' }

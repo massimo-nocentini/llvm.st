@@ -1,5 +1,5 @@
 "
-I give modules to the LLVM tools of this machine: `opt` lowers them. My files are in a directory of my own.
+I give modules to the LLVM tools of this machine: `opt` lowers them. My files are in a directory of my own, which `release` deletes.
 "
 Class {
 	#name : 'LLVMToolchain',
@@ -26,6 +26,12 @@ LLVMToolchain class >> toolNamed: aToolName [
 	^ candidates detect: [ :each | each isFile ] ifFound: [ :each | each fullName ] ifNone: [ nil ]
 ]
 
+{ #category : 'accessing' }
+LLVMToolchain >> directory [
+
+	^ directory
+]
+
 { #category : 'initialization' }
 LLVMToolchain >> initialize [
 
@@ -49,6 +55,13 @@ LLVMToolchain >> missingTools [
 	#( 'opt' 'llc' ) do: [ :each |
 		(self class toolNamed: each) ifNil: [ ^ 'opt/llc not available on PATH: no ' , each ] ].
 	^ nil
+]
+
+{ #category : 'initialize-release' }
+LLVMToolchain >> release [
+	"Delete my files. I cannot be used after that."
+
+	directory ensureDeleteAll
 ]
 
 { #category : 'private' }
