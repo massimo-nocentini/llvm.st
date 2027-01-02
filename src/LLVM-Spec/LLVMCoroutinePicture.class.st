@@ -1,0 +1,35 @@
+"
+I show what the coroutines of a program do and when. My text is the output of the program, where each line says `who: what`.
+"
+Class {
+	#name : 'LLVMCoroutinePicture',
+	#superclass : 'Object',
+	#instVars : [
+		'title',
+		'events'
+	],
+	#category : 'LLVM-Spec-UI',
+	#package : 'LLVM-Spec',
+	#tag : 'UI'
+}
+
+{ #category : 'instance creation' }
+LLVMCoroutinePicture class >> of: aText title: aString [
+
+	^ self new setText: aText title: aString
+]
+
+{ #category : 'accessing' }
+LLVMCoroutinePicture >> events [
+	"Associations of who and what, in the order in which they happened."
+
+	^ events
+]
+
+{ #category : 'initialization' }
+LLVMCoroutinePicture >> setText: aText title: aString [
+
+	title := aString.
+	events := aText lines reject: [ :each | each isEmpty ] thenCollect: [ :each |
+		          (each copyUpTo: $:) -> (each copyAfter: $:) trimBoth ]
+]
