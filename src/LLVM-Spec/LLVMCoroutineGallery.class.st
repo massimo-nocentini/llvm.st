@@ -29,6 +29,14 @@ LLVMCoroutineGallery >> code: aString [
 	^ String lf join: #( '```smalltalk' ) , aString trimRight lines , #( '```' )
 ]
 
+{ #category : 'writing' }
+LLVMCoroutineGallery >> helpersText [
+
+	^ self paragraphs: #( '### Helpers' 'Small methods that the patterns share.' )
+		  , ((LLVMCoroutinePatterns class selectorsInProtocol: #private) asArray sort collect: [ :each |
+				   self code: (LLVMCoroutinePatterns class >> each) sourceCode ])
+]
+
 { #category : 'accessing' }
 LLVMCoroutineGallery >> methodsOf: aPattern [
 	"The method with the program, and all that emit its coroutines, in the order of the code."
@@ -37,6 +45,20 @@ LLVMCoroutineGallery >> methodsOf: aPattern [
 	methods := OrderedCollection new.
 	self addMethod: LLVMCoroutinePatterns class >> aPattern to: methods.
 	^ methods
+]
+
+{ #category : 'private' }
+LLVMCoroutineGallery >> paragraphs: someTexts [
+	"With an empty line between two of them."
+
+	^ (String lf , String lf) join: someTexts
+]
+
+{ #category : 'accessing' }
+LLVMCoroutineGallery >> patterns [
+	"In the order of the list in the comment of LLVMCoroutinePatterns."
+
+	^ (LLVMCoroutinePatterns comment lines select: [ :each | each beginsWith: '- `' ]) collect: [ :each | (each splitOn: $`) second asSymbol ]
 ]
 
 { #category : 'accessing' }
@@ -52,10 +74,23 @@ LLVMCoroutineGallery >> summaryOf: aPattern [
 LLVMCoroutineGallery >> textOf: aPattern [
 	"The line to evaluate, the picture that it shows, and the code."
 
-	^ (String lf , String lf) join: {
+	^ self paragraphs: {
 			  ('### `' , aPattern , '`').
 			  (self summaryOf: aPattern).
 			  (self code: 'LLVMCoroutinePatterns ' , aPattern , ' inspect.').
 			  ('![What the coroutines of ' , aPattern , ' do, from top to bottom](images/coroutine-' , aPattern , '.png)') }
 		  , ((self methodsOf: aPattern) collect: [ :each | self code: each sourceCode ])
+]
+
+{ #category : 'writing' }
+LLVMCoroutineGallery >> updated: aString [
+	"The text of docs/gallery.md with all patterns and their helpers between the two marks."
+
+	| begin end parts |
+	begin := '<!-- patterns -->'.
+	end := '<!-- end of patterns -->'.
+	parts := aString splitOn: begin.
+	^ parts first , (self paragraphs: { begin } , (self patterns collect: [ :each | self textOf: each ]) , {
+				   self helpersText.
+				   end }) , (parts second splitOn: end) second
 ]

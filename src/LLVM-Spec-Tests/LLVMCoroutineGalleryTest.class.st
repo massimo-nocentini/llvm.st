@@ -37,3 +37,23 @@ LLVMCoroutineGalleryTest >> testTextOfAPattern [
 			assert: (parts at: i) lines asArray
 			equals: #( 'smalltalk' ) , (LLVMCoroutinePatterns class >> selector) sourceCode trimRight lines ]
 ]
+
+{ #category : 'tests - text' }
+LLVMCoroutineGalleryTest >> testUpdateReplacesThePartBetweenTheMarks [
+	"All patterns in the order of the class comment, then the small methods that they share. The rest stays."
+
+	| gallery text lines |
+	gallery := LLVMCoroutineGallery new.
+	text := gallery updated: (String lf join: #( '# Title' '<!-- patterns -->' 'old' '<!-- end of patterns -->' 'end' )).
+	lines := text lines.
+	self assert: (lines first: 3) asArray equals: #( '# Title' '<!-- patterns -->' '' ).
+	self assert: (lines last: 3) asArray equals: #( '' '<!-- end of patterns -->' 'end' ).
+	self deny: (lines includes: 'old').
+	self
+		assert: (lines select: [ :each | each beginsWith: '### ' ]) asArray
+		equals: #( '### `generator`' '### `earlyCancel`' '### `lazyPipeline`' '### `treeWalk`' '### `sameFringe`' '### `producerAndConsumer`' '### `cooperativeScheduler`' '### `asyncAwait`' '### Helpers' ).
+	self assert: (text includesSubstring: (gallery textOf: #treeWalk)).
+	(LLVMCoroutinePatterns class selectorsInProtocol: #private) do: [ :each |
+		self assert: (text includesSubstring: (gallery code: (LLVMCoroutinePatterns class >> each) sourceCode)) description: each , ' is missing' ].
+	self assert: (gallery updated: text) equals: text
+]
