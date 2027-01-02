@@ -815,7 +815,7 @@ LLVMInlineSelfPluginTest >> testRefusalPragmaValidationTraitsUncheckedAndNotices
 				in: tr ]
 		raise: errClass.
 
-	"Classless method rejected"
+	"Classless method rejected (since build 355 of Pharo 15 already by OpalCompiler, which asks the class for its package)"
 	self
 		should: [
 			OpalCompiler new
@@ -825,7 +825,7 @@ LLVMInlineSelfPluginTest >> testRefusalPragmaValidationTraitsUncheckedAndNotices
 	<llvmInlineSelf: #(ok)>
 	^ 1';
 				compile ]
-		raise: errClass.
+		raise: errClass , MessageNotUnderstood.
 
 	"Opal failBlock: and permitFaulty: honored"
 	failedResult := base compiler
