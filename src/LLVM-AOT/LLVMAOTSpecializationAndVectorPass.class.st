@@ -3301,16 +3301,6 @@ LLVMAOTSpecializationAndVectorPass >> emitVecAccumulatorOverflowGuardCnt: cntV i
 ]
 
 { #category : 'vector codegen' }
-LLVMAOTSpecializationAndVectorPass >> emitVecStoreTaggedStateForPlan: plan iv: ivVal accVals: accVals [
-
-	^ self
-		  emitVecStoreTaggedStateForPlan: plan
-		  iv: ivVal
-		  accVals: accVals
-		  failBlock: nil
-]
-
-{ #category : 'vector codegen' }
 LLVMAOTSpecializationAndVectorPass >> emitVecStoreTaggedStateForPlan: plan iv: ivVal accVals: accVals failBlock: failBlkOrNil [
 
 	| b iSmi encodedAccs |

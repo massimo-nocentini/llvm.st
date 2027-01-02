@@ -362,19 +362,6 @@ LLVMAOTArithmeticAndSendEmitter >> isKnownFloatPairRcvr: rType arg: aType [
 ]
 
 { #category : 'private - arithmetic' }
-LLVMAOTArithmeticAndSendEmitter >> lowerBinaryArithOrCmp: ins opcode: op inDepth: inDepth nextBlock: nextBlk rcvrType: rType argType: aType [
-
-	^ self
-		  lowerBinaryArithOrCmp: ins
-		  opcode: op
-		  inDepth: inDepth
-		  fastNextBlock: nextBlk
-		  nextBlock: nextBlk
-		  rcvrType: rType
-		  argType: aType
-]
-
-{ #category : 'private - arithmetic' }
 LLVMAOTArithmeticAndSendEmitter >> lowerBinaryArithOrCmp: ins opcode: op inDepth: inDepth fastNextBlock: fastNextBlk nextBlock: nextBlk rcvrType: rType argType: aType [
 
 	| av rv bailBlk |
@@ -542,18 +529,6 @@ LLVMAOTArithmeticAndSendEmitter >> emitDynamicSmiFloatOrMixed: ins opcode: op lh
 		fastNextBlock: fastNextBlk
 		nextBlock: nextBlk
 		bailBlock: bailBlk
-]
-
-{ #category : 'private - arithmetic' }
-LLVMAOTArithmeticAndSendEmitter >> lowerDivide: ins inDepth: inDepth nextBlock: nextBlk rcvrType: rType argType: aType [
-
-	^ self
-		  lowerDivide: ins
-		  inDepth: inDepth
-		  fastNextBlock: nextBlk
-		  nextBlock: nextBlk
-		  rcvrType: rType
-		  argType: aType
 ]
 
 { #category : 'private - arithmetic' }
@@ -840,37 +815,6 @@ LLVMAOTArithmeticAndSendEmitter >> emitSmiDivide: rv by: av inDepth: inDepth nex
 	res := LLVMAOTRuntimeABI emitTaggedNonNegSmiFromRawI64: q on: b.
 	self store: res toStackAt: inDepth - 1.
 	b br: nextBlk
-]
-
-{ #category : 'private - arithmetic' }
-LLVMAOTArithmeticAndSendEmitter >> emitFloatBinaryOp: op lhs: rv rhs: av lhsType: lType rhsType: rType inDepth: inDepth nextBlock: nextBlk bailBlock: bailBlk [
-
-	^ self
-		  emitFloatBinaryOp: op
-		  ins: nil
-		  lhs: rv
-		  rhs: av
-		  lhsType: lType
-		  rhsType: rType
-		  inDepth: inDepth
-		  nextBlock: nextBlk
-		  bailBlock: bailBlk
-]
-
-{ #category : 'private - arithmetic' }
-LLVMAOTArithmeticAndSendEmitter >> emitFloatBinaryOp: op ins: insOrNil lhs: rv rhs: av lhsType: lType rhsType: rType inDepth: inDepth nextBlock: nextBlk bailBlock: bailBlk [
-
-	^ self
-		  emitFloatBinaryOp: op
-		  ins: insOrNil
-		  lhs: rv
-		  rhs: av
-		  lhsType: lType
-		  rhsType: rType
-		  inDepth: inDepth
-		  fastNextBlock: nextBlk
-		  nextBlock: nextBlk
-		  bailBlock: bailBlk
 ]
 
 { #category : 'private - arithmetic' }
@@ -1201,16 +1145,6 @@ LLVMAOTArithmeticAndSendEmitter >> tryLowerSpeculativeHeapSpecialSend: ins nargs
 	self builder positionAtEnd: fallbackBlk.
 	fallbackEmitBlock value.
 	^ true
-]
-
-{ #category : 'private - sends' }
-LLVMAOTArithmeticAndSendEmitter >> emitSendSpecialSelector: ins inDepth: inDepth nextBlock: nextBlk [
-
-	^ self
-		  emitSendSpecialSelector: ins
-		  inDepth: inDepth
-		  fastNextBlock: nextBlk
-		  nextBlock: nextBlk
 ]
 
 { #category : 'private - sends' }

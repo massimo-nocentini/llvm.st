@@ -91,14 +91,6 @@ LLVMAOTSharedClosureHelpers >> beginBlock: aLabelString [
 	^ currentBlock
 ]
 
-{ #category : 'private - ir helpers' }
-LLVMAOTSharedClosureHelpers >> coldAttributes [
-
-	^ self isWasm
-		  ifTrue: [ 'cold noinline' ]
-		  ifFalse: [ 'cold noinline nounwind' ]
-]
-
 { #category : 'private - declarations' }
 LLVMAOTSharedClosureHelpers >> declareOverflowIntrinsics [
 

@@ -827,14 +827,6 @@ LLVMAOTProfileCompiler >> mergeMetadataFromModule: aModule into: mergedMetadataN
 ]
 
 { #category : 'private - lowering' }
-LLVMAOTProfileCompiler >> newBatchState [
-
-	^ self
-		  newBatchStateWithDefaultDeduplicate: true
-		  strictProfileMode: false
-]
-
-{ #category : 'private - lowering' }
 LLVMAOTProfileCompiler >> newBatchStateWithDefaultDeduplicate: defaultDeduplicateBool strictProfileMode: strictProfileBool [
 
 	| layout batchLayout preserveMost useJit debugInfo headerPair mergedMd b |
@@ -971,15 +963,6 @@ LLVMAOTProfileCompiler >> preserveMostColdHelpers: aBooleanOrNil [
 ]
 
 { #category : 'private - metadata' }
-LLVMAOTProfileCompiler >> printFunction: anLLVMFunction remappingMetadataWith: idMap [
-
-	^ self
-		  printFunction: anLLVMFunction
-		  remappingMetadataWith: idMap
-		  stripNoUnwind: false
-]
-
-{ #category : 'private - metadata' }
 LLVMAOTProfileCompiler >> printFunction: anLLVMFunction remappingMetadataWith: idMap stripNoUnwind: stripNoUnwindBool [
 
 	| s attrs |
@@ -1109,16 +1092,6 @@ LLVMAOTProfileCompiler >> resolveEntrySpecFromAssociation: anAssociation skipMis
 ]
 
 { #category : 'private - resolution' }
-LLVMAOTProfileCompiler >> resolveEntrySpecFromDictionary: record filterByTarget: filterByTarget skipMissing: skipMissing [
-
-	^ self
-		  resolveEntrySpecFromDictionary: record
-		  filterByTarget: filterByTarget
-		  skipMissing: skipMissing
-		  batch: nil
-]
-
-{ #category : 'private - resolution' }
 LLVMAOTProfileCompiler >> resolveEntrySpecFromDictionary: record filterByTarget: filterByTarget skipMissing: skipMissing batch: batchOrNil [
 
 	| isSerializedProfile recTarget name method aliases overrides spec |
@@ -1181,16 +1154,6 @@ LLVMAOTProfileCompiler >> resolveEntrySpecFromDictionary: record filterByTarget:
 	(record at: 'id' ifAbsent: [ nil ]) ifNotNil: [ :mid |
 		spec at: #id put: mid ].
 	^ spec
-]
-
-{ #category : 'private - resolution' }
-LLVMAOTProfileCompiler >> resolveEntrySpecFromItem: item filterByTarget: filterByTarget skipMissing: skipMissing [
-
-	^ self
-		  resolveEntrySpecFromItem: item
-		  filterByTarget: filterByTarget
-		  skipMissing: skipMissing
-		  batch: nil
 ]
 
 { #category : 'private - resolution' }
@@ -1668,12 +1631,6 @@ LLVMAOTProfileCompiler >> writeModuleMetadataNodes: mdNodes debugInfo: debugInfo
 			nextPutAll: ' = ';
 			nextPutAll: content;
 			lf ]
-]
-
-{ #category : 'private - lowering' }
-LLVMAOTProfileCompiler >> writeModuleMetadataNodes: mdNodes on: s [
-
-	^ self writeModuleMetadataNodes: mdNodes debugInfo: false on: s
 ]
 
 { #category : 'private - lowering' }

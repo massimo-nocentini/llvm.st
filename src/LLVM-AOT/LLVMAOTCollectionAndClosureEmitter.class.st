@@ -718,23 +718,6 @@ LLVMAOTCollectionAndClosureEmitter >> emitPopulateClosureAt: fs context: ctxVal 
 				b store: elem to: (b gepI8: objPtr offset: 40 + (i * 8)) align: 8 tbaa: tbaaPay ] ]
 ]
 
-{ #category : 'private - collections' }
-LLVMAOTCollectionAndClosureEmitter >> emitScaledElementPtr: rPtr index0: idx0 shift: shiftInt [
-
-	| elemTy |
-	elemTy := shiftInt = 0
-		          ifTrue: [ LLVMType i8 ]
-		          ifFalse: [
-			          shiftInt = 2
-				          ifTrue: [ LLVMType i32 ]
-				          ifFalse: [ LLVMType i64 ] ].
-	^ LLVMAOTRuntimeABI
-		  emitSpurPayloadElementPtr: rPtr
-		  elementType: elemTy
-		  index0: idx0
-		  on: self builder
-]
-
 { #category : 'private - heap' }
 LLVMAOTCollectionAndClosureEmitter >> emitSpurNumSlotsForPtr: objPtr header64: hdr64Val [
 
