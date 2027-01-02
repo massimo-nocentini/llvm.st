@@ -70,6 +70,31 @@ LLVMPass1HandlerLowerer class >> lowerHandlerNamed: fnName function: aCanonicalF
 ]
 
 { #category : 'private - emitting' }
+LLVMPass1HandlerLowerer >> emitBranchTargetDelta: deltaExpr length: blenString hint: hintString [
+
+	| d64 step ipNew |
+	d64 := tg next: 'd64'.
+	step := tg next: 'step'.
+	ipNew := tg next: hintString.
+	bLines add: '  ' , d64 , ' = sext i32 ' , deltaExpr , ' to i64'.
+	bLines add: '  ' , step , ' = add i64 ' , d64 , ', ' , blenString.
+	bLines add: '  ' , ipNew , ' = getelementptr inbounds i8, ptr %ip, i64 ' , step.
+	^ ipNew
+]
+
+{ #category : 'private - emitting' }
+LLVMPass1HandlerLowerer >> emitCallerIpArgs: args lengthAt: anInteger [
+
+	^ self emitLastByteIp: (args at: anInteger) hint: 'cip'
+]
+
+{ #category : 'private - emitting' }
+LLVMPass1HandlerLowerer >> emitCurIp [
+
+	^ '%ip'
+]
+
+{ #category : 'private - emitting' }
 LLVMPass1HandlerLowerer >> emitDispatchIp: ipVar sp: spVar fp: fpVar tos: tosVar method: mVar outTos: outTosInteger [
 
 	self class
@@ -84,6 +109,55 @@ LLVMPass1HandlerLowerer >> emitDispatchIp: ipVar sp: spVar fp: fpVar tos: tosVar
 ]
 
 { #category : 'private - emitting' }
+LLVMPass1HandlerLowerer >> emitDispatchIp: ipVar [
+	"Go on at ipVar with the present stack."
+
+	self
+		emitDispatchIp: ipVar
+		sp: curSp
+		fp: '%fp'
+		tos: curTos
+		method: '%method'
+		outTos: (hasTos
+				 ifTrue: [ 1 ]
+				 ifFalse: [ 0 ])
+]
+
+{ #category : 'private - emitting' }
+LLVMPass1HandlerLowerer >> emitEmptyTosDispatchIp: ipVar sp: spVar [
+
+	self
+		emitDispatchIp: ipVar
+		sp: spVar
+		fp: '%fp'
+		tos: '0'
+		method: '%method'
+		outTos: 0
+]
+
+{ #category : 'private - emitting' }
+LLVMPass1HandlerLowerer >> emitFallthroughArgs: args sp: spVar [
+
+	| ipNext |
+	ipNext := tg next: 'ipf'.
+	bLines add: '  ' , ipNext , ' = getelementptr inbounds i8, ptr %ip, i64 ' , args third.
+	self emitEmptyTosDispatchIp: ipNext sp: spVar
+]
+
+{ #category : 'private - emitting' }
+LLVMPass1HandlerLowerer >> emitLastByteIp: blenString hint: hintString [
+	"The ip of the last byte of a bytecode of blenString bytes."
+
+	| ipNew |
+	blenString = '1' ifTrue: [ ^ '%ip' ].
+	ipNew := tg next: hintString.
+	bLines add:
+		'  ' , ipNew , ' = getelementptr inbounds i8, ptr %ip, i64 '
+		, (blenString asInteger - 1) printString.
+	^ ipNew
+]
+
+{ #category : 'private - emitting' }
 LLVMPass1HandlerLowerer >> emitTailCallTarget: targetString ip: ipVar sp: spVar fp: fpVar tos: tosVar method: mVar [
 
 	self class
@@ -95,6 +169,27 @@ LLVMPass1HandlerLowerer >> emitTailCallTarget: targetString ip: ipVar sp: spVar 
 		fp: fpVar
 		tos: tosVar
 		method: mVar
+]
+
+{ #category : 'private - emitting' }
+LLVMPass1HandlerLowerer >> emitTakenBranchArgs: args sp: spVar [
+
+	self
+		emitEmptyTosDispatchIp:
+			(self emitBranchTargetDelta: args second length: args third hint: 'ipt')
+		sp: spVar
+]
+
+{ #category : 'private - emitting' }
+LLVMPass1HandlerLowerer >> emitThunk: aString ip: ipVar sp: spVar tos: tosVar [
+
+	self
+		emitTailCallTarget: '@llvmir_' , aString
+		ip: ipVar
+		sp: spVar
+		fp: '%fp'
+		tos: tosVar
+		method: '%method'
 ]
 
 { #category : 'accessing' }
@@ -146,7 +241,7 @@ LLVMPass1HandlerLowerer >> lower [
 { #category : 'private - intrinsics' }
 LLVMPass1HandlerLowerer >> lowerBranchBackRelArgs: args [
 
-	| d64 step ipNext limP lim hitEv lEv lGo spChk spFl |
+	| d64 step ipNext limP lim hitEv lEv lGo spChk |
 	d64 := tg next: 'd64'.
 	step := tg next: 'step'.
 	ipNext := tg next: 'ipn'.
@@ -167,122 +262,13 @@ LLVMPass1HandlerLowerer >> lowerBranchBackRelArgs: args [
 		ifFalse: [ bLines add: '  ' , hitEv , ' = icmp ult ptr ' , curSp , ', ' , lim ].
 	bLines add: '  br i1 ' , hitEv , ', label %' , lEv , ', label %' , lGo , ', !prof !1'.
 	bLines add: lEv , ':'.
-	hasTos
-		ifTrue: [
-			spFl := tg next: 'spfl'.
-			bLines add: '  ' , spFl , ' = getelementptr inbounds i64, ptr ' , curSp , ', i64 -1'.
-			bLines add: '  store i64 ' , curTos , ', ptr ' , spFl , ', align 8'.
-			self
-				emitTailCallTarget: '@llvmir_thunk_events'
-				ip: ipNext
-				sp: spFl
-				fp: '%fp'
-				tos: '0'
-				method: '%method' ]
-		ifFalse: [
-			self
-				emitTailCallTarget: '@llvmir_thunk_events'
-				ip: ipNext
-				sp: curSp
-				fp: '%fp'
-				tos: '0'
-				method: '%method' ].
+	self
+		emitThunk: 'thunk_events'
+		ip: ipNext
+		sp: (self emitSpillTos: 'spfl')
+		tos: '0'.
 	bLines add: lGo , ':'.
-	self
-		emitDispatchIp: ipNext
-		sp: curSp
-		fp: '%fp'
-		tos: curTos
-		method: '%method'
-		outTos: (hasTos
-				 ifTrue: [ 1 ]
-				 ifFalse: [ 0 ]).
-	terminated := true
-]
-
-{ #category : 'private - intrinsics' }
-LLVMPass1HandlerLowerer >> lowerBranchIfBoolean: isTrueBranch args: args [
-
-	| cond delta blen wantOff otherOff wantV otherV eqWant lTake lChk2 lFall lMbb spAfter d64 step ipT eqOther spAfter2 ipF |
-	cond := args first.
-	delta := args second.
-	blen := args third.
-	wantOff := isTrueBranch
-		           ifTrue: [ LLVMHotStateOffsets offTrue ]
-		           ifFalse: [ LLVMHotStateOffsets offFalse ].
-	otherOff := isTrueBranch
-		            ifTrue: [ LLVMHotStateOffsets offFalse ]
-		            ifFalse: [ LLVMHotStateOffsets offTrue ].
-	wantV := tg emitLoadVmFieldType: 'i64' offset: wantOff into: bLines.
-	otherV := tg emitLoadVmFieldType: 'i64' offset: otherOff into: bLines.
-	eqWant := tg next: 'eqw'.
-	lTake := tg label: 'take'.
-	lChk2 := tg label: 'chk2'.
-	lFall := tg label: 'fall'.
-	lMbb := tg label: 'mbb'.
-	bLines add: '  ' , eqWant , ' = icmp eq i64 ' , cond , ', ' , wantV.
-	bLines add: '  br i1 ' , eqWant , ', label %' , lTake , ', label %' , lChk2.
-
-	"Taken branch: drop 1, advance ip by blen + delta, dispatch S0"
-	bLines add: lTake , ':'.
-	spAfter := curSp.
-	hasTos ifFalse: [
-		spAfter := tg next: 'spdrop'.
-		bLines add: '  ' , spAfter , ' = getelementptr inbounds i64, ptr ' , curSp , ', i64 1' ].
-	d64 := tg next: 'd64'.
-	step := tg next: 'step'.
-	ipT := tg next: 'ipt'.
-	bLines add: '  ' , d64 , ' = sext i32 ' , delta , ' to i64'.
-	bLines add: '  ' , step , ' = add i64 ' , d64 , ', ' , blen.
-	bLines add: '  ' , ipT , ' = getelementptr inbounds i8, ptr %ip, i64 ' , step.
-	self
-		emitDispatchIp: ipT
-		sp: spAfter
-		fp: '%fp'
-		tos: '0'
-		method: '%method'
-		outTos: 0.
-
-	"Check other boolean (false/true) vs #mustBeBoolean"
-	bLines add: lChk2 , ':'.
-	eqOther := tg next: 'eqo'.
-	bLines add: '  ' , eqOther , ' = icmp eq i64 ' , cond , ', ' , otherV.
-	bLines add: '  br i1 ' , eqOther , ', label %' , lFall , ', label %' , lMbb , ', !prof !0'.
-	bLines add: lFall , ':'.
-	spAfter2 := curSp.
-	hasTos ifFalse: [
-		spAfter2 := tg next: 'spdrop2'.
-		bLines add: '  ' , spAfter2 , ' = getelementptr inbounds i64, ptr ' , curSp , ', i64 1' ].
-	ipF := tg next: 'ipf'.
-	bLines add: '  ' , ipF , ' = getelementptr inbounds i8, ptr %ip, i64 ' , blen.
-	self
-		emitDispatchIp: ipF
-		sp: spAfter2
-		fp: '%fp'
-		tos: '0'
-		method: '%method'
-		outTos: 0.
-
-	"Non-boolean: stack untouched -> cold generic"
-	bLines add: lMbb , ':'.
-	hasTos
-		ifTrue: [
-			self
-				emitTailCallTarget: '@llvmir_thunk_generic_s1'
-				ip: '%ip'
-				sp: curSp
-				fp: '%fp'
-				tos: curTos
-				method: '%method' ]
-		ifFalse: [
-			self
-				emitTailCallTarget: '@llvmir_thunk_generic_s0'
-				ip: '%ip'
-				sp: curSp
-				fp: '%fp'
-				tos: '0'
-				method: '%method' ].
-	terminated := true
+	self emitDispatchIp: ipNext
 ]
 
 { #category : 'private - intrinsics' }
@@ -359,53 +345,21 @@ LLVMPass1HandlerLowerer >> lowerReturnIsMethod: isMethodRet retVal: retVal [
 		lChkBase := tg label: 'rcbase'.
 		bLines add: '  br i1 ' , isBlk , ', label %' , lSlowBlk , ', label %' , lChkBase , ', !prof !1'.
 		bLines add: lSlowBlk , ':'.
-		hasTos
-			ifTrue: [
-				| spFl |
-				spFl := tg next: 'spfl'.
-				bLines add: '  ' , spFl , ' = getelementptr inbounds i64, ptr ' , curSp , ', i64 -1'.
-				bLines add: '  store i64 ' , curTos , ', ptr ' , spFl , ', align 8'.
-				self
-					emitTailCallTarget: '@llvmir_thunk_return'
-					ip: '%ip'
-					sp: spFl
-					fp: '%fp'
-					tos: retVal
-					method: '%method' ]
-			ifFalse: [
-				self
-					emitTailCallTarget: '@llvmir_thunk_return'
-					ip: '%ip'
-					sp: curSp
-					fp: '%fp'
-					tos: retVal
-					method: '%method' ].
+		self
+			emitThunk: 'thunk_return'
+			ip: '%ip'
+			sp: (self emitSpillTos: 'spfl')
+			tos: retVal.
 		bLines add: lChkBase , ':' ].
 	isBase := tg next: 'isbase'.
 	bLines add: '  ' , isBase , ' = icmp eq ptr ' , cfp , ', null'.
 	bLines add: '  br i1 ' , isBase , ', label %' , lSlowBase , ', label %' , lFast , ', !prof !1'.
 	bLines add: lSlowBase , ':'.
-	hasTos
-		ifTrue: [
-			| spFl2 |
-			spFl2 := tg next: 'spfl2'.
-			bLines add: '  ' , spFl2 , ' = getelementptr inbounds i64, ptr ' , curSp , ', i64 -1'.
-			bLines add: '  store i64 ' , curTos , ', ptr ' , spFl2 , ', align 8'.
-			self
-				emitTailCallTarget: '@llvmir_thunk_caller_return'
-				ip: '%ip'
-				sp: spFl2
-				fp: '%fp'
-				tos: retVal
-				method: '%method' ]
-		ifFalse: [
-			self
-				emitTailCallTarget: '@llvmir_thunk_caller_return'
-				ip: '%ip'
-				sp: curSp
-				fp: '%fp'
-				tos: retVal
-				method: '%method' ].
+	self
+		emitThunk: 'thunk_caller_return'
+		ip: '%ip'
+		sp: (self emitSpillTos: 'spfl2')
+		tos: retVal.
 	bLines add: lFast , ':'.
 	sh := tg next: 'sh'.
 	na := tg next: 'na'.
@@ -445,8 +399,7 @@ LLVMPass1HandlerLowerer >> lowerReturnIsMethod: isMethodRet retVal: retVal [
 				fp: cfp
 				tos: retVal
 				method: newM
-				outTos: 1 ].
-	terminated := true
+				outTos: 1 ]
 ]
 
 { #category : 'accessing' }
@@ -516,21 +469,7 @@ LLVMPass1HandlerLowerer >> tryLowerOwnReturningIntrinsic: name dst: dst args: ar
 ]
 
 { #category : 'private - intrinsics' }
-LLVMPass1HandlerLowerer >> tryLowerOwnVoidIntrinsic: name args: args [
-
-	name = 'vm_set_temp' ifTrue: [
-		| cval addr |
-		cval := (self isAllDigits: args first)
-			        ifTrue: [ args first asInteger ]
-			        ifFalse: [ nil ].
-		addr := self emitTempAddrFor: args first constIdx: cval.
-		bLines add: '  store i64 ' , args second , ', ptr ' , addr , ', align 8'.
-		^ true ].
-	^ false
-]
-
-{ #category : 'private - intrinsics' }
-LLVMPass1HandlerLowerer >> tryLowerTerminatingIntrinsic: name args: args [
+LLVMPass1HandlerLowerer >> tryLowerOwnTerminatingIntrinsic: name args: args [
 
 	name = 'vm_dispatch_next' ifTrue: [
 		| blenV ipNext |
@@ -542,157 +481,27 @@ LLVMPass1HandlerLowerer >> tryLowerTerminatingIntrinsic: name args: args [
 			blenV := blen64 ].
 		ipNext := tg next: 'ipn'.
 		bLines add: '  ' , ipNext , ' = getelementptr inbounds i8, ptr %ip, i64 ' , blenV.
-		self
-			emitDispatchIp: ipNext
-			sp: curSp
-			fp: '%fp'
-			tos: curTos
-			method: '%method'
-			outTos: (hasTos
-					 ifTrue: [ 1 ]
-					 ifFalse: [ 0 ]).
-		terminated := true.
+		self emitDispatchIp: ipNext.
 		^ true ].
 	name = 'vm_branch_rel' ifTrue: [
-		| d64 step ipNext |
-		d64 := tg next: 'd64'.
-		step := tg next: 'step'.
-		ipNext := tg next: 'ipn'.
-		bLines add: '  ' , d64 , ' = sext i32 ' , args first , ' to i64'.
-		bLines add: '  ' , step , ' = add i64 ' , d64 , ', ' , args second.
-		bLines add: '  ' , ipNext , ' = getelementptr inbounds i8, ptr %ip, i64 ' , step.
-		self
-			emitDispatchIp: ipNext
-			sp: curSp
-			fp: '%fp'
-			tos: curTos
-			method: '%method'
-			outTos: (hasTos
-					 ifTrue: [ 1 ]
-					 ifFalse: [ 0 ]).
-		terminated := true.
+		self emitDispatchIp: (self emitBranchTargetDelta: args first length: args second hint: 'ipn').
 		^ true ].
 	name = 'vm_branch_back_rel' ifTrue: [
 		self lowerBranchBackRelArgs: args.
 		^ true ].
-	name = 'vm_branch_if_true' ifTrue: [
-		self lowerBranchIfBoolean: true args: args.
-		^ true ].
-	name = 'vm_branch_if_false' ifTrue: [
-		self lowerBranchIfBoolean: false args: args.
-		^ true ].
 	name = 'vm_cmp_branch_or_push' ifTrue: [
-		| cond32 blenS cmpIp isT lT lF |
+		| cond32 cmpIp isT lT lF |
 		cond32 := args first.
-		blenS := args second.
-		cmpIp := '%ip'.
-		blenS ~= '1' ifTrue: [
-			cmpIp := tg next: 'cmpip'.
-			bLines add:
-				'  ' , cmpIp , ' = getelementptr inbounds i8, ptr %ip, i64 '
-				, (blenS asInteger - 1) printString ].
+		cmpIp := self emitLastByteIp: args second hint: 'cmpip'.
 		isT := tg next: 'cmpt'.
 		lT := tg label: 'ct'.
 		lF := tg label: 'cf'.
 		bLines add: '  ' , isT , ' = icmp ne i32 ' , cond32 , ', 0'.
 		bLines add: '  br i1 ' , isT , ', label %' , lT , ', label %' , lF.
 		bLines add: lT , ':'.
-		self
-			emitTailCallTarget: '@llvmir_cmp_true'
-			ip: cmpIp
-			sp: curSp
-			fp: '%fp'
-			tos: 'poison'
-			method: '%method'.
+		self emitThunk: 'cmp_true' ip: cmpIp tos: 'poison'.
 		bLines add: lF , ':'.
-		self
-			emitTailCallTarget: '@llvmir_cmp_false'
-			ip: cmpIp
-			sp: curSp
-			fp: '%fp'
-			tos: 'poison'
-			method: '%method'.
-		terminated := true.
-		^ true ].
-	name = 'vm_send_selector' ifTrue: [
-		| selV nargsS blenS callerIp |
-		selV := args first.
-		nargsS := args second.
-		blenS := args third.
-		self emitFlush.
-		callerIp := '%ip'.
-		blenS ~= '1' ifTrue: [
-			callerIp := tg next: 'cip'.
-			bLines add:
-				'  ' , callerIp , ' = getelementptr inbounds i8, ptr %ip, i64 '
-				, (blenS asInteger - 1) printString ].
-		(#( '0' '1' '2' ) includes: nargsS)
-			ifTrue: [
-				self
-					emitTailCallTarget: '@llvmir_send_' , nargsS
-					ip: callerIp
-					sp: curSp
-					fp: '%fp'
-					tos: selV
-					method: '%method' ]
-			ifFalse: [
-				| acp na64 |
-				acp := tg emitLoadVmFieldType: 'ptr' offset: LLVMHotStateOffsets offArgcP into: bLines.
-				na64 := tg next: 'na64'.
-				bLines add: '  ' , na64 , ' = zext i32 ' , nargsS , ' to i64'.
-				bLines add: '  store i64 ' , na64 , ', ptr ' , acp , ', align 8'.
-				self
-					emitTailCallTarget: '@llvmir_send_dyn'
-					ip: callerIp
-					sp: curSp
-					fp: '%fp'
-					tos: selV
-					method: '%method' ].
-		terminated := true.
-		^ true ].
-	name = 'vm_send_super' ifTrue: [
-		| selV supTag nargsS blenS callerIp acp na64 stp st64 |
-		selV := args first.
-		supTag := args second.
-		nargsS := args third.
-		blenS := args fourth.
-		self emitFlush.
-		callerIp := '%ip'.
-		blenS ~= '1' ifTrue: [
-			callerIp := tg next: 'cip'.
-			bLines add:
-				'  ' , callerIp , ' = getelementptr inbounds i8, ptr %ip, i64 '
-				, (blenS asInteger - 1) printString ].
-		acp := tg emitLoadVmFieldType: 'ptr' offset: LLVMHotStateOffsets offArgcP into: bLines.
-		na64 := tg next: 'na64'.
-		bLines add: '  ' , na64 , ' = zext i32 ' , nargsS , ' to i64'.
-		bLines add: '  store i64 ' , na64 , ', ptr ' , acp , ', align 8'.
-		stp := tg next: 'stgp'.
-		st64 := tg next: 'stg64'.
-		bLines add:
-			'  ' , stp , ' = getelementptr inbounds i8, ptr %vm, i64 '
-			, LLVMHotStateOffsets offOutTos printString.
-		bLines add: '  ' , st64 , ' = zext i32 ' , supTag , ' to i64'.
-		bLines add: '  store i64 ' , st64 , ', ptr ' , stp , ', align 8'.
-		self
-			emitTailCallTarget: '@llvmir_send_super'
-			ip: callerIp
-			sp: curSp
-			fp: '%fp'
-			tos: selV
-			method: '%method'.
-		terminated := true.
-		^ true ].
-	name = 'vm_send_closure_value' ifTrue: [
-		self emitFlush.
-		self
-			emitTailCallTarget: '@llvmir_closure_' , args first
-			ip: '%ip'
-			sp: curSp
-			fp: '%fp'
-			tos: '0'
-			method: '%method'.
-		terminated := true.
+		self emitThunk: 'cmp_false' ip: cmpIp tos: 'poison'.
 		^ true ].
 	name = 'vm_return_method' ifTrue: [
 		self lowerReturnIsMethod: true retVal: args first.
@@ -700,98 +509,37 @@ LLVMPass1HandlerLowerer >> tryLowerTerminatingIntrinsic: name args: args [
 	name = 'vm_return_block' ifTrue: [
 		self lowerReturnIsMethod: false retVal: args first.
 		^ true ].
-	name = 'vm_cold_generic' ifTrue: [
-		hasTos
-			ifTrue: [
-				self
-					emitTailCallTarget: '@llvmir_thunk_generic_s1'
-					ip: '%ip'
-					sp: curSp
-					fp: '%fp'
-					tos: curTos
-					method: '%method' ]
-			ifFalse: [
-				self
-					emitTailCallTarget: '@llvmir_thunk_generic_s0'
-					ip: '%ip'
-					sp: curSp
-					fp: '%fp'
-					tos: '0'
-					method: '%method' ].
-		terminated := true.
-		^ true ].
-	name = 'vm_cold_arith_mixed' ifTrue: [
-		hasTos
-			ifTrue: [
-				self
-					emitTailCallTarget: '@llvmir_thunk_arith_mixed_s1'
-					ip: '%ip'
-					sp: curSp
-					fp: '%fp'
-					tos: curTos
-					method: '%method' ]
-			ifFalse: [
-				self
-					emitTailCallTarget: '@llvmir_thunk_arith_mixed_s0'
-					ip: '%ip'
-					sp: curSp
-					fp: '%fp'
-					tos: '0'
-					method: '%method' ].
-		terminated := true.
-		^ true ].
-	name = 'vm_cold_float_box' ifTrue: [
-		| bits |
-		self assertConsistent: hasTos not description: 'vm_cold_float_box expects stack dropped'.
-		bits := tg next: 'fbits'.
-		bLines add: '  ' , bits , ' = bitcast double ' , args first , ' to i64'.
-		self
-			emitTailCallTarget: '@llvmir_thunk_float_box'
-			ip: '%ip'
-			sp: curSp
-			fp: '%fp'
-			tos: bits
-			method: '%method'.
-		terminated := true.
-		^ true ].
 	name = 'vm_cold_marry_this_context' ifTrue: [
 		self emitFlush.
-		self
-			emitTailCallTarget: '@llvmir_thunk_marry_this_context'
-			ip: '%ip'
-			sp: curSp
-			fp: '%fp'
-			tos: '0'
-			method: '%method'.
-		terminated := true.
+		self emitThunk: 'thunk_marry_this_context' ip: '%ip' tos: '0'.
 		^ true ].
 	name = 'vm_cold_marry_for_closure' ifTrue: [
 		| nc64 |
 		self emitFlush.
 		nc64 := tg next: 'nc64'.
 		bLines add: '  ' , nc64 , ' = zext i32 ' , args first , ' to i64'.
-		self
-			emitTailCallTarget: '@llvmir_thunk_marry_for_closure'
-			ip: '%ip'
-			sp: curSp
-			fp: '%fp'
-			tos: nc64
-			method: '%method'.
-		terminated := true.
+		self emitThunk: 'thunk_marry_for_closure' ip: '%ip' tos: nc64.
 		^ true ].
 	name = 'vm_cold_context_ivar' ifTrue: [
 		| i64 |
 		self emitFlush.
 		i64 := tg next: 'ci64'.
 		bLines add: '  ' , i64 , ' = zext i32 ' , args first , ' to i64'.
-		self
-			emitTailCallTarget: '@llvmir_thunk_context_ivar'
-			ip: '%ip'
-			sp: curSp
-			fp: '%fp'
-			tos: i64
-			method: '%method'.
-		terminated := true.
+		self emitThunk: 'thunk_context_ivar' ip: '%ip' tos: i64.
+		^ true ].
+	^ false
+]
+
+{ #category : 'private - intrinsics' }
+LLVMPass1HandlerLowerer >> tryLowerOwnVoidIntrinsic: name args: args [
+
+	name = 'vm_set_temp' ifTrue: [
+		| cval addr |
+		cval := (self isAllDigits: args first)
+			        ifTrue: [ args first asInteger ]
+			        ifFalse: [ nil ].
+		addr := self emitTempAddrFor: args first constIdx: cval.
+		bLines add: '  store i64 ' , args second , ', ptr ' , addr , ', align 8'.
 		^ true ].
 	^ false
 ]

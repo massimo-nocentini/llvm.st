@@ -30,6 +30,87 @@ LLVMPass2CanonicalLowerer >> ccStr: aString [
 	ccStr := aString
 ]
 
+{ #category : 'private - emitting' }
+LLVMPass2CanonicalLowerer >> emitCallerIpArgs: args lengthAt: anInteger [
+
+	^ LLVMPass2HoleHelpers
+		  emitCurIpInto: bLines
+		  tg: tg
+		  target: target
+		  holeName: 'caller_ip_off'
+]
+
+{ #category : 'private - emitting' }
+LLVMPass2CanonicalLowerer >> emitCurIp [
+
+	^ LLVMPass2HoleHelpers emitCurIpInto: bLines tg: tg target: target
+]
+
+{ #category : 'private - emitting' }
+LLVMPass2CanonicalLowerer >> emitFallthrough [
+	"Go on in the next stencil with the present stack."
+
+	LLVMPass2HoleHelpers
+		emitFallthroughInto: bLines
+		tg: tg
+		cc: ccStr
+		sp: curSp
+		tos: curTos
+		hasTos: hasTos
+]
+
+{ #category : 'private - emitting' }
+LLVMPass2CanonicalLowerer >> emitFallthroughArgs: args sp: spVar [
+
+	LLVMPass2HoleHelpers
+		emitFallthroughInto: bLines
+		tg: tg
+		cc: ccStr
+		sp: spVar
+		tos: '0'
+		hasTos: false
+]
+
+{ #category : 'private - emitting' }
+LLVMPass2CanonicalLowerer >> emitJump [
+	"Go on in the target stencil with the present stack."
+
+	LLVMPass2HoleHelpers
+		emitJumpTargetInto: bLines
+		tg: tg
+		cc: ccStr
+		sp: curSp
+		tos: curTos
+		hasTos: hasTos
+]
+
+{ #category : 'private - emitting' }
+LLVMPass2CanonicalLowerer >> emitTakenBranchArgs: args sp: spVar [
+
+	LLVMPass2HoleHelpers
+		emitJumpTargetInto: bLines
+		tg: tg
+		cc: ccStr
+		sp: spVar
+		tos: '0'
+		hasTos: false
+]
+
+{ #category : 'private - emitting' }
+LLVMPass2CanonicalLowerer >> emitThunk: aString ip: ipVar sp: spVar tos: tosVar [
+
+	LLVMPass2HoleHelpers
+		emitIndirectTailThunkInto: bLines
+		tg: tg
+		cc: ccStr
+		thunkHole: '@__vm_hole_' , aString
+		ip: ipVar
+		sp: spVar
+		fp: '%fp'
+		tos: tosVar
+		method: '%method'
+]
+
 { #category : 'accessing' }
 LLVMPass2CanonicalLowerer >> fixedFpOff: anIntegerOrNil [
 
@@ -83,7 +164,7 @@ LLVMPass2CanonicalLowerer >> lower [
 { #category : 'private - intrinsics' }
 LLVMPass2CanonicalLowerer >> lowerBranchBackRel [
 
-	| limP lim hitEv lEv lGo tgtIp spFl |
+	| limP lim hitEv lEv lGo tgtIp |
 	flushOnBranch ifTrue: [ self emitFlush ].
 	limP := tg emitLoadVmFieldType: 'ptr' offset: LLVMHotStateOffsets offStackLimP into: bLines.
 	lim := tg next: 'lim'.
@@ -99,112 +180,13 @@ LLVMPass2CanonicalLowerer >> lowerBranchBackRel [
 		         tg: tg
 		         target: target
 		         holeName: 'target_ip_off'.
-	hasTos
-		ifTrue: [
-			spFl := tg next: 'spfl'.
-			bLines add: '  ' , spFl , ' = getelementptr inbounds i64, ptr ' , curSp , ', i64 -1'.
-			bLines add: '  store i64 ' , curTos , ', ptr ' , spFl , ', align 8'.
-			LLVMPass2HoleHelpers
-				emitIndirectTailThunkInto: bLines
-				tg: tg
-				cc: ccStr
-				thunkHole: '@__vm_hole_thunk_events'
-				ip: tgtIp
-				sp: spFl
-				fp: '%fp'
-				tos: '0'
-				method: '%method' ]
-		ifFalse: [
-			LLVMPass2HoleHelpers
-				emitIndirectTailThunkInto: bLines
-				tg: tg
-				cc: ccStr
-				thunkHole: '@__vm_hole_thunk_events'
-				ip: tgtIp
-				sp: curSp
-				fp: '%fp'
-				tos: '0'
-				method: '%method' ].
+	self
+		emitThunk: 'thunk_events'
+		ip: tgtIp
+		sp: (self emitSpillTos: 'spfl')
+		tos: '0'.
 	bLines add: lGo , ':'.
-	LLVMPass2HoleHelpers
-		emitJumpTargetInto: bLines
-		tg: tg
-		cc: ccStr
-		sp: curSp
-		tos: curTos
-		hasTos: hasTos.
-	terminated := true
-]
-
-{ #category : 'private - intrinsics' }
-LLVMPass2CanonicalLowerer >> lowerBranchIfBoolean: isTrueBranch cond: cond [
-
-	| wantOff otherOff wantV otherV eqWant lTake lChk2 lFall lMbb spAfter eqOther spAfter2 cip th |
-	wantOff := isTrueBranch
-		           ifTrue: [ LLVMHotStateOffsets offTrue ]
-		           ifFalse: [ LLVMHotStateOffsets offFalse ].
-	otherOff := isTrueBranch
-		            ifTrue: [ LLVMHotStateOffsets offFalse ]
-		            ifFalse: [ LLVMHotStateOffsets offTrue ].
-	wantV := tg emitLoadVmFieldType: 'i64' offset: wantOff into: bLines.
-	otherV := tg emitLoadVmFieldType: 'i64' offset: otherOff into: bLines.
-	eqWant := tg next: 'eqw'.
-	lTake := tg label: 'take'.
-	lChk2 := tg label: 'chk2'.
-	lFall := tg label: 'fall'.
-	lMbb := tg label: 'mbb'.
-	bLines add: '  ' , eqWant , ' = icmp eq i64 ' , cond , ', ' , wantV.
-	bLines add: '  br i1 ' , eqWant , ', label %' , lTake , ', label %' , lChk2.
-
-	bLines add: lTake , ':'.
-	spAfter := curSp.
-	hasTos ifFalse: [
-		spAfter := tg next: 'spdrop'.
-		bLines add: '  ' , spAfter , ' = getelementptr inbounds i64, ptr ' , curSp , ', i64 1' ].
-	LLVMPass2HoleHelpers
-		emitJumpTargetInto: bLines
-		tg: tg
-		cc: ccStr
-		sp: spAfter
-		tos: '0'
-		hasTos: false.
-
-	bLines add: lChk2 , ':'.
-	eqOther := tg next: 'eqo'.
-	bLines add: '  ' , eqOther , ' = icmp eq i64 ' , cond , ', ' , otherV.
-	bLines add: '  br i1 ' , eqOther , ', label %' , lFall , ', label %' , lMbb , ', !prof !0'.
-
-	bLines add: lFall , ':'.
-	spAfter2 := curSp.
-	hasTos ifFalse: [
-		spAfter2 := tg next: 'spdrop2'.
-		bLines add: '  ' , spAfter2 , ' = getelementptr inbounds i64, ptr ' , curSp , ', i64 1' ].
-	LLVMPass2HoleHelpers
-		emitFallthroughInto: bLines
-		tg: tg
-		cc: ccStr
-		sp: spAfter2
-		tos: '0'
-		hasTos: false.
-
-	bLines add: lMbb , ':'.
-	cip := LLVMPass2HoleHelpers emitCurIpInto: bLines tg: tg target: target.
-	th := hasTos
-		      ifTrue: [ '@__vm_hole_thunk_generic_s1' ]
-		      ifFalse: [ '@__vm_hole_thunk_generic_s0' ].
-	LLVMPass2HoleHelpers
-		emitIndirectTailThunkInto: bLines
-		tg: tg
-		cc: ccStr
-		thunkHole: th
-		ip: cip
-		sp: curSp
-		fp: '%fp'
-		tos: (hasTos
-				 ifTrue: [ curTos ]
-				 ifFalse: [ '0' ])
-		method: '%method'.
-	terminated := true
+	self emitJump
 ]
 
 { #category : 'private - intrinsics' }
@@ -333,18 +315,15 @@ LLVMPass2CanonicalLowerer >> lowerReturnWithValue: retVal [
 	bLines add: '  unreachable'.
 
 	bLines add: lSlowChk , ':'.
-	spCold := curSp.
-	(hasTos and: [ (stencilName beginsWith: 'return_top_') not ]) ifTrue: [
-		spCold := tg next: 'spfl'.
-		bLines add: '  ' , spCold , ' = getelementptr inbounds i64, ptr ' , curSp , ', i64 -1'.
-		bLines add: '  store i64 ' , curTos , ', ptr ' , spCold , ', align 8' ].
+	spCold := (stencilName beginsWith: 'return_top_')
+		          ifTrue: [ curSp ]
+		          ifFalse: [ self emitSpillTos: 'spfl' ].
 	rcRet := tg next: 'rcret'.
 	bLines add:
 		'  ' , rcRet , ' = musttail call ' , ccStr
 		, 'i64 @__vm_hole_cold(ptr %vm, ptr poison, ptr ' , spCold
 		, ', ptr %fp, i64 ' , retVal , ', i64 %method)'.
-	bLines add: '  ret i64 ' , rcRet.
-	terminated := true
+	bLines add: '  ret i64 ' , rcRet
 ]
 
 { #category : 'accessing' }
@@ -441,75 +420,29 @@ LLVMPass2CanonicalLowerer >> tryLowerOwnReturningIntrinsic: name dst: dst args: 
 ]
 
 { #category : 'private - intrinsics' }
-LLVMPass2CanonicalLowerer >> tryLowerOwnVoidIntrinsic: name args: args [
-
-	name = 'vm_set_temp_fp_off' ifTrue: [
-		| p |
-		p := tg next: 'fpp'.
-		bLines add: '  ' , p , ' = getelementptr inbounds i8, ptr %fp, i64 ' , args first.
-		bLines add: '  store i64 ' , args second , ', ptr ' , p , ', align 8'.
-		^ true ].
-	^ false
-]
-
-{ #category : 'private - intrinsics' }
-LLVMPass2CanonicalLowerer >> tryLowerTerminatingIntrinsic: name args: args [
+LLVMPass2CanonicalLowerer >> tryLowerOwnTerminatingIntrinsic: name args: args [
 
 	name = 'vm_dispatch_next' ifTrue: [
-		LLVMPass2HoleHelpers
-			emitFallthroughInto: bLines
-			tg: tg
-			cc: ccStr
-			sp: curSp
-			tos: curTos
-			hasTos: hasTos.
-		terminated := true.
+		self emitFallthrough.
 		^ true ].
 	name = 'vm_branch_rel' ifTrue: [
 		flushOnBranch ifTrue: [ self emitFlush ].
-		LLVMPass2HoleHelpers
-			emitJumpTargetInto: bLines
-			tg: tg
-			cc: ccStr
-			sp: curSp
-			tos: curTos
-			hasTos: hasTos.
-		terminated := true.
+		self emitJump.
 		^ true ].
 	name = 'vm_branch_back_rel' ifTrue: [
 		self lowerBranchBackRel.
 		^ true ].
-	name = 'vm_branch_if_true' ifTrue: [
-		self lowerBranchIfBoolean: true cond: args first.
-		^ true ].
-	name = 'vm_branch_if_false' ifTrue: [
-		self lowerBranchIfBoolean: false cond: args first.
-		^ true ].
 	name = 'vm_branch_cond_i1' ifTrue: [
-		| cond32 isT lT lF |
-		cond32 := args first.
+		| isT lT lF |
 		isT := tg next: 'bct'.
 		lT := tg label: 'btake'.
 		lF := tg label: 'bfall'.
-		bLines add: '  ' , isT , ' = icmp ne i32 ' , cond32 , ', 0'.
+		bLines add: '  ' , isT , ' = icmp ne i32 ' , args first , ', 0'.
 		bLines add: '  br i1 ' , isT , ', label %' , lT , ', label %' , lF.
 		bLines add: lT , ':'.
-		LLVMPass2HoleHelpers
-			emitJumpTargetInto: bLines
-			tg: tg
-			cc: ccStr
-			sp: curSp
-			tos: '0'
-			hasTos: false.
+		self emitTakenBranchArgs: args sp: curSp.
 		bLines add: lF , ':'.
-		LLVMPass2HoleHelpers
-			emitFallthroughInto: bLines
-			tg: tg
-			cc: ccStr
-			sp: curSp
-			tos: '0'
-			hasTos: false.
-		terminated := true.
+		self emitFallthroughArgs: args sp: curSp.
 		^ true ].
 	name = 'vm_cmp_branch_or_push' ifTrue: [
 		| cond32 isT tv fv bv |
@@ -521,16 +454,9 @@ LLVMPass2CanonicalLowerer >> tryLowerTerminatingIntrinsic: name args: args [
 		bLines add: '  ' , isT , ' = icmp ne i32 ' , cond32 , ', 0'.
 		bLines add: '  ' , bv , ' = select i1 ' , isT , ', i64 ' , tv , ', i64 ' , fv.
 		self emitPush: bv.
-		LLVMPass2HoleHelpers
-			emitFallthroughInto: bLines
-			tg: tg
-			cc: ccStr
-			sp: curSp
-			tos: curTos
-			hasTos: hasTos.
-		terminated := true.
+		self emitFallthrough.
 		^ true ].
-	name = 'vm_send_pic' ifTrue: [
+	(name = 'vm_send_pic' or: [ name = 'vm_send_pic_special' ]) ifTrue: [
 		LLVMPass2HoleHelpers
 			emitSendPicInto: bLines
 			tg: tg
@@ -540,232 +466,44 @@ LLVMPass2CanonicalLowerer >> tryLowerTerminatingIntrinsic: name args: args [
 			curTos: curTos
 			hasTos: hasTos
 			nargsArg: args first
-			isSpecial: false.
-		terminated := true.
-		^ true ].
-	name = 'vm_send_pic_special' ifTrue: [
-		LLVMPass2HoleHelpers
-			emitSendPicInto: bLines
-			tg: tg
-			cc: ccStr
-			target: target
-			curSp: curSp
-			curTos: curTos
-			hasTos: hasTos
-			nargsArg: args first
-			isSpecial: true.
-		terminated := true.
-		^ true ].
-	name = 'vm_send_selector' ifTrue: [
-		| selV nargsS callerIp |
-		selV := args first.
-		nargsS := args second.
-		self emitFlush.
-		callerIp := LLVMPass2HoleHelpers
-			            emitCurIpInto: bLines
-			            tg: tg
-			            target: target
-			            holeName: 'caller_ip_off'.
-		(#( '0' '1' '2' ) includes: nargsS)
-			ifTrue: [
-				LLVMPass2HoleHelpers
-					emitIndirectTailThunkInto: bLines
-					tg: tg
-					cc: ccStr
-					thunkHole: '@__vm_hole_send_' , nargsS
-					ip: callerIp
-					sp: curSp
-					fp: '%fp'
-					tos: selV
-					method: '%method' ]
-			ifFalse: [
-				| acp na64 |
-				acp := tg emitLoadVmFieldType: 'ptr' offset: LLVMHotStateOffsets offArgcP into: bLines.
-				na64 := tg next: 'na64'.
-				bLines add: '  ' , na64 , ' = zext i32 ' , nargsS , ' to i64'.
-				bLines add: '  store i64 ' , na64 , ', ptr ' , acp , ', align 8'.
-				LLVMPass2HoleHelpers
-					emitIndirectTailThunkInto: bLines
-					tg: tg
-					cc: ccStr
-					thunkHole: '@__vm_hole_send_dyn'
-					ip: callerIp
-					sp: curSp
-					fp: '%fp'
-					tos: selV
-					method: '%method' ].
-		terminated := true.
-		^ true ].
-	name = 'vm_send_super' ifTrue: [
-		| selV supTag nargsS callerIp acp na64 stp st64 |
-		selV := args first.
-		supTag := args second.
-		nargsS := args third.
-		self emitFlush.
-		callerIp := LLVMPass2HoleHelpers
-			            emitCurIpInto: bLines
-			            tg: tg
-			            target: target
-			            holeName: 'caller_ip_off'.
-		acp := tg emitLoadVmFieldType: 'ptr' offset: LLVMHotStateOffsets offArgcP into: bLines.
-		na64 := tg next: 'na64'.
-		bLines add: '  ' , na64 , ' = zext i32 ' , nargsS , ' to i64'.
-		bLines add: '  store i64 ' , na64 , ', ptr ' , acp , ', align 8'.
-		stp := tg next: 'stgp'.
-		st64 := tg next: 'stg64'.
-		bLines add:
-			'  ' , stp , ' = getelementptr inbounds i8, ptr %vm, i64 '
-			, LLVMHotStateOffsets offOutTos printString.
-		bLines add: '  ' , st64 , ' = zext i32 ' , supTag , ' to i64'.
-		bLines add: '  store i64 ' , st64 , ', ptr ' , stp , ', align 8'.
-		LLVMPass2HoleHelpers
-			emitIndirectTailThunkInto: bLines
-			tg: tg
-			cc: ccStr
-			thunkHole: '@__vm_hole_send_super'
-			ip: callerIp
-			sp: curSp
-			fp: '%fp'
-			tos: selV
-			method: '%method'.
-		terminated := true.
-		^ true ].
-	name = 'vm_send_closure_value' ifTrue: [
-		| nargsS callerIp |
-		nargsS := args first.
-		self emitFlush.
-		callerIp := LLVMPass2HoleHelpers
-			            emitCurIpInto: bLines
-			            tg: tg
-			            target: target
-			            holeName: 'caller_ip_off'.
-		LLVMPass2HoleHelpers
-			emitIndirectTailThunkInto: bLines
-			tg: tg
-			cc: ccStr
-			thunkHole: '@__vm_hole_closure_' , nargsS
-			ip: callerIp
-			sp: curSp
-			fp: '%fp'
-			tos: '0'
-			method: '%method'.
-		terminated := true.
+			isSpecial: name = 'vm_send_pic_special'.
 		^ true ].
 	(name = 'vm_return_method' or: [ name = 'vm_return_block' ]) ifTrue: [
 		self lowerReturnWithValue: args first.
 		^ true ].
-	name = 'vm_cold_generic' ifTrue: [
-		splitColdGeneric
-			ifTrue: [
-				| rc tosArg |
-				self
-					assertConsistent: hasTos == (inTos = 1)
-					description: 'split_cold_generic requires unmodified TOS state'.
-				rc := tg next: 'rcg'.
-				tosArg := hasTos
-					          ifTrue: [ curTos ]
-					          ifFalse: [ 'poison' ].
-				bLines add:
-					'  ' , rc , ' = musttail call ' , ccStr
-					, 'i64 @__vm_hole_cold(ptr %vm, ptr poison, ptr ' , curSp
-					, ', ptr %fp, i64 ' , tosArg , ', i64 %method)'.
-				bLines add: '  ret i64 ' , rc ]
-			ifFalse: [
-				| cip th |
-				cip := LLVMPass2HoleHelpers emitCurIpInto: bLines tg: tg target: target.
-				th := hasTos
-					      ifTrue: [ '@__vm_hole_thunk_generic_s1' ]
-					      ifFalse: [ '@__vm_hole_thunk_generic_s0' ].
-				LLVMPass2HoleHelpers
-					emitIndirectTailThunkInto: bLines
-					tg: tg
-					cc: ccStr
-					thunkHole: th
-					ip: cip
-					sp: curSp
-					fp: '%fp'
-					tos: (hasTos
-							 ifTrue: [ curTos ]
-							 ifFalse: [ '0' ])
-					method: '%method' ].
-		terminated := true.
-		^ true ].
-	name = 'vm_cold_arith_mixed' ifTrue: [
-		| cip th |
-		cip := LLVMPass2HoleHelpers emitCurIpInto: bLines tg: tg target: target.
-		th := hasTos
-			      ifTrue: [ '@__vm_hole_thunk_arith_mixed_s1' ]
-			      ifFalse: [ '@__vm_hole_thunk_arith_mixed_s0' ].
-		LLVMPass2HoleHelpers
-			emitIndirectTailThunkInto: bLines
-			tg: tg
-			cc: ccStr
-			thunkHole: th
-			ip: cip
-			sp: curSp
-			fp: '%fp'
-			tos: (hasTos
-					 ifTrue: [ curTos ]
-					 ifFalse: [ '0' ])
-			method: '%method'.
-		terminated := true.
-		^ true ].
-	name = 'vm_cold_float_box' ifTrue: [
-		| cip bits |
-		self assertConsistent: hasTos not description: 'vm_cold_float_box requires flushed stack'.
-		cip := LLVMPass2HoleHelpers emitCurIpInto: bLines tg: tg target: target.
-		bits := tg next: 'fbits'.
-		bLines add: '  ' , bits , ' = bitcast double ' , args first , ' to i64'.
-		LLVMPass2HoleHelpers
-			emitIndirectTailThunkInto: bLines
-			tg: tg
-			cc: ccStr
-			thunkHole: '@__vm_hole_thunk_float_box'
-			ip: cip
-			sp: curSp
-			fp: '%fp'
-			tos: bits
-			method: '%method'.
-		terminated := true.
+	(name = 'vm_cold_generic' and: [ splitColdGeneric ]) ifTrue: [
+		| rc tosArg |
+		self
+			assertConsistent: hasTos == (inTos = 1)
+			description: 'split_cold_generic requires unmodified TOS state'.
+		rc := tg next: 'rcg'.
+		tosArg := hasTos
+			          ifTrue: [ curTos ]
+			          ifFalse: [ 'poison' ].
+		bLines add:
+			'  ' , rc , ' = musttail call ' , ccStr
+			, 'i64 @__vm_hole_cold(ptr %vm, ptr poison, ptr ' , curSp
+			, ', ptr %fp, i64 ' , tosArg , ', i64 %method)'.
+		bLines add: '  ret i64 ' , rc.
 		^ true ].
 	name = 'vm_cold_marry_this_context' ifTrue: [
 		self emitFlush.
-		LLVMPass2HoleHelpers
-			emitIndirectTailThunkInto: bLines
-			tg: tg
-			cc: ccStr
-			thunkHole: '@__vm_hole_thunk_marry_this_context'
-			ip: '@__vm_hole_next_pc'
-			sp: curSp
-			fp: '%fp'
-			tos: '0'
-			method: '%method'.
-		terminated := true.
+		self emitThunk: 'thunk_marry_this_context' ip: '@__vm_hole_next_pc' tos: '0'.
 		^ true ].
 	name = 'vm_cold_marry_for_closure' ifTrue: [
-		| nc64 thFcl |
+		| nc64 |
 		self emitFlush.
 		nc64 := tg next: 'nc64'.
 		bLines add: '  ' , nc64 , ' = zext i32 ' , args first , ' to i64'.
-		thFcl := inTos = 1
-			         ifTrue: [ '@__vm_hole_thunk_marry_fcl_s1' ]
-			         ifFalse: [ '@__vm_hole_thunk_marry_fcl_s0' ].
-		LLVMPass2HoleHelpers
-			emitIndirectTailThunkInto: bLines
-			tg: tg
-			cc: ccStr
-			thunkHole: thFcl
+		self
+			emitThunk: 'thunk_marry_fcl_s' , inTos printString
 			ip: '@__vm_hole_self'
-			sp: curSp
-			fp: '%fp'
-			tos: nc64
-			method: '%method'.
-		terminated := true.
+			tos: nc64.
 		^ true ].
 	name = 'vm_cold_context_ivar' ifTrue: [
-		| cip pNpc i64 |
+		| ip pNpc i64 |
 		self emitFlush.
-		cip := LLVMPass2HoleHelpers emitCurIpInto: bLines tg: tg target: target.
+		ip := self emitCurIp.
 		pNpc := tg next: 'pnpc'.
 		bLines add:
 			'  ' , pNpc , ' = getelementptr inbounds i8, ptr %vm, i64 '
@@ -773,17 +511,19 @@ LLVMPass2CanonicalLowerer >> tryLowerTerminatingIntrinsic: name args: args [
 		bLines add: '  store ptr @__vm_hole_next_pc, ptr ' , pNpc , ', align 8'.
 		i64 := tg next: 'ci64'.
 		bLines add: '  ' , i64 , ' = zext i32 ' , args first , ' to i64'.
-		LLVMPass2HoleHelpers
-			emitIndirectTailThunkInto: bLines
-			tg: tg
-			cc: ccStr
-			thunkHole: '@__vm_hole_thunk_context_ivar'
-			ip: cip
-			sp: curSp
-			fp: '%fp'
-			tos: i64
-			method: '%method'.
-		terminated := true.
+		self emitThunk: 'thunk_context_ivar' ip: ip tos: i64.
+		^ true ].
+	^ false
+]
+
+{ #category : 'private - intrinsics' }
+LLVMPass2CanonicalLowerer >> tryLowerOwnVoidIntrinsic: name args: args [
+
+	name = 'vm_set_temp_fp_off' ifTrue: [
+		| p |
+		p := tg next: 'fpp'.
+		bLines add: '  ' , p , ' = getelementptr inbounds i8, ptr %fp, i64 ' , args first.
+		bLines add: '  store i64 ' , args second , ', ptr ' , p , ', align 8'.
 		^ true ].
 	^ false
 ]

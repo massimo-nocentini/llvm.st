@@ -114,7 +114,8 @@ LLVMCanonicalLowerersTest >> stackAfter: lines startingWith: anArray tosInRegist
 		(line includesSubstring: ' = load i64, ptr ') ifTrue: [
 			values at: tokens first put: (memory at: (valueOf value: (tokens at: 6))) ].
 		(line trimLeft beginsWith: 'store i64 ') ifTrue: [
-			memory at: (valueOf value: (tokens at: 5)) put: (valueOf value: tokens third) ].
+			(values includesKey: (tokens at: 5)) ifTrue: [
+				memory at: (values at: (tokens at: 5)) put: (valueOf value: tokens third) ] ].
 		(line includesSubstring: 'musttail call') ifTrue: [
 			| arguments rest |
 			arguments := ((line copyAfter: $() copyUpTo: $)) splitOn: ', '.
@@ -152,6 +153,29 @@ join:
   ret i64 %r
 }'
 		function: 'bc_diamond'
+]
+
+{ #category : 'tests' }
+LLVMCanonicalLowerersTest >> testSendsPutTheWholeStackInMemory [
+	"The callee finds the receiver and the arguments on the stack, and the selector in the tos register."
+
+	#( 'vm_send_selector(i64 77, i32 0, i32 1)' 'vm_send_selector(i64 77, i32 2, i32 2)'
+	   'vm_send_selector(i64 77, i32 5, i32 2)' 'vm_send_super(i64 77, i32 12, i32 2, i32 3)' ) do: [ :send |
+		self
+			lowerersDo: [ :lines :description |
+				(description beginsWith: 'wasm') ifFalse: [
+					self
+						assert: (self
+								 stackAfter: lines
+								 startingWith: #( 1001 1002 )
+								 tosInRegister: (description endsWith: 's1'))
+						equals: #( 77 1001 1002 ) ] ]
+			on: 'define dso_local i64 @bc_send() {
+entry:
+  %r = tail call i64 @' , send , '
+  ret i64 %r
+}'
+			function: 'bc_send' ]
 ]
 
 { #category : 'tests' }

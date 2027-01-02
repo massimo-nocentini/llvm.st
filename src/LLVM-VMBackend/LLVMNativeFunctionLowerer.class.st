@@ -9,6 +9,20 @@ Class {
 	#package : 'LLVM-VMBackend'
 }
 
+{ #category : 'private - emitting' }
+LLVMNativeFunctionLowerer >> emitCallerIpArgs: args lengthAt: anInteger [
+	"The ip of the last byte of the bytecode, which the return increments. Its length is in args."
+
+	^ self subclassResponsibility
+]
+
+{ #category : 'private - emitting' }
+LLVMNativeFunctionLowerer >> emitCurIp [
+	"The ip of the bytecode."
+
+	^ self subclassResponsibility
+]
+
 { #category : 'private - stack' }
 LLVMNativeFunctionLowerer >> emitDrop: countInteger [
 
@@ -22,6 +36,13 @@ LLVMNativeFunctionLowerer >> emitDrop: countInteger [
 		spNew := tg next: 'sp'.
 		bLines add: '  ' , spNew , ' = getelementptr inbounds i64, ptr ' , curSp , ', i64 ' , rem printString.
 		curSp := spNew ]
+]
+
+{ #category : 'private - emitting' }
+LLVMNativeFunctionLowerer >> emitFallthroughArgs: args sp: spVar [
+	"Go on after a conditional branch with arguments args that is not taken, with an empty tos register."
+
+	^ self subclassResponsibility
 ]
 
 { #category : 'private - stack' }
@@ -77,6 +98,17 @@ LLVMNativeFunctionLowerer >> emitPush: valString [
 	hasTos := true
 ]
 
+{ #category : 'private - emitting' }
+LLVMNativeFunctionLowerer >> emitSpWithoutTop: hintString [
+	"The sp after dropping the top, which takes no step when the top is in tos. The state does not change."
+
+	| spNew |
+	hasTos ifTrue: [ ^ curSp ].
+	spNew := tg next: hintString.
+	bLines add: '  ' , spNew , ' = getelementptr inbounds i64, ptr ' , curSp , ', i64 1'.
+	^ spNew
+]
+
 { #category : 'private - memory' }
 LLVMNativeFunctionLowerer >> emitSpecialSelectorSlot: idxExpr offset: anInteger [
 
@@ -95,6 +127,46 @@ LLVMNativeFunctionLowerer >> emitSpecialSelectorSlot: idxExpr offset: anInteger 
 	bLines add: '  ' , off , ' = add i64 ' , i16 , ', ' , anInteger printString.
 	bLines add: '  ' , ep , ' = getelementptr inbounds i8, ptr ' , spP , ', i64 ' , off.
 	^ ep
+]
+
+{ #category : 'private - emitting' }
+LLVMNativeFunctionLowerer >> emitSpillTos: hintString [
+	"Store tos on the stack for a side exit and answer the sp to leave with. The state does not change."
+
+	| spNew |
+	hasTos ifFalse: [ ^ curSp ].
+	spNew := tg next: hintString.
+	bLines add: '  ' , spNew , ' = getelementptr inbounds i64, ptr ' , curSp , ', i64 -1'.
+	bLines add: '  store i64 ' , curTos , ', ptr ' , spNew , ', align 8'.
+	^ spNew
+]
+
+{ #category : 'private - emitting' }
+LLVMNativeFunctionLowerer >> emitStateThunk: aString [
+	"Leave the bytecode, with nothing done, to the thunk for the present state of the tos register."
+
+	| ip |
+	ip := self emitCurIp.
+	hasTos
+		ifTrue: [ self emitThunk: aString , '_s1' ip: ip tos: curTos ]
+		ifFalse: [ self emitThunk: aString , '_s0' ip: ip tos: '0' ]
+]
+
+{ #category : 'private - emitting' }
+LLVMNativeFunctionLowerer >> emitStoreArgumentCount: nargsExpr [
+
+	| acp na64 |
+	acp := tg emitLoadVmFieldType: 'ptr' offset: LLVMHotStateOffsets offArgcP into: bLines.
+	na64 := tg next: 'na64'.
+	bLines add: '  ' , na64 , ' = zext i32 ' , nargsExpr , ' to i64'.
+	bLines add: '  store i64 ' , na64 , ', ptr ' , acp , ', align 8'
+]
+
+{ #category : 'private - emitting' }
+LLVMNativeFunctionLowerer >> emitTakenBranchArgs: args sp: spVar [
+	"Take a conditional branch with arguments args, with an empty tos register."
+
+	^ self subclassResponsibility
 ]
 
 { #category : 'private - stack' }
@@ -133,6 +205,19 @@ LLVMNativeFunctionLowerer >> emitTempAddrFor: idxExpr constIdx: constIdxOrNil [
 	bLines add: '  ' , offSel , ' = select i1 ' , isArg , ', i64 ' , offArg , ', i64 ' , offTmp.
 	bLines add: '  ' , addr , ' = getelementptr inbounds i8, ptr %fp, i64 ' , offSel.
 	^ addr
+]
+
+{ #category : 'private - emitting' }
+LLVMNativeFunctionLowerer >> emitThunk: aString ip: ipVar sp: spVar tos: tosVar [
+	"Tail call the shared code named aString."
+
+	^ self subclassResponsibility
+]
+
+{ #category : 'private - emitting' }
+LLVMNativeFunctionLowerer >> emitThunk: aString ip: ipVar tos: tosVar [
+
+	self emitThunk: aString ip: ipVar sp: curSp tos: tosVar
 ]
 
 { #category : 'private - intrinsics' }
@@ -190,6 +275,41 @@ LLVMNativeFunctionLowerer >> lowerAtCacheEntryDst: dst args: args [
 ]
 
 { #category : 'private - intrinsics' }
+LLVMNativeFunctionLowerer >> lowerBranchIfBoolean: isTrueBranch args: args [
+
+	| cond wantOff otherOff wantV otherV eqWant lTake lChk2 lFall lMbb eqOther |
+	cond := args first.
+	wantOff := isTrueBranch
+		           ifTrue: [ LLVMHotStateOffsets offTrue ]
+		           ifFalse: [ LLVMHotStateOffsets offFalse ].
+	otherOff := isTrueBranch
+		            ifTrue: [ LLVMHotStateOffsets offFalse ]
+		            ifFalse: [ LLVMHotStateOffsets offTrue ].
+	wantV := tg emitLoadVmFieldType: 'i64' offset: wantOff into: bLines.
+	otherV := tg emitLoadVmFieldType: 'i64' offset: otherOff into: bLines.
+	eqWant := tg next: 'eqw'.
+	lTake := tg label: 'take'.
+	lChk2 := tg label: 'chk2'.
+	lFall := tg label: 'fall'.
+	lMbb := tg label: 'mbb'.
+	bLines add: '  ' , eqWant , ' = icmp eq i64 ' , cond , ', ' , wantV.
+	bLines add: '  br i1 ' , eqWant , ', label %' , lTake , ', label %' , lChk2.
+	bLines add: lTake , ':'.
+	self emitTakenBranchArgs: args sp: (self emitSpWithoutTop: 'spdrop').
+
+	bLines add: lChk2 , ':'.
+	eqOther := tg next: 'eqo'.
+	bLines add: '  ' , eqOther , ' = icmp eq i64 ' , cond , ', ' , otherV.
+	bLines add: '  br i1 ' , eqOther , ', label %' , lFall , ', label %' , lMbb , ', !prof !0'.
+	bLines add: lFall , ':'.
+	self emitFallthroughArgs: args sp: (self emitSpWithoutTop: 'spdrop2').
+
+	"Neither true nor false: #mustBeBoolean, with the stack untouched."
+	bLines add: lMbb , ':'.
+	self emitStateThunk: 'thunk_generic'
+]
+
+{ #category : 'private - intrinsics' }
 LLVMNativeFunctionLowerer >> lowerNeedsWriteBarrierDst: dst args: args [
 
 	^ self subclassResponsibility
@@ -201,7 +321,10 @@ LLVMNativeFunctionLowerer >> lowerReturningIntrinsic: name dst: dst args: args [
 	(self tryLowerFrameOrStackIntrinsic: name dst: dst args: args) ifTrue: [ ^ self ].
 	(self tryLowerVmOrMemIntrinsic: name dst: dst args: args) ifTrue: [ ^ self ].
 	(self tryLowerOwnReturningIntrinsic: name dst: dst args: args) ifTrue: [ ^ self ].
-	(self tryLowerTerminatingIntrinsic: name args: args) ifTrue: [ ^ self ].
+	((self tryLowerOwnTerminatingIntrinsic: name args: args) or: [
+		 self tryLowerSharedTerminatingIntrinsic: name args: args ]) ifTrue: [
+		terminated := true.
+		^ self ].
 	self error: 'Unhandled returning intrinsic in ' , self unitName , ': ' , name
 ]
 
@@ -304,10 +427,74 @@ LLVMNativeFunctionLowerer >> tryLowerOwnReturningIntrinsic: name dst: dst args: 
 ]
 
 { #category : 'private - intrinsics' }
+LLVMNativeFunctionLowerer >> tryLowerOwnTerminatingIntrinsic: name args: args [
+	"Lower an intrinsic that ends the handler or stencil, in the way of this pass. Answer whether name was one."
+
+	^ self subclassResponsibility
+]
+
+{ #category : 'private - intrinsics' }
 LLVMNativeFunctionLowerer >> tryLowerOwnVoidIntrinsic: name args: args [
 	"Lower an intrinsic that the two passes lower differently. Answer whether name was one."
 
 	^ self subclassResponsibility
+]
+
+{ #category : 'private - intrinsics' }
+LLVMNativeFunctionLowerer >> tryLowerSharedTerminatingIntrinsic: name args: args [
+
+	name = 'vm_branch_if_true' ifTrue: [
+		self lowerBranchIfBoolean: true args: args.
+		^ true ].
+	name = 'vm_branch_if_false' ifTrue: [
+		self lowerBranchIfBoolean: false args: args.
+		^ true ].
+	name = 'vm_send_selector' ifTrue: [
+		| callerIp |
+		self emitFlush.
+		callerIp := self emitCallerIpArgs: args lengthAt: 3.
+		(#( '0' '1' '2' ) includes: args second)
+			ifTrue: [ self emitThunk: 'send_' , args second ip: callerIp tos: args first ]
+			ifFalse: [
+				self emitStoreArgumentCount: args second.
+				self emitThunk: 'send_dyn' ip: callerIp tos: args first ].
+		^ true ].
+	name = 'vm_send_super' ifTrue: [
+		| callerIp stp st64 |
+		self emitFlush.
+		callerIp := self emitCallerIpArgs: args lengthAt: 4.
+		self emitStoreArgumentCount: args third.
+		stp := tg next: 'stgp'.
+		st64 := tg next: 'stg64'.
+		bLines add:
+			'  ' , stp , ' = getelementptr inbounds i8, ptr %vm, i64 '
+			, LLVMHotStateOffsets offOutTos printString.
+		bLines add: '  ' , st64 , ' = zext i32 ' , args second , ' to i64'.
+		bLines add: '  store i64 ' , st64 , ', ptr ' , stp , ', align 8'.
+		self emitThunk: 'send_super' ip: callerIp tos: args first.
+		^ true ].
+	name = 'vm_send_closure_value' ifTrue: [
+		self emitFlush.
+		self
+			emitThunk: 'closure_' , args first
+			ip: (self emitCallerIpArgs: #( '1' ) lengthAt: 1)
+			tos: '0'.
+		^ true ].
+	name = 'vm_cold_generic' ifTrue: [
+		self emitStateThunk: 'thunk_generic'.
+		^ true ].
+	name = 'vm_cold_arith_mixed' ifTrue: [
+		self emitStateThunk: 'thunk_arith_mixed'.
+		^ true ].
+	name = 'vm_cold_float_box' ifTrue: [
+		| ip bits |
+		self assertConsistent: hasTos not description: 'vm_cold_float_box requires flushed stack'.
+		ip := self emitCurIp.
+		bits := tg next: 'fbits'.
+		bLines add: '  ' , bits , ' = bitcast double ' , args first , ' to i64'.
+		self emitThunk: 'thunk_float_box' ip: ip tos: bits.
+		^ true ].
+	^ false
 ]
 
 { #category : 'private - intrinsics' }
@@ -360,13 +547,6 @@ LLVMNativeFunctionLowerer >> tryLowerSharedVoidIntrinsic: name args: args [
 		bLines add: '  store i8 ' , b8 , ', ptr ' , ep , ', align 1'.
 		^ true ].
 	^ false
-]
-
-{ #category : 'private - intrinsics' }
-LLVMNativeFunctionLowerer >> tryLowerTerminatingIntrinsic: name args: args [
-	"Lower an intrinsic that ends the handler or stencil. Answer whether name was one."
-
-	^ self subclassResponsibility
 ]
 
 { #category : 'private - intrinsics' }
