@@ -12,9 +12,9 @@ LLVMXRayModelTest >> testEligibleMethodProducesBytecodeRowsAndMappedLLVMIR [
 	model := LLVMXRayModel forMethod: (SmallInteger >> #gcd:).
 	self assert: model isEligible.
 	rows := model bytecodeRows.
-	self assert: rows notEmpty.
+	self assert: rows isNotEmpty.
 	self assert: (rows first at: #pc) equals: 0.
-	self assert: (rows first at: #mnemonic) notEmpty.
+	self assert: (rows first at: #mnemonic) isNotEmpty.
 
 	ir := model irString.
 	self assert: (ir includesSubstring: 'define ').
@@ -70,7 +70,7 @@ LLVMXRayModelTest >> testIneligiblePrimitiveMethodStillShowsDecodedBytecodes [
 	self deny: model isEligible.
 	self assert: (model irString beginsWith: '; ').
 	rows := model bytecodeRows.
-	self assert: rows notEmpty.
+	self assert: rows isNotEmpty.
 	mnemonics := rows collect: [ :r | r at: #mnemonic ].
 	self assert: (mnemonics anySatisfy: [ :m | m = 'callPrimitive: 1' ]).
 	self assert: (model diagnosticsRows anySatisfy: [ :r |

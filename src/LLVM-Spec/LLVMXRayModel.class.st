@@ -161,9 +161,9 @@ LLVMXRayModel >> diagnosticsRows [
 				'Eligibility'.
 				'FNV-1a 64 Hash'.
 				(eligibility contentHashHex ifNil: [ '-' ]) }.
-		eligibility reasons notEmpty ifTrue: [
+		eligibility reasons isNotEmpty ifTrue: [
 			rows add: { 'Eligibility'. 'Ineligibility Reasons'. '; ' join: eligibility reasons } ].
-		eligibility warnings notEmpty ifTrue: [
+		eligibility warnings isNotEmpty ifTrue: [
 			rows add: { 'Eligibility'. 'Advisory Warnings'. '; ' join: eligibility warnings } ] ].
 
 	litHash := [ LLVMOrcEngine literalHashFor: method ]
@@ -180,10 +180,10 @@ LLVMXRayModel >> diagnosticsRows [
 				 ifTrue: [ '(none)' ]
 				 ifFalse: [ ', ' join: (pragmas collect: #printString) ]) }.
 	aotH := self aotHints.
-	aotH notEmpty ifTrue: [
+	aotH isNotEmpty ifTrue: [
 		rows add: { 'Pragmas'. 'AOT Hints'. aotH printString } ].
 	jitH := self jitHints.
-	jitH notEmpty ifTrue: [
+	jitH isNotEmpty ifTrue: [
 		rows add: { 'Pragmas'. 'JIT Hints'. jitH printString } ].
 
 	rows add: { 'ORC Runtime'. 'Plugin Available'. self engine isAvailable printString }.
@@ -411,14 +411,14 @@ LLVMXRayModel >> irSliceForPC: aPcInteger [
 	lines do: [ :line |
 		| trimmed isBlockHeader |
 		trimmed := line trimBoth.
-		isBlockHeader := line notEmpty and: [
+		isBlockHeader := line isNotEmpty and: [
 			                 line first isSeparator not and: [
 				                 (trimmed endsWith: ':') and: [ (trimmed beginsWith: ';') not ] ] ].
 		isBlockHeader ifTrue: [
 			capturing := (trimmed includesSubstring: pcToken)
 				             or: [ (trimmed = ('osr_pc_' , aPcInteger printString , ':'))
 				             or: [ trimmed = ('bail_pc_' , aPcInteger printString , ':') ] ].
-			(capturing and: [ out notEmpty ]) ifTrue: [ out add: '' ] ].
+			(capturing and: [ out isNotEmpty ]) ifTrue: [ out add: '' ] ].
 		capturing ifTrue: [
 			(trimmed = '}')
 				ifTrue: [ capturing := false ]
@@ -551,7 +551,7 @@ LLVMXRayModel >> nextBlockHeaderAfter: startPos in: aString [
 		line := aString copyFrom: lineStart to: lineEnd - 1.
 		trimmed := line trimBoth.
 		(trimmed = '}' or: [
-			 line notEmpty and: [
+			 line isNotEmpty and: [
 				 line first isSeparator not and: [
 					 (trimmed endsWith: ':') and: [ (trimmed beginsWith: ';') not ] ] ] ]) ifTrue: [
 			^ lineStart ].
@@ -698,7 +698,7 @@ LLVMXRayModel >> refresh [
 					            nextPutAll: '; Reason: ';
 					            nextPutAll: (ex messageText ifNil: [ ex printString ]);
 					            lf.
-				            (eligibility notNil and: [ eligibility reasons notEmpty ]) ifTrue: [
+				            (eligibility notNil and: [ eligibility reasons isNotEmpty ]) ifTrue: [
 					            s nextPutAll: '; Eligibility reasons:'; lf.
 					            eligibility reasons do: [ :r |
 						            s nextPutAll: ';   - '; nextPutAll: r; lf ] ] ] ]

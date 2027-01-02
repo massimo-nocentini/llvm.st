@@ -707,8 +707,5 @@ LLVMTailRecursionPlugin >> transform [
 
 	ast body: (self sequenceNodeTemporaries: outerTemps statements: outerStmts).
 	wasAnalyzed ifTrue: [
-		ast compilationContext semanticAnalyzerClass new
-			compilationContext: ast compilationContext;
-			outerScope: ast scope outerScope;
-			analyze: ast ]
+		self reanalyzeWithOuterScope: ast scope outerScope ]
 ]

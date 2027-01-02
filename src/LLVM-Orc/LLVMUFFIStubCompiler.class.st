@@ -477,7 +477,7 @@ LLVMUFFIStubCompiler >> directSlot0HandleClassIndices [
 					ivars := cls allInstVarNames.
 					tfm := cls lookupSelector: #tfPointerAddress.
 					ghm := cls lookupSelector: #getHandle.
-					ok := (ivars notEmpty and: [ ivars first == #handle ])
+					ok := (ivars isNotEmpty and: [ ivars first == #handle ])
 						      ifTrue: [
 							      (tfm notNil and: [ tfm == extArrMethod ]) or: [
 								      (tfm notNil and: [
@@ -488,7 +488,7 @@ LLVMUFFIStubCompiler >> directSlot0HandleClassIndices [
 												      ghm notNil and: [
 													      ghm primitive = 264 "quick return ivar 0" ] ] ] ] ] ]
 						      ifFalse: [
-							      ivars notEmpty and: [
+							      ivars isNotEmpty and: [
 								      ivars first == #data and: [
 									      tfm notNil and: [ tfm == evhMethod ] ] ] ].
 					ok ifTrue: [

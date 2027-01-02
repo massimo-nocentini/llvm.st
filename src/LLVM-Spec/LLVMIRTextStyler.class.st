@@ -135,7 +135,7 @@ LLVMIRTextStyler class >> style: aString palette: aPalette [
 		| attrs |
 		startIdx <= endIdx ifTrue: [
 			attrs := attrMap at: kind ifAbsent: [ #(  ) ].
-			attrs notEmpty ifTrue: [
+			attrs isNotEmpty ifTrue: [
 				startIdx > cursor ifTrue: [
 					runCounts addLast: startIdx - cursor.
 					runValues addLast: #(  ) ].

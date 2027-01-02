@@ -576,7 +576,7 @@ LLVMM6BenchmarkSuite >> extractHexValueForKey: keyString inLine: lineString [
 						  (ch between: $a and: $f) or: [ ch between: $A and: $F ] ] ] ]
 					whileTrue: [ end := end + 1 ].
 				hexChars := lineString copyFrom: pos + needle size to: end - 1.
-				hexChars notEmpty ifTrue: [ ^ '0x' , hexChars ] ].
+				hexChars isNotEmpty ifTrue: [ ^ '0x' , hexChars ] ].
 		pos := pos + 1 ].
 	^ nil
 ]
@@ -597,7 +597,7 @@ LLVMM6BenchmarkSuite >> extractIntValueForKey: keyString inLine: lineString [
 				[ end <= len and: [ (lineString at: end) between: $0 and: $9 ] ]
 					whileTrue: [ end := end + 1 ].
 				digits := lineString copyFrom: pos + needle size to: end - 1.
-				digits notEmpty ifTrue: [ ^ digits asInteger ] ].
+				digits isNotEmpty ifTrue: [ ^ digits asInteger ] ].
 		pos := pos + 1 ].
 	^ nil
 ]
@@ -654,9 +654,9 @@ LLVMM6BenchmarkSuite >> finalizeRunDirectory: dirPathString corpusSize: corpusSi
 		          expectEdges: runEdgesBoolean.
 	md := self formatMarkdown: report.
 	jsonText := self formatJson: report.
-	(jsonOutPathOrEmpty notNil and: [ jsonOutPathOrEmpty notEmpty ]) ifTrue: [
+	(jsonOutPathOrEmpty notNil and: [ jsonOutPathOrEmpty isNotEmpty ]) ifTrue: [
 		self writeUtf8File: jsonOutPathOrEmpty asFileReference contents: jsonText ].
-	(mdOutPathOrEmpty notNil and: [ mdOutPathOrEmpty notEmpty ]) ifTrue: [
+	(mdOutPathOrEmpty notNil and: [ mdOutPathOrEmpty isNotEmpty ]) ifTrue: [
 		self writeUtf8File: mdOutPathOrEmpty asFileReference contents: md ].
 	self writeUtf8File: dir / 'report.md' contents: md.
 	self writeUtf8File: dir / 'report.json' contents: jsonText.
@@ -763,7 +763,7 @@ env at: #queryPoints put: ((1 to: 100) collect: [ :i |
 LLVMM6BenchmarkSuite >> fixtureSymbolsCodeForCorpusPath: corpusPathString enabled: enabledBoolean [
 
 	| escaped |
-	(enabledBoolean and: [ corpusPathString notNil and: [ corpusPathString notEmpty ] ])
+	(enabledBoolean and: [ corpusPathString notNil and: [ corpusPathString isNotEmpty ] ])
 		ifFalse: [
 			^ 'env at: #symbols put: #(). env at: #queries put: #(''ordcol'' ''stream'' ''collect:'' ''Morph'' ''json'').' ].
 	escaped := self escapeSmalltalkSingleQuotes: corpusPathString.
@@ -774,7 +774,7 @@ symbols := (''' , escaped , ''' asFileReference readStreamDo: [ :rs |
 	[ rs atEnd ] whileFalse: [
 		| line |
 		line := rs nextLine.
-		(line notNil and: [ line notEmpty ]) ifTrue: [ col add: line ] ].
+		(line notNil and: [ line isNotEmpty ]) ifTrue: [ col add: line ] ].
 	col asArray ]).
 env at: #symbols put: symbols.
 env at: #queries put: #(''ordcol'' ''stream'' ''collect:'' ''Morph'' ''json'') ] value.'
@@ -1888,9 +1888,9 @@ LLVMM6BenchmarkSuite >> stripOuterSingleQuotes: aString [
 
 	| s |
 	s := aString.
-	(s notEmpty and: [ s first = $' ]) ifTrue: [
+	(s isNotEmpty and: [ s first = $' ]) ifTrue: [
 		s := s copyFrom: 2 to: s size ].
-	(s notEmpty and: [ s last = $' ]) ifTrue: [
+	(s isNotEmpty and: [ s last = $' ]) ifTrue: [
 		s := s copyFrom: 1 to: s size - 1 ].
 	^ s
 ]
@@ -1993,7 +1993,7 @@ LLVMM6BenchmarkSuite >> writeJsonValue: anObject indent: indentInteger on: aStre
 		self writeJsonPairs: pairs indent: indentInteger on: aStream.
 		^ self ].
 	(anObject isSequenceable and: [
-		 anObject notEmpty and: [ anObject first class == Association ] ])
+		 anObject isNotEmpty and: [ anObject first class == Association ] ])
 		ifTrue: [
 			self writeJsonPairs: anObject indent: indentInteger on: aStream.
 			^ self ].

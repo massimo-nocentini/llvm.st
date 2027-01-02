@@ -352,3 +352,18 @@ LLVMPragmaPlugin >> variableNodeClass [
 		  at: #OCVariableNode
 		  ifAbsent: [ Smalltalk globals at: #RBVariableNode ]
 ]
+
+{ #category : 'private' }
+LLVMPragmaPlugin >> reanalyzeWithOuterScope: aScope [
+	"Bind the variables of the transformed AST again. Since Pharo 15 2026-12-22 the analyzer also needs the package whose extensions the method sees."
+
+	| analyzer cls |
+	analyzer := ast compilationContext semanticAnalyzerClass new
+		            compilationContext: ast compilationContext;
+		            outerScope: aScope;
+		            yourself.
+	(analyzer respondsTo: #package:) ifTrue: [
+		cls := ast methodClass ifNil: [ UndefinedObject ].
+		analyzer package: cls package ].
+	analyzer analyze: ast
+]

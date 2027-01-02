@@ -1994,10 +1994,7 @@ LLVMInlineSelfPlugin >> transform [
 			helpers: recordedHelpers ].
 
 	(inlinedCount > 0 and: [ wasAnalyzed ]) ifTrue: [
-		ast compilationContext semanticAnalyzerClass new
-			compilationContext: ast compilationContext;
-			outerScope: ast scope outerScope;
-			analyze: ast ]
+		self reanalyzeWithOuterScope: ast scope outerScope ]
 ]
 
 { #category : 'private' }

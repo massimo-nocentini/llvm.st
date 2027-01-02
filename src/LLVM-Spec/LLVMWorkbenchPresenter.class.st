@@ -585,7 +585,7 @@ LLVMWorkbenchPresenter >> refreshCacheTab [
 	(cacheDirInput text ifNil: [ '' ]) asString trimBoth isEmpty ifTrue: [
 		| existingDir |
 		existingDir := stats at: #cacheDir ifAbsent: [ '' ].
-		existingDir notEmpty ifTrue: [ cacheDirInput text: existingDir ] ].
+		existingDir isNotEmpty ifTrue: [ cacheDirInput text: existingDir ] ].
 
 	rows := {
 		        { 'Enabled'. ((stats at: #enabled ifAbsent: [ false ]) ifTrue: [ 'Yes' ] ifFalse: [ 'No' ]) }.

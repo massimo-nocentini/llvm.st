@@ -457,7 +457,7 @@ LLVMAOTVectorizationTest >> testCorpusEligibilityAndBatchProfileExport [
 		self assert: report hasBackwardJump.
 		hints := LLVMCompiler aotHintsFor: cm.
 		self assert: (hints at: #vectorize).
-		self assert: (hints at: #types) notEmpty.
+		self assert: (hints at: #types) isNotEmpty.
 
 		singleExp := LLVMAOTProfileExporter forMethods: { cm } target: #all sourceTag: 'm5-corpus'.
 		self assert: singleExp entries size equals: 1.

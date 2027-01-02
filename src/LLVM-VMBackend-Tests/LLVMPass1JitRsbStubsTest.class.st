@@ -410,7 +410,7 @@ LLVMPass1JitRsbStubsTest >> testZeroRawHeapOopsDiscipline [
 				            ifTrue: [ ln copyUpTo: $; ]
 				            ifFalse: [ ln ].
 			(codePart findTokens: ' ,()[]{}=+-') do: [ :tok |
-				(tok notEmpty and: [ tok allSatisfy: [ :c | c isDigit ] ]) ifTrue: [
+				(tok isNotEmpty and: [ tok allSatisfy: [ :c | c isDigit ] ]) ifTrue: [
 					| val |
 					val := tok asInteger.
 					val >= 1000000 ifTrue: [

@@ -641,7 +641,7 @@ LLVMAOTProfileExporter >> finalizeEntry: entry fromState: state [
 		ifFalse: [ entry removeKey: 'aot_branchless' ifAbsent: [  ] ].
 
 	specsByKey := state at: #specsByKey.
-	specsByKey notEmpty
+	specsByKey isNotEmpty
 		ifTrue: [
 			orderedStates := specsByKey values asArray sorted: [ :a :b |
 				                 self typeMap: (a at: #types) sortsBefore: (b at: #types) ].
@@ -662,7 +662,7 @@ LLVMAOTProfileExporter >> finalizeEntry: entry fromState: state [
 					            ifFalse: [ genFastMath ifTrue: [ spec at: 'fastMath' put: false ] ].
 				            (specState at: #branchless ifAbsent: [ false ])
 					            ifTrue: [ spec at: 'branchless' put: true ].
-				            (specState at: #sources) notEmpty ifTrue: [
+				            (specState at: #sources) isNotEmpty ifTrue: [
 					            spec at: 'sources' put: (specState at: #sources) asArray sorted ].
 				            spec ].
 			entry at: 'specializations' put: specsOut ]
@@ -725,7 +725,7 @@ LLVMAOTProfileExporter >> initialMergeStateForHints: hints sourceTag: effectiveT
 		         at: #kselSet put: (kselSet ifNotNil: [ kselSet copy ]);
 		         at: #specsByKey put: Dictionary new;
 		         yourself.
-	typeMap notEmpty ifTrue: [
+	typeMap isNotEmpty ifTrue: [
 		| sigKey |
 		sigKey := self canonicalTypeKeyFor: typeMap.
 		(state at: #specsByKey) at: sigKey put: (Dictionary new
@@ -818,7 +818,7 @@ LLVMAOTProfileExporter >> mergeHints: hints sourceTag: effectiveTag intoState: s
 				(state at: #specsByKey) valuesDo: [ :spSt | spSt at: #fastMath put: false ] ] ].
 	incomingGenBranchless ifTrue: [ state at: #genBranchless put: true ].
 
-	typeMap notEmpty ifTrue: [
+	typeMap isNotEmpty ifTrue: [
 		| sigKey specsByKey specState |
 		sigKey := self canonicalTypeKeyFor: typeMap.
 		specsByKey := state at: #specsByKey.
@@ -1533,7 +1533,7 @@ LLVMAOTProfileExporter >> validateAndNormalizeProfileEntry: rawEntry ifInvalid: 
 					             ifTrue: [ srec at: 'fastMath' put: true ]
 					             ifFalse: [ aotFastMath ifTrue: [ srec at: 'fastMath' put: false ] ].
 				             (st at: #branchless) ifTrue: [ srec at: 'branchless' put: true ].
-				             (st at: #sources) notEmpty ifTrue: [
+				             (st at: #sources) isNotEmpty ifTrue: [
 					             srec at: 'sources' put: (st at: #sources) asArray sorted ].
 				             srec ] ] ].
 
@@ -1590,7 +1590,7 @@ LLVMAOTProfileExporter >> validateAndNormalizeProfileEntry: rawEntry ifInvalid: 
 	aotVec ifTrue: [ norm at: 'aot_vectorize' put: true ].
 	aotFastMath ifTrue: [ norm at: 'aot_fast_math' put: true ].
 	aotBranchless ifTrue: [ norm at: 'aot_branchless' put: true ].
-	normSpecs notEmpty ifTrue: [ norm at: 'specializations' put: normSpecs ].
+	normSpecs isNotEmpty ifTrue: [ norm at: 'specializations' put: normSpecs ].
 	normKsels ifNotNil: [ norm at: 'known_send_literals' put: normKsels ].
 	^ norm
 ]
@@ -1606,7 +1606,7 @@ LLVMAOTProfileExporter >> validateRequestedTarget [
 LLVMAOTProfileExporter >> validateSpecTypesDict: rawTypes numArgs: numArgs ifInvalid: invalidBlock [
 
 	| allowedStrings normTypes |
-	(rawTypes isDictionary and: [ rawTypes notEmpty ]) ifFalse: [
+	(rawTypes isDictionary and: [ rawTypes isNotEmpty ]) ifFalse: [
 		^ invalidBlock value: 'specialization ''types'' must be a non-empty object' ].
 	allowedStrings := LLVMAOTPragmaPlugin validTypeNames collect: #asString.
 	normTypes := Dictionary new.

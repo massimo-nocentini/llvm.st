@@ -552,7 +552,7 @@ LLVMAOTSpecializationTest >> testIntrinsicPragmaKindsAndPlacement [
 		         ifNil: [
 			         self assert: (LLVMAOTPragmaPlugin compile: src in: cls) isCompiledMethod.
 			         self assert: reason isNil.
-			         self assert: (LLVMAOTPragmaPlugin intrinsicsForMethod: unchecked) notEmpty ]
+			         self assert: (LLVMAOTPragmaPlugin intrinsicsForMethod: unchecked) isNotEmpty ]
 		         ifNotNil: [
 			         self
 				         should: [ LLVMAOTPragmaPlugin compile: src in: cls ]

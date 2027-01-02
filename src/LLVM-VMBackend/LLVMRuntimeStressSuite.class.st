@@ -886,7 +886,7 @@ LLVMRuntimeStressSuite >> validateCaseSpec: specDict exitCode: exitCodeInteger s
 		(self lineMatchesSpec: specDict line: ln) ifTrue: [
 			matchedLine := self stripSingleQuotes: ln trimBoth ] ].
 	jitLine := self extractJitStatsLineFromStderr: stderrString.
-	ok := exitCodeInteger = 0 and: [ matchedLine notEmpty ].
+	ok := exitCodeInteger = 0 and: [ matchedLine isNotEmpty ].
 	reason := nil.
 	ok ifFalse: [
 		exitCodeInteger ~= 0
@@ -909,7 +909,7 @@ LLVMRuntimeStressSuite >> validateEnvDictionary: envDict [
 	envDict isDictionary ifFalse: [
 		self error: 'Case env must be a Dictionary' ].
 	envDict keysAndValuesDo: [ :k :v |
-		(k isString and: [ k notEmpty ]) ifFalse: [
+		(k isString and: [ k isNotEmpty ]) ifFalse: [
 			self error: 'Invalid empty env variable key' ].
 		((k beginsWith: 'LLVMIR_JIT_') or: [ k beginsWith: 'LLVMIR_AOT_' ]) ifFalse: [
 			self error: 'Unexpected stress env key outside LLVMIR_JIT_*/LLVMIR_AOT_*: ' , k ].
@@ -960,7 +960,7 @@ LLVMRuntimeStressSuite >> verifyRunDirectory: runDirPath vmPath: vmPathString im
 		statusStr := (check at: 'ok')
 			             ifTrue: [ 'PASS' ]
 			             ifFalse: [ 'FAIL(rc=' , rc printString , ')' ].
-		tailLine := (check at: 'matchedSentinel') notEmpty
+		tailLine := (check at: 'matchedSentinel') isNotEmpty
 			            ifTrue: [ check at: 'matchedSentinel' ]
 			            ifFalse: [
 				            | outLines |
@@ -971,7 +971,7 @@ LLVMRuntimeStressSuite >> verifyRunDirectory: runDirPath vmPath: vmPathString im
 		summaryLines add:
 			'  ' , (self padRight: name to: 42) , ' '
 			, (self padRight: statusStr to: 12) , ' (' , elapsedStr , 's)  ' , tailLine.
-		(check at: 'jitStatsLine') notEmpty ifTrue: [
+		(check at: 'jitStatsLine') isNotEmpty ifTrue: [
 			summaryLines add: '     stats: ' , (check at: 'jitStatsLine') ].
 		(check at: 'ok') ifFalse: [
 			failures := failures + 1.

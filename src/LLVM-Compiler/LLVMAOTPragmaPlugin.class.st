@@ -99,7 +99,7 @@ LLVMAOTPragmaPlugin class >> aotHintsForMethod: aCompiledMethod ifInvalid: inval
 	stackAllocPragmas := aCompiledMethod pragmas select: [ :p | p selector == #llvmStackAlloc: ].
 
 	(target isNil and: [
-		 typePragmas notEmpty or: [ unrollPragmas notEmpty or: [ vecPragmas notEmpty ] ] ])
+		 typePragmas isNotEmpty or: [ unrollPragmas isNotEmpty or: [ vecPragmas isNotEmpty ] ] ])
 		ifTrue: [
 			^ invalidBlock value:
 				  'AOT specialization/loop pragma requires <llvmAot> or <llvmAot:> on the same method' ].
@@ -496,7 +496,7 @@ LLVMAOTPragmaPlugin >> transform [
 
 	(aotPragmas isEmpty and: [ hintPragmas isEmpty ]) ifTrue: [ ^ self ].
 
-	(aotPragmas isEmpty and: [ aotRequiredHintPragmas notEmpty ]) ifTrue: [
+	(aotPragmas isEmpty and: [ aotRequiredHintPragmas isNotEmpty ]) ifTrue: [
 		self
 			signalCompileError:
 				'Pragma <' , aotRequiredHintPragmas first selector , '> requires <llvmAot> or <llvmAot:> on the same method'

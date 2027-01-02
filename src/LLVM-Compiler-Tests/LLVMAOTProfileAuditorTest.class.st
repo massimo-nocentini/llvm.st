@@ -958,7 +958,7 @@ LLVMAOTProfileAuditorTest >> testCuratedAndPragmaAuditGateAndThresholds [
 		           minMatchRate: 95.0.
 	self deny: auditor isClean.
 	self assert: auditor curatedMatchedCount < auditor curatedCheckedCount.
-	self assert: auditor drifted notEmpty.
+	self assert: auditor drifted isNotEmpty.
 	self assert: (auditor passesMinMatchRate: 95.0).
 	self deny: (auditor passesMinMatchRate: 100.0).
 

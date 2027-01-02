@@ -277,8 +277,8 @@ LLVMRuntimeStressAndM6SuiteTest >> testM6SuiteTwentyFiveSpecsAndScriptAst [
 		assert: (suite edgeSpecs collect: [ :s | s at: 'name' ])
 		equals: LLVMM6BenchmarkSuite expectedEdgeKeys.
 	all do: [ :spec |
-		self assert: (spec at: 'code') notEmpty.
-		self assert: (spec at: 'description') notEmpty.
+		self assert: (spec at: 'code') isNotEmpty.
+		self assert: (spec at: 'description') isNotEmpty.
 		self assert: ((spec at: 'code') allSatisfy: [ :ch | ch codePoint < 128 ]) ].
 
 	corpusScript := suite
@@ -513,7 +513,7 @@ LLVMRuntimeStressAndM6SuiteTest >> testStressSuiteCaseSpecsAndSyntax [
 		| code env ast |
 		code := spec at: 'code'.
 		env := spec at: 'env'.
-		self assert: code notEmpty.
+		self assert: code isNotEmpty.
 		self assert: (code allSatisfy: [ :ch | ch codePoint < 128 ]).
 		self assert: (suite validateEnvDictionary: env).
 		self assert: (env at: 'LLVMIR_JIT_STATS') equals: '1'.

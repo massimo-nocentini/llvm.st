@@ -1471,10 +1471,7 @@ LLVMCallCCPlugin >> transform [
 	ast body: (self transformNodeBottomUp: ast body).
 
 	(transformedCount > 0 and: [ wasAnalyzed ]) ifTrue: [
-		ast compilationContext semanticAnalyzerClass new
-			compilationContext: ast compilationContext;
-			outerScope: outerScope;
-			analyze: ast ]
+		self reanalyzeWithOuterScope: outerScope ]
 ]
 
 { #category : 'private - lowering' }

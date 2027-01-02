@@ -16,14 +16,14 @@ LLVMWorkbenchAndPresentersTest >> testCompiledMethodInspectorExtensionsBuildPres
 
 	diagPres := (SmallInteger >> #gcd:) inspectionLLVMOrcDiagnostics: builder.
 	self assert: (diagPres isKindOf: LLVMCompiledMethodDiagnosticsPresenter).
-	self assert: diagPres diagnosticsTable items notEmpty.
+	self assert: diagPres diagnosticsTable items isNotEmpty.
 
 	"Primitive method also opens cleanly with decoded bytecode rows"
 	self
 		shouldnt: [
 			| primIR |
 			primIR := (SmallInteger >> #+) inspectionLLVMSistaIR: builder.
-			self assert: primIR model bytecodeRows notEmpty.
+			self assert: primIR model bytecodeRows isNotEmpty.
 			(SmallInteger >> #+) inspectionLLVMOrcDiagnostics: builder ]
 		raise: Error
 ]
@@ -174,7 +174,7 @@ LLVMWorkbenchAndPresentersTest >> testLLVMMatrixInspectorTabsAndLargeMatrixCap [
 		self assert: (gridPres isKindOf: LLVMMatrixPresenter).
 		self assert: gridPres mode equals: #grid.
 		self assert: gridPres gridTable items size equals: 4.
-		self assert: gridPres summaryTable items notEmpty.
+		self assert: gridPres summaryTable items isNotEmpty.
 		self assert: (gridPres headerLabel label includesSubstring: '4x4').
 		self assert: (gridPres headerLabel label includesSubstring: 'Float32').
 		"Grid-only mode builds zero IR preview eagerly; switching mode to #ir builds it lazily"
@@ -308,7 +308,7 @@ LLVMWorkbenchAndPresentersTest >> testGenericDispatchInspectorExtensionAndMultiA
 		gdPres := stub inspectionGenericDispatch: builder.
 		self assert: (gdPres isKindOf: LLVMGenericDispatchPresenter).
 		self assert: gdPres rulesTable items size equals: 1.
-		self assert: gdPres statsTable items notEmpty.
+		self assert: gdPres statsTable items isNotEmpty.
 		self assert: (gdPres irText text asString includesSubstring: 'define i32 @llvm_gd_').
 		"Viewing in presenter MUST NOT mutate compiledSymbolName or compiledAotEpoch"
 		self assert: entry compiledSymbolName isNil.
