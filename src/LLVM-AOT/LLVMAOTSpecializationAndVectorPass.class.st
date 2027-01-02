@@ -3259,13 +3259,14 @@ LLVMAOTSpecializationAndVectorPass >> finishVecOuterLatchAndPollIn: ctx bodyCtx:
 	evOk := b icmp: #ne lhs: evRc rhs: (LLVMValue i32: 0).
 	b condBr: evOk then: evStayBlk else: evBailBlk.
 
+	"Go back to the vector preheader, which checks all its guards again. The chunk before this event is done, so the loop always advances."
 	b positionAtEnd: evStayBlk.
 	self emitReloadDepth: hdrDepth.
 	self
 		emitAfterReloadJumpTo: hdrPc
 		depth: hdrDepth
 		loopMetadata: nil
-		preferScalarHeader: true.
+		preferScalarHeader: false.
 
 	b positionAtEnd: evBailBlk.
 	b ret: (LLVMValue i64: self targetLayout aotBailoutSentinel)

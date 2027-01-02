@@ -2227,3 +2227,29 @@ LLVMFrontendPerformancePackTest >> testVectorLoopKeepsLimitOfReassignedTemp [
 		self assert: (cls new sum: (bytes value: 1000) with: (bytes value: 3)) equals: 3 ]
 ]
 
+{ #category : 'tests - vector loops' }
+LLVMFrontendPerformancePackTest >> testVectorLoopReturnsToVectorCodeAfterEvent [
+	"After an event between two chunks the loop goes back to the vector preheader, not to the scalar loop."
+
+	| cls ir lines first branch |
+	cls := self newTempClassNamed: #LLVMVecEventFixture slots: #(  ).
+	cls compile: 'sum: x
+	<llvmAot>
+	<llvmAotVectorize>
+	<llvmAotType: #x as: #ByteArray>
+	| s i |
+	s := 0. i := 1.
+	[ i <= x size ] whileTrue: [ s := s + (x at: i). i := i + 1 ].
+	^ s'.
+	ir := (LLVMAOTSliceLowering lowerMethod: cls >> #sum: layout: LLVMTargetLayout defaultOffline) irString.
+	lines := ir lines.
+	first := lines findFirst: [ :line | line endsWith: '_vec_ev_stay:' ].
+	self assert: first > 0.
+	branch := (lines allButFirst: first) detect: [ :line | line trimBoth beginsWith: 'br ' ].
+	[ branch trimBoth beginsWith: 'br i1' ] whileTrue: [
+		self deny: (branch includesSubstring: '_scalar').
+		first := lines indexOf: branch startingAt: first + 1.
+		branch := (lines allButFirst: first) detect: [ :line | line trimBoth beginsWith: 'br ' ] ].
+	self deny: (branch includesSubstring: '_scalar')
+]
+
