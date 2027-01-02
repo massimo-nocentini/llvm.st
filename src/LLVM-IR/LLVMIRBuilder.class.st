@@ -57,18 +57,49 @@ LLVMIRBuilder >> address32: aBoolean [
 	address32 := aBoolean == true
 ]
 
+{ #category : 'private - coroutines' }
+LLVMIRBuilder >> coroCheckAlign: anInteger orZero: aBoolean [
+
+	((anInteger isInteger and: [ anInteger > 0 and: [ anInteger isPowerOfTwo ] ]) or: [ aBoolean and: [ anInteger = 0 ] ]) ifFalse: [
+		self error: 'Coroutine alignment must be ' , (aBoolean ifTrue: [ '0 or ' ] ifFalse: [ '' ]) , 'a power of two, got '
+			, anInteger printString ]
+]
+
+{ #category : 'private - coroutines' }
+LLVMIRBuilder >> coroCheckNoOther: aNamePrefix [
+	"LLVM stops with a fatal error when a coroutine has two of these."
+
+	self currentFunction blocks do: [ :block |
+		block instructions do: [ :each |
+			(each includesSubstring: '@' , aNamePrefix) ifTrue: [
+				self error: 'Function ' , self currentFunction name , ' already has a ' , aNamePrefix ] ] ]
+]
+
+{ #category : 'private - coroutines' }
+LLVMIRBuilder >> coroDefinitionOf: aValue [
+	"The instruction of the current function that defines aValue, without the name and the equals sign, or an empty string."
+
+	| prefix |
+	prefix := aValue irOperand , ' = '.
+	self currentFunction blocks do: [ :block |
+		block instructions do: [ :each | (each beginsWith: prefix) ifTrue: [ ^ each allButFirst: prefix size ] ] ].
+	^ ''
+]
+
 { #category : 'coroutines - switched-resume' }
 LLVMIRBuilder >> coroIdAlign: alignInteger promise: allocaOrNil [
 	"Emit `@llvm.coro.id`, which makes the current function a switched-resume coroutine, and answer its token.
 	alignInteger is the alignment of the memory given to coroBegin:memory:, where 0 stands for twice the size of a pointer.
 	The promise is an alloca of the coroutine that its users can reach with coroPromise:align:from:."
 
+	| id |
+	id := self
+		      coroIdAlign: alignInteger
+		      promise: allocaOrNil
+		      function: nil
+		      info: nil.
 	self currentFunction addAttribute: 'presplitcoroutine'.
-	^ self
-		  coroIdAlign: alignInteger
-		  promise: allocaOrNil
-		  function: nil
-		  info: nil
+	^ id
 ]
 
 { #category : 'coroutines - switched-resume' }
@@ -76,6 +107,10 @@ LLVMIRBuilder >> coroIdAlign: alignInteger promise: allocaOrNil function: functi
 	"Emit `@llvm.coro.id` with the two arguments that the passes fill in: CoroEarly the function, CoroSplit the constant
 	array of the resume, destroy and cleanup functions. A frontend leaves them nil, see coroIdAlign:promise:."
 
+	self coroCheckAlign: alignInteger orZero: true.
+	(allocaOrNil isNil or: [ (self coroDefinitionOf: allocaOrNil) beginsWith: 'alloca ' ]) ifFalse: [
+		self error: 'The promise must be an alloca of the coroutine, got ' , allocaOrNil typedOperand ].
+	self coroCheckNoOther: 'llvm.coro.id'.
 	^ self
 		  callIntrinsic: 'llvm.coro.id'
 		  returnType: LLVMType token

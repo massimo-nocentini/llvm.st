@@ -42,6 +42,17 @@ LLVMCoroutineIntrinsicsTest >> setUp [
 	builder positionAtEnd: (function appendBlock: 'entry')
 ]
 
+{ #category : 'helpers' }
+LLVMCoroutineIntrinsicsTest >> should: aBlock refuseWith: aString [
+	"The error names the problem, and nothing is emitted."
+
+	| count message |
+	count := builder currentBlock instructions size.
+	message := [ aBlock value. 'no error' ] on: Error do: [ :error | error return: error messageText asString ].
+	self assert: (message includesSubstring: aString) description: [ 'Expected an error with "' , aString , '", got: ' , message ].
+	self assert: builder currentBlock instructions size equals: count
+]
+
 { #category : 'tests - types' }
 LLVMCoroutineIntrinsicsTest >> testAddAttributeKeepsTheOthersAndAddsOnce [
 
@@ -69,6 +80,15 @@ LLVMCoroutineIntrinsicsTest >> testCoroIdMarksTheFunctionPresplit [
 	self assertLast: '%id.0 = call token @llvm.coro.id(i32 16, ptr %promise, ptr null, ptr null)'.
 	self assertDeclared: 'declare token @llvm.coro.id(i32, ptr, ptr, ptr)'.
 	self assert: function attributes equals: 'nounwind presplitcoroutine'
+]
+
+{ #category : 'tests - switched-resume' }
+LLVMCoroutineIntrinsicsTest >> testCoroIdRefusesWrongArguments [
+
+	self should: [ builder coroIdAlign: 3 promise: nil ] refuseWith: 'alignment must be 0 or a power of two, got 3'.
+	self should: [ builder coroIdAlign: 16 promise: (function argumentAt: 1) ] refuseWith: 'promise must be an alloca'.
+	builder coroIdAlign: 0 promise: nil.
+	self should: [ builder coroIdAlign: 0 promise: nil ] refuseWith: 'already has a llvm.coro.id'
 ]
 
 { #category : 'tests - types' }
