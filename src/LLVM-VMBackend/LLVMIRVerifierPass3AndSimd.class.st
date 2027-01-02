@@ -1921,46 +1921,10 @@ LLVMIRVerifierPass3AndSimd class >> verifySimdPrimsX64ObjectReader: reader error
 LLVMIRVerifierPass3AndSimd class >> scanOneX64SimdInsnIn: code at: start extractor: extractor found: found forbidden: bad [
 	"Decode one x86-64 instruction at 0-based `start`, recording required SSE2 and forbidden post-SSE2 opcodes. Answer next 0-based byte offset."
 
-	| p n has66 hasF2 hasF3 rex scanning op |
-	p := start.
+	| prefixes p n op |
+	prefixes := extractor scanX64PrefixesIn: code at: start.
+	p := prefixes first.
 	n := code size.
-	has66 := false.
-	hasF2 := false.
-	hasF3 := false.
-	rex := 0.
-	scanning := true.
-	[ scanning and: [ p < n ] ] whileTrue: [
-		| b |
-		b := code at: p + 1.
-		b = 16r66
-			ifTrue: [
-				has66 := true.
-				rex := 0.
-				p := p + 1 ]
-			ifFalse: [
-				b = 16rF2
-					ifTrue: [
-						hasF2 := true.
-						rex := 0.
-						p := p + 1 ]
-					ifFalse: [
-						b = 16rF3
-							ifTrue: [
-								hasF3 := true.
-								rex := 0.
-								p := p + 1 ]
-							ifFalse: [
-								(#( 16rF0 16r2E 16r36 16r3E 16r26 16r64 16r65 16r67 )
-									 includes: b)
-									ifTrue: [
-										rex := 0.
-										p := p + 1 ]
-									ifFalse: [
-										(b between: 16r40 and: 16r4F)
-											ifTrue: [
-												rex := b.
-												p := p + 1 ]
-											ifFalse: [ scanning := false ] ] ] ] ] ].
 	p >= n ifTrue: [ ^ n ].
 	op := code at: p + 1.
 
@@ -1978,10 +1942,10 @@ LLVMIRVerifierPass3AndSimd class >> scanOneX64SimdInsnIn: code at: start extract
 			  scanX64Simd0FIn: code
 			  start: start
 			  at: p + 1
-			  has66: has66
-			  hasF2: hasF2
-			  hasF3: hasF3
-			  rex: rex
+			  has66: prefixes second
+			  hasF2: prefixes third
+			  hasF3: prefixes fourth
+			  rex: prefixes fifth
 			  extractor: extractor
 			  found: found
 			  forbidden: bad ].

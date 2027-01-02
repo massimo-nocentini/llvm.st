@@ -1203,6 +1203,28 @@ LLVMElf64StencilExtractorTest >> testRelocationExtractionAndNegativeSignedAddend
 ]
 
 { #category : 'tests' }
+LLVMElf64StencilExtractorTest >> testX64RexPrefixCountsOnlyNextToTheOpcode [
+	"A REX prefix before a legacy prefix has no effect. The stencil decoder and the scan of the SIMD object must agree."
+
+	| extractor |
+	extractor := LLVMElf64StencilExtractor new.
+	{
+		(#[ 16r48 16rB8 1 2 3 4 5 6 7 8 ] -> 10).
+		(#[ 16r66 16r48 16rB8 1 2 3 4 5 6 7 8 ] -> 11).
+		(#[ 16r48 16r66 16rB8 1 2 16r90 16r90 16r90 16r90 16r90 16r90 ] -> 5).
+		(#[ 16r48 16rF3 16rB8 1 2 3 4 16r90 16r90 16r90 16r90 ] -> 7) } do: [ :each |
+		self assert: (extractor decodeX64InsnIn: each key at: 0) first equals: each value.
+		self
+			assert: (LLVMIRVerifierPass3AndSimd
+					 scanOneX64SimdInsnIn: each key
+					 at: 0
+					 extractor: extractor
+					 found: Set new
+					 forbidden: Set new)
+			equals: each value ]
+]
+
+{ #category : 'tests' }
 LLVMElf64StencilExtractorTest >> testX8664JccFallthroughColdInversionAndInternalBranchGuard [
 	"Verify `0F 84 <fallthrough>; E9 <cold>` inverts to `0F 85 <cold>` (trimming 5B),
 	 UNLESS an earlier internal branch targets the trailing `E9 <cold>`."

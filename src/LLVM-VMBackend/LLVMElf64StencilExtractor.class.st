@@ -1104,46 +1104,14 @@ LLVMElf64StencilExtractor >> decodeX64InsnIn: code at: start [
 	"Decode one x86-64 instruction at 0-based offset `start` in `code`.
 	 Returns { byteLength . categorySymbol . rspViolationBoolean }."
 
-	| p n has66 hasF2 hasF3 rex scanning rexW rexR rexX rexB op modrmInfo mod reg rm memRsp isByteOp immSz regTouchesRsp rmTouchesRsp hasRegField rspBad cat |
-	p := start.
+	| prefixes p n has66 hasF2 hasF3 rex rexW rexR rexX rexB op modrmInfo mod reg rm memRsp isByteOp immSz regTouchesRsp rmTouchesRsp hasRegField rspBad cat |
+	prefixes := self scanX64PrefixesIn: code at: start.
+	p := prefixes first.
+	has66 := prefixes second.
+	hasF2 := prefixes third.
+	hasF3 := prefixes fourth.
+	rex := prefixes fifth.
 	n := code size.
-	has66 := false.
-	hasF2 := false.
-	hasF3 := false.
-	rex := 0.
-	scanning := true.
-	[ scanning and: [ p < n ] ] whileTrue: [
-		| b |
-		b := code at: p + 1.
-		b = 16r66
-			ifTrue: [
-				has66 := true.
-				rex := 0.
-				p := p + 1 ]
-			ifFalse: [
-				b = 16rF2
-					ifTrue: [
-						hasF2 := true.
-						rex := 0.
-						p := p + 1 ]
-					ifFalse: [
-						b = 16rF3
-							ifTrue: [
-								hasF3 := true.
-								rex := 0.
-								p := p + 1 ]
-							ifFalse: [
-								(#( 16rF0 16r2E 16r36 16r3E 16r26 16r64 16r65 16r67 )
-									 includes: b)
-									ifTrue: [
-										rex := 0.
-										p := p + 1 ]
-									ifFalse: [
-										(b between: 16r40 and: 16r4F)
-											ifTrue: [
-												rex := b.
-												p := p + 1 ]
-											ifFalse: [ scanning := false ] ] ] ] ] ].
 	p >= n ifTrue: [
 		self error: 'Truncated x86-64 instruction prefix at +' , start printString ].
 	rexW := (rex bitAnd: 8) ~= 0.
@@ -1948,6 +1916,54 @@ LLVMElf64StencilExtractor >> makeRelocOffset: offset kind: kind hole: hole adden
 		  at: #hole put: hole;
 		  at: #addend put: addend;
 		  yourself
+]
+
+{ #category : 'x86-64 decoding' }
+LLVMElf64StencilExtractor >> scanX64PrefixesIn: code at: start [
+	"Answer { offset of the opcode. has 66. has F2. has F3. REX byte or 0 } of the x86-64 instruction at 0-based start.
+	 Only a REX prefix right before the opcode counts."
+
+	| p n has66 hasF2 hasF3 rex scanning |
+	p := start.
+	n := code size.
+	has66 := false.
+	hasF2 := false.
+	hasF3 := false.
+	rex := 0.
+	scanning := true.
+	[ scanning and: [ p < n ] ] whileTrue: [
+		| b |
+		b := code at: p + 1.
+		b = 16r66
+			ifTrue: [
+				has66 := true.
+				rex := 0.
+				p := p + 1 ]
+			ifFalse: [
+				b = 16rF2
+					ifTrue: [
+						hasF2 := true.
+						rex := 0.
+						p := p + 1 ]
+					ifFalse: [
+						b = 16rF3
+							ifTrue: [
+								hasF3 := true.
+								rex := 0.
+								p := p + 1 ]
+							ifFalse: [
+								(#( 16rF0 16r2E 16r36 16r3E 16r26 16r64 16r65 16r67 )
+									 includes: b)
+									ifTrue: [
+										rex := 0.
+										p := p + 1 ]
+									ifFalse: [
+										(b between: 16r40 and: 16r4F)
+											ifTrue: [
+												rex := b.
+												p := p + 1 ]
+											ifFalse: [ scanning := false ] ] ] ] ] ].
+	^ { p. has66. hasF2. hasF3. rex }
 ]
 
 { #category : 'trimming' }
