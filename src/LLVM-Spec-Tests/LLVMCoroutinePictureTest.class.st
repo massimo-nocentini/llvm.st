@@ -37,6 +37,15 @@ LLVMCoroutinePictureTest >> directoryDo: aBlock [
 ]
 
 { #category : 'helpers' }
+LLVMCoroutinePictureTest >> exportedFilesDo: aBlock [
+
+	self skipWithoutTools.
+	self directoryDo: [ :directory |
+		self ifCairo: [ LLVMCoroutinePicture exportAllTo: directory ].
+		aBlock value: (directory files asArray sort: [ :a :b | a basename <= b basename ]) ]
+]
+
+{ #category : 'helpers' }
 LLVMCoroutinePictureTest >> ifCairo: aBlock [
 
 	^ aBlock on: Error do: [ :error |
@@ -203,14 +212,21 @@ LLVMCoroutinePictureTest >> testEventsHaveTheColourOfTheirLane [
 { #category : 'tests - modules' }
 LLVMCoroutinePictureTest >> testExportMakesAPictureOfEachPattern [
 
-	self skipWithoutTools.
-	self directoryDo: [ :directory |
-		self ifCairo: [ LLVMCoroutinePicture exportAllTo: directory ].
+	self exportedFilesDo: [ :files |
 		self
-			assert: (directory files collect: [ :each | each basename ]) sort asArray
-			equals: ((LLVMCoroutinePatterns class selectorsInProtocol: #patterns) collect: [ :each | 'coroutine-' , each , '.png' ]) sort asArray.
-		directory files do: [ :each |
+			assert: (files collect: [ :each | each basename ])
+			equals: ((LLVMCoroutinePatterns class selectorsInProtocol: #patterns) collect: [ :each | 'coroutine-' , each , '.png' ]) asArray sort.
+		files do: [ :each |
 			self deny: (self isBlank: (PNGReadWriter formFromFileNamed: each fullName)) description: each basename , ' is blank' ] ]
+]
+
+{ #category : 'tests - modules' }
+LLVMCoroutinePictureTest >> testExportedPicturesAreOfTheirPattern [
+
+	self exportedFilesDo: [ :files |
+		| pictures |
+		pictures := files collect: [ :each | each binaryReadStreamDo: [ :stream | stream upToEnd ] ].
+		self assert: pictures asSet size = pictures size description: 'Two patterns have the same picture' ]
 ]
 
 { #category : 'tests - picture' }
