@@ -237,6 +237,31 @@ LLVMCoroutineLoweringTest >> tearDown [
 	super tearDown
 ]
 
+{ #category : 'tests - attributes' }
+LLVMCoroutineLoweringTest >> testAllocaOutsideOfTheFrame [
+
+	| resume |
+	self defineFunction: 'f' returning: LLVMType ptr parameters: {  } do: [ :b |
+		| coroutine inside outside |
+		coroutine := LLVMCoroutine on: b.
+		inside := b alloca: LLVMType i32 name: 'inside' align: 4.
+		outside := b coroAllocaOutsideFrame: LLVMType i32 name: 'outside' align: 4.
+		coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
+		module declareFunction: 'use' returnType: LLVMType void paramTypes: { LLVMType ptr. LLVMType ptr }.
+		b call: 'use' returnType: LLVMType void args: { inside. outside }.
+		coroutine suspend.
+		b call: 'use' returnType: LLVMType void args: { inside. outside }.
+		coroutine
+			finalSuspend;
+			endFreeingWith: 'free' ].
+	self assert: (module printIR includesSubstring: '%outside = alloca i32, align 4, !coro.outside.frame !0').
+	resume := (self lower: module printIR) lines.
+	resume := resume allButFirst: (resume findFirst: [ :each | each includesSubstring: '@f.resume(ptr' ]).
+	resume := resume copyUpTo: '}'.
+	self assert: (resume anySatisfy: [ :each | each includesSubstring: '%outside = alloca i32' ]).
+	self deny: (resume anySatisfy: [ :each | each includesSubstring: '%inside = alloca i32' ])
+]
+
 { #category : 'tests - async' }
 LLVMCoroutineLoweringTest >> testAsyncContextAllocIsLeftToOtherPasses [
 

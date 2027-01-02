@@ -172,6 +172,19 @@ LLVMIRBuilder >> coroAllocaGet: allocaToken [
 	^ self coroAlloca: allocaToken intrinsic: 'llvm.coro.alloca.get' returning: LLVMType ptr
 ]
 
+{ #category : 'coroutines - handles' }
+LLVMIRBuilder >> coroAllocaOutsideFrame: anLLVMType name: aNameString align: alignInteger [
+	"Emit an alloca with the metadata coro.outside.frame, which coroutine splitting never puts into the frame. Its value
+	is lost at a suspend."
+
+	| slot |
+	slot := self alloca: anLLVMType name: aNameString align: alignInteger.
+	currentBlock instructions
+		at: currentBlock instructions size
+		put: currentBlock instructions last , ', !coro.outside.frame !' , self currentModule ensureEmptyMetadataId asString.
+	^ slot
+]
+
 { #category : 'coroutines - async' }
 LLVMIRBuilder >> coroAsyncContextAlloc: aGlobal with: pointerValue [
 	"Emit `@llvm.coro.async.context.alloc`: an async context for the coroutine of a function pointer struct. Internal: no
