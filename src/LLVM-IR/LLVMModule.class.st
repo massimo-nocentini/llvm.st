@@ -58,6 +58,34 @@ LLVMModule class >> symbolNameInLine: aLine [
 	^ aLine copyFrom: start to: stop - 1
 ]
 
+{ #category : 'printed lines' }
+LLVMModule class >> remapMetadataReferencesIn: aString using: idMap [
+	"Replace every `!n` outside double quotes by `!` and the id that idMap has for n. Ids without an entry stay."
+
+	| in previous isQuoted |
+	(idMap isEmpty or: [ (aString includes: $!) not ]) ifTrue: [ ^ aString ].
+	in := aString readStream.
+	previous := $ .
+	isQuoted := false.
+	^ String new: aString size + 8 streamContents: [ :out |
+		  [ in atEnd ] whileFalse: [
+			  | ch |
+			  ch := in next.
+			  out nextPut: ch.
+			  ch = $" ifTrue: [ isQuoted := isQuoted not ].
+			  (ch = $! and: [
+				   isQuoted not and: [
+					   (previous isAlphaNumeric or: [ '_.$' includes: previous ]) not and: [
+						   in atEnd not and: [ in peek isDigit ] ] ] ]) ifTrue: [
+				  | id |
+				  id := 0.
+				  [ in atEnd not and: [ in peek isDigit ] ] whileTrue: [
+					  ch := in next.
+					  id := id * 10 + ch digitValue ].
+				  out print: (idMap at: id ifAbsent: [ id ]) ].
+			  previous := ch ] ]
+]
+
 { #category : 'metadata' }
 LLVMModule >> addAotEntryNamed: fnNameString headerOopHex: headerHexString fnv1a64Hex: hashHexString bcLen: bcLenInteger [
 	"Emit the exact `!llvmir.aot.entries` module metadata contract expected by LLVMOrcPlugin."

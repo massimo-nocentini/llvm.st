@@ -3414,7 +3414,7 @@ LLVMAOTClusterCompiler >> ensureGeneralAotCalleeFunctionFor: calleeMethod [
 				1 to: bb instructions size do: [ :ii |
 					bb instructions
 						at: ii
-						put: (self remapMetadataRefsInLine: (bb instructions at: ii) using: idMap) ] ].
+						put: (LLVMModule remapMetadataReferencesIn: (bb instructions at: ii) using: idMap) ] ].
 			self module addImportedFunction: fn ].
 		fn name = fnName ifTrue: [ mainFn := fn ] ].
 
@@ -3433,56 +3433,7 @@ LLVMAOTClusterCompiler >> remapSubModuleMetadataNode: nodeText using: idMap [
 		commaIdx := nodeText indexOf: $,.
 		commaIdx = 0 ifTrue: [
 			^ 'distinct !{!' , self module metadataNodes size asString , '}' ].
-		tail := self remapMetadataRefsInLine: (nodeText copyFrom: commaIdx to: nodeText size) using: idMap.
+		tail := LLVMModule remapMetadataReferencesIn: (nodeText copyFrom: commaIdx to: nodeText size) using: idMap.
 		^ 'distinct !{!' , self module metadataNodes size asString , tail ].
-	^ self remapMetadataRefsInLine: nodeText using: idMap
-]
-
-{ #category : 'private - general aot callee' }
-LLVMAOTClusterCompiler >> remapMetadataRefsInLine: aString using: idMap [
-
-	| n out i inQuote |
-	(idMap isEmpty or: [ (aString includes: $!) not ]) ifTrue: [ ^ aString ].
-	n := aString size.
-	out := WriteStream on: (String new: n + 8).
-	i := 1.
-	inQuote := false.
-	[ i <= n ] whileTrue: [
-		| ch |
-		ch := aString at: i.
-		inQuote
-			ifTrue: [
-				out nextPut: ch.
-				ch == $" ifTrue: [ inQuote := false ] ifFalse: [
-					(ch == $\ and: [ i < n ]) ifTrue: [
-						i := i + 1.
-						out nextPut: (aString at: i) ] ].
-				i := i + 1 ]
-			ifFalse: [
-				ch == $"
-					ifTrue: [
-						inQuote := true.
-						out nextPut: ch.
-						i := i + 1 ]
-					ifFalse: [
-						(ch == $! and: [
-							 i < n and: [
-								 (aString at: i + 1) isDigit and: [
-									 i = 1 or: [
-										 | prev |
-										 prev := aString at: i - 1.
-										 (prev isAlphaNumeric or: [ '_.$' includes: prev ]) not ] ] ] ])
-							ifTrue: [
-								| j oldId |
-								j := i + 1.
-								[ j <= n and: [ (aString at: j) isDigit ] ] whileTrue: [ j := j + 1 ].
-								oldId := (aString copyFrom: i + 1 to: j - 1) asInteger.
-								out
-									nextPut: $!;
-									print: (idMap at: oldId ifAbsent: [ oldId ]).
-								i := j ]
-							ifFalse: [
-								out nextPut: ch.
-								i := i + 1 ] ] ] ].
-	^ out contents
+	^ LLVMModule remapMetadataReferencesIn: nodeText using: idMap
 ]

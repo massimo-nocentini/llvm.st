@@ -20,3 +20,20 @@ LLVMAOTModuleTextTest >> testSymbolNameInLine [
 		('target triple = "wasm64"' -> nil) } do: [ :each |
 		self assert: (LLVMModule symbolNameInLine: each key) equals: each value ]
 ]
+
+{ #category : 'tests' }
+LLVMAOTModuleTextTest >> testRemapMetadataReferences [
+	"Every !n outside quotes is a reference. Ids without an entry keep their number."
+
+	| idMap |
+	idMap := { 1 -> 20. 2 -> 1. 12 -> 7 } asDictionary.
+	{
+		('load i64, ptr %p, align 8, !tbaa !1, !range !12' -> 'load i64, ptr %p, align 8, !tbaa !20, !range !7').
+		('distinct !{!2, !3, !1}' -> 'distinct !{!1, !3, !20}').
+		('!{!"a !1 \\22 !2", !1, i64 1}' -> '!{!"a !1 \\22 !2", !20, i64 1}').
+		('call void @f!1()' -> 'call void @f!1()').
+		('add i64 %a, 1' -> 'add i64 %a, 1') } do: [ :each |
+		self
+			assert: (LLVMModule remapMetadataReferencesIn: each key using: idMap)
+			equals: each value ]
+]

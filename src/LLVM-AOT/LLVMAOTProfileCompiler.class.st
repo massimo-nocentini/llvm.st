@@ -821,7 +821,7 @@ LLVMAOTProfileCompiler >> mergeMetadataFromModule: aModule into: mergedMetadataN
 	allocatedOldIds do: [ :oldId |
 		| newId rewritten |
 		newId := idMap at: oldId.
-		rewritten := self remapMetadataRefsIn: (rawNodes at: oldId + 1) using: idMap.
+		rewritten := LLVMModule remapMetadataReferencesIn: (rawNodes at: oldId + 1) using: idMap.
 		mergedMetadataNodes at: newId + 1 put: rewritten ].
 	^ idMap
 ]
@@ -1020,7 +1020,7 @@ LLVMAOTProfileCompiler >> printFunction: anLLVMFunction remappingMetadataWith: i
 		bb instructions do: [ :ins |
 			s
 				nextPutAll: '  ';
-				nextPutAll: (self remapMetadataRefsIn: ins using: idMap);
+				nextPutAll: (LLVMModule remapMetadataReferencesIn: ins using: idMap);
 				lf ] ].
 	s
 		nextPut: $};
@@ -1037,78 +1037,6 @@ LLVMAOTProfileCompiler >> registerUniqueLine: aLineString into: lineCollection s
 	(seenSet includes: sym) ifTrue: [ ^ self ].
 	seenSet add: sym.
 	lineCollection add: aLineString
-]
-
-{ #category : 'private - metadata' }
-LLVMAOTProfileCompiler >> remapMetadataRefsIn: aString using: idMap [
-	"Rewrite standalone `!<digits>` numbered metadata references outside double-quoted strings."
-
-	| n out i inQuote |
-	idMap isEmpty ifTrue: [ ^ aString ].
-	(aString includes: $!) ifFalse: [ ^ aString ].
-	n := aString size.
-	out := WriteStream on: (String new: n).
-	i := 1.
-	inQuote := false.
-	[ i <= n ] whileTrue: [
-		| ch |
-		ch := aString at: i.
-		inQuote
-			ifTrue: [
-				out nextPut: ch.
-				ch = $"
-					ifTrue: [ inQuote := false ]
-					ifFalse: [
-						(ch = $\ and: [ i < n ]) ifTrue: [
-							i := i + 1.
-							out nextPut: (aString at: i) ] ].
-				i := i + 1 ]
-			ifFalse: [
-				ch = $"
-					ifTrue: [
-						inQuote := true.
-						out nextPut: ch.
-						i := i + 1 ]
-					ifFalse: [
-						(self isMetadataRefAt: i in: aString size: n)
-							ifTrue: [
-								i := self
-									     writeRemappedMetadataIdFrom: i
-									     in: aString
-									     size: n
-									     using: idMap
-									     on: out ]
-							ifFalse: [
-								out nextPut: ch.
-								i := i + 1 ] ] ] ].
-	^ out contents
-]
-
-{ #category : 'private - metadata' }
-LLVMAOTProfileCompiler >> isMetadataRefAt: i in: aString size: n [
-
-	| prev |
-	(aString at: i) = $! ifFalse: [ ^ false ].
-	i < n ifFalse: [ ^ false ].
-	((aString at: i + 1) codePoint between: 48 and: 57) ifFalse: [ ^ false ].
-	i = 1 ifTrue: [ ^ true ].
-	prev := aString at: i - 1.
-	^ (prev isAlphaNumeric or: [ '_.$' includes: prev ]) not
-]
-
-{ #category : 'private - metadata' }
-LLVMAOTProfileCompiler >> writeRemappedMetadataIdFrom: startIndex in: aString size: n using: idMap on: out [
-
-	| j oldId newId |
-	j := startIndex + 1.
-	[ j <= n and: [ (aString at: j) codePoint between: 48 and: 57 ] ] whileTrue: [
-		j := j + 1 ].
-	oldId := (aString copyFrom: startIndex + 1 to: j - 1) asInteger.
-	newId := idMap at: oldId ifAbsent: [ oldId ].
-	out
-		nextPut: $!;
-		print: newId.
-	^ j
 ]
 
 { #category : 'private - resolution' }
