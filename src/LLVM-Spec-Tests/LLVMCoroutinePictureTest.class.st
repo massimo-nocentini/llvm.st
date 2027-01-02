@@ -18,3 +18,9 @@ LLVMCoroutinePictureTest >> testEventsAreWhoAndWhat [
 		assert: (self pictureOf: #( 'main: resume' 'task 1: got: 7' '' )) events asArray
 		equals: { ('main' -> 'resume'). ('task 1' -> 'got: 7') }
 ]
+
+{ #category : 'tests - events' }
+LLVMCoroutinePictureTest >> testLineWithoutWhoIsOfMain [
+
+	self assert: (self pictureOf: #( 'the end' )) events asArray equals: { ('main' -> 'the end') }
+]

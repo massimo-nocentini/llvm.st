@@ -19,6 +19,15 @@ LLVMCoroutinePicture class >> of: aText title: aString [
 	^ self new setText: aText title: aString
 ]
 
+{ #category : 'private' }
+LLVMCoroutinePicture >> eventOf: aLine [
+	"A line that does not say who is of main."
+
+	^ (aLine includes: $:)
+		  ifTrue: [ (aLine copyUpTo: $:) -> (aLine copyAfter: $:) trimBoth ]
+		  ifFalse: [ 'main' -> aLine ]
+]
+
 { #category : 'accessing' }
 LLVMCoroutinePicture >> events [
 	"Associations of who and what, in the order in which they happened."
@@ -30,6 +39,5 @@ LLVMCoroutinePicture >> events [
 LLVMCoroutinePicture >> setText: aText title: aString [
 
 	title := aString.
-	events := aText lines reject: [ :each | each isEmpty ] thenCollect: [ :each |
-		          (each copyUpTo: $:) -> (each copyAfter: $:) trimBoth ]
+	events := aText lines reject: [ :each | each isEmpty ] thenCollect: [ :each | self eventOf: each ]
 ]
