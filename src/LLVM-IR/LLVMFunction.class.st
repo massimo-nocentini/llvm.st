@@ -133,6 +133,17 @@ LLVMFunction >> debugSubprogramId: anIntegerOrNil [
 	debugSubprogramId := anIntegerOrNil
 ]
 
+{ #category : 'blocks' }
+LLVMFunction >> definitionOf: aValue [
+	"The instruction that defines aValue, without the name and the equals sign, or an empty string."
+
+	| prefix |
+	prefix := aValue irOperand , ' = '.
+	blocks do: [ :block |
+		block instructions do: [ :each | (each beginsWith: prefix) ifTrue: [ ^ each allButFirst: prefix size ] ] ].
+	^ ''
+]
+
 { #category : 'accessing' }
 LLVMFunction >> functionType [
 
@@ -143,6 +154,15 @@ LLVMFunction >> functionType [
 LLVMFunction >> hasAttribute: aString [
 
 	^ attributes isNotNil and: [ attributes substrings includes: aString ]
+]
+
+{ #category : 'testing' }
+LLVMFunction >> hasCall: aNamePrefix with: aString [
+	"Whether an instruction calls a function whose name starts so, and contains aString, which may be empty."
+
+	^ blocks anySatisfy: [ :block |
+		  block instructions anySatisfy: [ :each |
+			  (each includesSubstring: '@' , aNamePrefix) and: [ each includesSubstring: aString ] ] ]
 ]
 
 { #category : 'initialization' }

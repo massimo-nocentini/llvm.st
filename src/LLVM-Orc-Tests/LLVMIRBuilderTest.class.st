@@ -408,6 +408,35 @@ LLVMIRBuilderTest >> testFrameModelOffsets [
 ]
 
 { #category : 'tests' }
+LLVMIRBuilderTest >> testFunctionFindsTheDefinitionOfAValue [
+	"In any block, and not that of a value whose name only starts the same."
+
+	| fn builder slot |
+	fn := (LLVMModule named: 'm') defineFunction: 'f' returnType: LLVMType void paramTypes: { LLVMType i32 } paramNames: #( 'n' ).
+	builder := LLVMIRBuilder new.
+	builder positionAtEnd: (fn appendBlock: 'entry').
+	builder alloca: LLVMType i64 name: 'slot2' align: 8.
+	builder positionAtEnd: (fn appendBlock: 'next').
+	slot := builder alloca: LLVMType i32 name: 'slot' align: 4.
+	self assert: (fn definitionOf: slot) equals: 'alloca i32, align 4'.
+	self assert: (fn definitionOf: (fn argumentAt: 1)) equals: ''
+]
+
+{ #category : 'tests' }
+LLVMIRBuilderTest >> testFunctionHasCallWithAText [
+	"The name is a prefix, and both must be in the same instruction of any block."
+
+	| fn |
+	fn := (LLVMModule named: 'm') defineFunction: 'f' returnType: LLVMType void paramTypes: {  } paramNames: {  }.
+	(fn appendBlock: 'entry') addInstruction: 'call void @other(i1 false)'.
+	(fn appendBlock: 'next') addInstruction: 'call void @llvm.coro.end(ptr null, i1 true)'.
+	self assert: (fn hasCall: 'llvm.coro.end(' with: ', i1 true)').
+	self assert: (fn hasCall: 'llvm.coro' with: '').
+	self deny: (fn hasCall: 'llvm.coro(' with: '').
+	self deny: (fn hasCall: 'llvm.coro.end(' with: 'i1 false')
+]
+
+{ #category : 'tests' }
 LLVMIRBuilderTest >> testLoopWithBasicBlocksInside [
 	"The inner loop ends in a block of its own, and the outer one goes back from there."
 

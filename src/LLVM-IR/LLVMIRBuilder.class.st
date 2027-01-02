@@ -116,7 +116,6 @@ LLVMIRBuilder >> coroAlloc: idToken [
 	^ self
 		  callIntrinsic: 'llvm.coro.alloc'
 		  returnType: LLVMType i1
-		  paramTypes: { LLVMType token }
 		  args: { idToken }
 		  name: 'alloc'
 ]
@@ -128,7 +127,6 @@ LLVMIRBuilder >> coroAlloca: allocaToken intrinsic: aName returning: aType [
 	^ self
 		  callIntrinsic: aName
 		  returnType: aType
-		  paramTypes: { LLVMType token }
 		  args: { allocaToken }
 		  name: 'address'
 ]
@@ -149,9 +147,6 @@ LLVMIRBuilder >> coroAllocaAlloc: sizeValue align: alignInteger [
 	^ self
 		  callIntrinsic: name , '.' , sizeValue type intrinsicSuffix
 		  returnType: LLVMType token
-		  paramTypes: {
-				  sizeValue type.
-				  LLVMType i32 }
 		  args: {
 				  sizeValue.
 				  (LLVMValue i32: alignInteger) }
@@ -196,9 +191,6 @@ LLVMIRBuilder >> coroAsyncContextAlloc: aGlobal with: pointerValue [
 	^ self
 		  callIntrinsic: 'llvm.coro.async.context.alloc'
 		  returnType: LLVMType ptr
-		  paramTypes: {
-				  LLVMType ptr.
-				  LLVMType ptr }
 		  args: {
 				  aGlobal.
 				  pointerValue }
@@ -220,7 +212,7 @@ LLVMIRBuilder >> coroAsyncResume [
 	| name |
 	name := 'llvm.coro.async.resume'.
 	self coroCheckIn: #( 'llvm.coro.id.async' ) for: name.
-	^ self callIntrinsic: name returnType: LLVMType ptr paramTypes: {  } args: {  } name: 'resume'
+	^ self callIntrinsic: name returnType: LLVMType ptr args: {  } name: 'resume'
 ]
 
 { #category : 'coroutines - async' }
@@ -234,9 +226,6 @@ LLVMIRBuilder >> coroAsyncSizeReplace: aGlobal from: anotherGlobal [
 	^ self
 		  callIntrinsic: 'llvm.coro.async.size.replace'
 		  returnType: LLVMType void
-		  paramTypes: {
-				  LLVMType ptr.
-				  LLVMType ptr }
 		  args: {
 				  aGlobal.
 				  anotherGlobal }
@@ -259,10 +248,6 @@ LLVMIRBuilder >> coroAwaitSuspend: aSuffix returning: aType function: aNameOrVal
 	^ self
 		  callIntrinsic: name
 		  returnType: aType
-		  paramTypes: {
-				  LLVMType ptr.
-				  LLVMType ptr.
-				  LLVMType ptr }
 		  args: {
 				  awaiterValue.
 				  handleValue.
@@ -318,7 +303,7 @@ LLVMIRBuilder >> coroBegin: idToken memory: pointerOrNil [
 	"Emit `@llvm.coro.begin` and answer the handle of the coroutine, which is the address of its frame. The memory must have
 	the size coroSize: and the alignment coroAlign:. Returned-continuation and async coroutines ignore it: give nil."
 
-	^ self coroBegin: idToken memory: pointerOrNil intrinsic: 'llvm.coro.begin' extraTypes: {  } extraArgs: {  }
+	^ self coroBegin: idToken memory: pointerOrNil intrinsic: 'llvm.coro.begin' extraArgs: {  }
 ]
 
 { #category : 'coroutines - switched-resume' }
@@ -332,12 +317,11 @@ LLVMIRBuilder >> coroBegin: idToken memory: pointerOrNil customAbi: anInteger [
 		  coroBegin: idToken
 		  memory: pointerOrNil
 		  intrinsic: 'llvm.coro.begin.custom.abi'
-		  extraTypes: { LLVMType i32 }
 		  extraArgs: { (LLVMValue i32: anInteger) }
 ]
 
 { #category : 'private - coroutines' }
-LLVMIRBuilder >> coroBegin: idToken memory: pointerOrNil intrinsic: aName extraTypes: types extraArgs: args [
+LLVMIRBuilder >> coroBegin: idToken memory: pointerOrNil intrinsic: aName extraArgs: args [
 
 	self
 		coroCheckToken: idToken from: self coroIdNames for: aName;
@@ -346,9 +330,6 @@ LLVMIRBuilder >> coroBegin: idToken memory: pointerOrNil intrinsic: aName extraT
 	^ self
 		  callIntrinsic: aName
 		  returnType: LLVMType ptr
-		  paramTypes: {
-				  LLVMType token.
-				  LLVMType ptr } , types
 		  args: {
 				  idToken.
 				  (pointerOrNil ifNil: [ LLVMValue nullPtr ]) } , args
@@ -394,7 +375,7 @@ LLVMIRBuilder >> coroCheckFunctionPointer: aGlobal [
 LLVMIRBuilder >> coroCheckIn: idNames for: aName [
 	"The current function must be a coroutine of the right kind: each has its own suspend and end."
 
-	(idNames anySatisfy: [ :each | self coroHasCall: each , '(' with: '' ]) ifFalse: [
+	(idNames anySatisfy: [ :each | self currentFunction hasCall: each , '(' with: '' ]) ifFalse: [
 		self error: aName , ' needs a ' , (' or ' join: idNames) , ' in function ' , self currentFunction name ]
 ]
 
@@ -402,7 +383,7 @@ LLVMIRBuilder >> coroCheckIn: idNames for: aName [
 LLVMIRBuilder >> coroCheckNoOther: aNamePrefix [
 	"LLVM stops with a fatal error when a coroutine has two of these."
 
-	(self coroHasCall: aNamePrefix with: '') ifTrue: [
+	(self currentFunction hasCall: aNamePrefix with: '') ifTrue: [
 		self error: 'Function ' , self currentFunction name , ' already has a ' , aNamePrefix ]
 ]
 
@@ -411,6 +392,38 @@ LLVMIRBuilder >> coroCheckPointer: aValue for: aName [
 
 	(aValue isNotNil and: [ aValue type isPointer ]) ifFalse: [
 		self error: aName , ' needs a ptr, got ' , (aValue ifNil: [ 'nil' ] ifNotNil: [ aValue typedOperand ]) ]
+]
+
+{ #category : 'private - coroutines' }
+LLVMIRBuilder >> coroCheckRetconAllocator: aGlobal [
+
+	| type |
+	type := self coroTypeOfFunction: aGlobal.
+	(type isNil or: [ type returnType isPointer and: [ type paramTypes size = 1 and: [ type paramTypes first isInteger ] ] ]) ifFalse: [
+		self error: 'The allocator ' , aGlobal irOperand , ' must be a function ptr (integer), and not ' , type irString ]
+]
+
+{ #category : 'private - coroutines' }
+LLVMIRBuilder >> coroCheckRetconPrototype: aGlobal returning: aTypeOrNil [
+	"Without a type any result is right: the continuation of retcon.once returns the final results."
+
+	| type |
+	type := self coroTypeOfFunction: aGlobal.
+	type ifNil: [ ^ self ].
+	(aTypeOrNil isNil or: [ type returnType = aTypeOrNil ]) ifFalse: [
+		self error: 'The prototype ' , aGlobal irOperand , ' must return ' , aTypeOrNil irString , ', as the coroutine does, and not '
+			, type returnType irString ].
+	(type paramTypes size >= 2 and: [ type paramTypes first isPointer and: [ type paramTypes second isInteger ] ]) ifFalse: [
+		self error: 'The prototype ' , aGlobal irOperand , ' must take a ptr and an integer first' ]
+]
+
+{ #category : 'private - coroutines' }
+LLVMIRBuilder >> coroCheckRetconResults [
+
+	| results |
+	results := self currentFunction returnType.
+	(results isPointer or: [ results isStruct and: [ results fieldTypes isNotEmpty and: [ results fieldTypes first isPointer ] ] ]) ifFalse: [
+		self error: 'Function ' , self currentFunction name , ' must return a ptr, or a struct that starts with one, and not ' , results irString ]
 ]
 
 { #category : 'private - coroutines' }
@@ -443,7 +456,7 @@ LLVMIRBuilder >> coroCheckToken: aValue from: intrinsicNames for: aName [
 
 	(aValue isNotNil and: [
 		 | definition |
-		 definition := self coroDefinitionOf: aValue.
+		 definition := self currentFunction definitionOf: aValue.
 		 intrinsicNames anySatisfy: [ :each |
 			 (definition beginsWith: 'call token @' , each , '(') or: [ definition beginsWith: 'call token (...) @' , each , '(' ] ] ]) ifFalse: [
 		self error: aName , ' needs the token of ' , (' or ' join: intrinsicNames) , ', got '
@@ -467,17 +480,6 @@ LLVMIRBuilder >> coroDead: frameValue [
 	^ self coroVoidIntrinsic: 'llvm.coro.dead' pointer: frameValue
 ]
 
-{ #category : 'private - coroutines' }
-LLVMIRBuilder >> coroDefinitionOf: aValue [
-	"The instruction of the current function that defines aValue, without the name and the equals sign, or an empty string."
-
-	| prefix |
-	prefix := aValue irOperand , ' = '.
-	self currentFunction blocks do: [ :block |
-		block instructions do: [ :each | (each beginsWith: prefix) ifTrue: [ ^ each allButFirst: prefix size ] ] ].
-	^ ''
-]
-
 { #category : 'coroutines - handles' }
 LLVMIRBuilder >> coroDestroy: handleValue [
 	"Emit `@llvm.coro.destroy`: run the cleanup of a suspended switched-resume coroutine. The handle is invalid afterwards."
@@ -493,7 +495,6 @@ LLVMIRBuilder >> coroDone: handleValue [
 	^ self
 		  callIntrinsic: 'llvm.coro.done'
 		  returnType: LLVMType i1
-		  paramTypes: { LLVMType ptr }
 		  args: { handleValue }
 		  name: 'done'
 ]
@@ -513,7 +514,7 @@ LLVMIRBuilder >> coroEnd: handleOrNil unwind: aBoolean [
 	of a switched-resume coroutine, and is unreachable in the others unless aBoolean is true, which stands for a block that
 	unwinds. CoroEarly replaces a missing handle."
 
-	(aBoolean = false and: [ self coroHasCall: 'llvm.coro.id.retcon.once(' with: '' ]) ifTrue: [
+	(aBoolean = false and: [ self currentFunction hasCall: 'llvm.coro.id.retcon.once(' with: '' ]) ifTrue: [
 		self currentFunction coroutinePrototype ifNotNil: [ :prototype |
 			prototype returnType isVoid ifFalse: [
 				self error: 'The continuation of ' , self currentFunction name , ' must return ' , prototype returnType irString
@@ -528,15 +529,11 @@ LLVMIRBuilder >> coroEnd: handleOrNil unwind: aBoolean resultsToken: aToken [
 		coroCheckBoolean: aBoolean for: 'llvm.coro.end';
 		coroCheckIn: self coroIdNames for: 'llvm.coro.end'.
 	handleOrNil ifNotNil: [ self coroCheckPointer: handleOrNil for: 'llvm.coro.end' ].
-	(aBoolean not and: [ self coroHasCall: 'llvm.coro.end(' with: ', i1 false, ' ]) ifTrue: [
+	(aBoolean not and: [ self currentFunction hasCall: 'llvm.coro.end(' with: ', i1 false, ' ]) ifTrue: [
 		self error: 'Function ' , self currentFunction name , ' already has a llvm.coro.end without unwind' ].
 	^ self
 		  callIntrinsic: 'llvm.coro.end'
 		  returnType: LLVMType void
-		  paramTypes: {
-				  LLVMType ptr.
-				  LLVMType i1.
-				  LLVMType token }
 		  args: {
 				  (handleOrNil ifNil: [ LLVMValue nullPtr ]).
 				  (LLVMValue i1: aBoolean).
@@ -610,7 +607,6 @@ LLVMIRBuilder >> coroFrame [
 	^ self
 		  callIntrinsic: 'llvm.coro.frame'
 		  returnType: LLVMType ptr
-		  paramTypes: {  }
 		  args: {  }
 		  name: 'frame'
 ]
@@ -624,7 +620,6 @@ LLVMIRBuilder >> coroFrameConstant: aName type: anIntegerType [
 	^ self
 		  callIntrinsic: 'llvm.coro.' , aName , '.' , anIntegerType intrinsicSuffix
 		  returnType: anIntegerType
-		  paramTypes: {  }
 		  args: {  }
 		  name: aName
 ]
@@ -639,9 +634,6 @@ LLVMIRBuilder >> coroFree: idToken frame: frameValue [
 	^ self
 		  callIntrinsic: 'llvm.coro.free'
 		  returnType: LLVMType ptr
-		  paramTypes: {
-				  LLVMType token.
-				  LLVMType ptr }
 		  args: {
 				  idToken.
 				  frameValue }
@@ -679,14 +671,6 @@ LLVMIRBuilder >> coroHandleFromPromise: promiseValue align: alignInteger [
 	^ self coroPromise: promiseValue align: alignInteger from: true name: 'hdl'
 ]
 
-{ #category : 'private - coroutines' }
-LLVMIRBuilder >> coroHasCall: aNamePrefix with: aString [
-
-	^ self currentFunction blocks anySatisfy: [ :block |
-		  block instructions anySatisfy: [ :each |
-			  (each includesSubstring: '@' , aNamePrefix) and: [ aString isEmpty or: [ each includesSubstring: aString ] ] ] ]
-]
-
 { #category : 'coroutines - switched-resume' }
 LLVMIRBuilder >> coroIdAlign: alignInteger promise: allocaOrNil [
 	"Emit `@llvm.coro.id`, which makes the current function a switched-resume coroutine, and answer its token.
@@ -709,17 +693,12 @@ LLVMIRBuilder >> coroIdAlign: alignInteger promise: allocaOrNil function: functi
 	array of the resume, destroy and cleanup functions. A frontend leaves them nil, see coroIdAlign:promise:."
 
 	self coroCheckAlign: alignInteger orZero: true.
-	(allocaOrNil isNil or: [ (self coroDefinitionOf: allocaOrNil) beginsWith: 'alloca ' ]) ifFalse: [
+	(allocaOrNil isNil or: [ (self currentFunction definitionOf: allocaOrNil) beginsWith: 'alloca ' ]) ifFalse: [
 		self error: 'The promise must be an alloca of the coroutine, got ' , allocaOrNil typedOperand ].
 	self coroCheckNoOther: 'llvm.coro.id'.
 	^ self
 		  callIntrinsic: 'llvm.coro.id'
 		  returnType: LLVMType token
-		  paramTypes: {
-				  LLVMType i32.
-				  LLVMType ptr.
-				  LLVMType ptr.
-				  LLVMType ptr }
 		  args: {
 				  (LLVMValue i32: alignInteger).
 				  (allocaOrNil ifNil: [ LLVMValue nullPtr ]).
@@ -751,7 +730,6 @@ LLVMIRBuilder >> coroIdAsync: contextValue align: alignInteger functionPointer: 
 	id := self
 		      callIntrinsic: name
 		      returnType: LLVMType token
-		      paramTypes: { LLVMType i32. LLVMType i32. LLVMType i32. LLVMType ptr }
 		      args: {
 				      (LLVMValue i32: bytesInteger).
 				      (LLVMValue i32: alignInteger).
@@ -784,36 +762,24 @@ LLVMIRBuilder >> coroIdRetcon: bufferValue align: alignInteger prototype: protot
 		  allocator: allocatorNameOrValue
 		  deallocator: deallocatorNameOrValue
 		  size: bytesInteger
-		  check: [ :function :type |
-			  type returnType = self currentFunction returnType ifFalse: [
-				  self error: 'The prototype ' , function irOperand , ' must return ' , self currentFunction returnType irString
-					  , ', as the coroutine does, and not ' , type returnType irString ] ]
+		  continuationReturning: self currentFunction returnType
 ]
 
 { #category : 'private - coroutines' }
-LLVMIRBuilder >> coroIdRetcon: aName buffer: bufferValue align: alignInteger prototype: prototypeNameOrValue allocator: allocatorNameOrValue deallocator: deallocatorNameOrValue size: bytesInteger check: aBlock [
+LLVMIRBuilder >> coroIdRetcon: aName buffer: bufferValue align: alignInteger prototype: prototypeNameOrValue allocator: allocatorNameOrValue deallocator: deallocatorNameOrValue size: bytesInteger continuationReturning: aTypeOrNil [
 
-	| prototype prototypeType allocator allocatorType deallocator results id |
+	| prototype allocator deallocator id |
 	(bytesInteger isInteger and: [ bytesInteger >= 4 ]) ifFalse: [
 		self error: 'The buffer must have at least the size of a pointer, got ' , bytesInteger printString ].
 	self
 		coroCheckAlign: alignInteger orZero: false;
 		coroCheckPointer: bufferValue for: aName;
-		coroCheckNoOther: 'llvm.coro.id'.
-	results := self currentFunction returnType.
-	(results isPointer or: [ results isStruct and: [ results fieldTypes isNotEmpty and: [ results fieldTypes first isPointer ] ] ]) ifFalse: [
-		self error: 'Function ' , self currentFunction name , ' must return a ptr, or a struct that starts with one, and not ' , results irString ].
+		coroCheckNoOther: 'llvm.coro.id';
+		coroCheckRetconResults.
 	prototype := self coroFunction: prototypeNameOrValue for: aName.
-	prototypeType := self coroTypeOfFunction: prototype.
-	prototypeType ifNotNil: [
-		aBlock value: prototype value: prototypeType.
-		(prototypeType paramTypes size >= 2 and: [ prototypeType paramTypes first isPointer and: [ prototypeType paramTypes second isInteger ] ]) ifFalse: [
-			self error: 'The prototype ' , prototype irOperand , ' must take a ptr and an integer first' ] ].
+	self coroCheckRetconPrototype: prototype returning: aTypeOrNil.
 	allocator := self coroFunction: allocatorNameOrValue for: aName.
-	allocatorType := self coroTypeOfFunction: allocator.
-	(allocatorType isNil or: [
-		 allocatorType returnType isPointer and: [ allocatorType paramTypes size = 1 and: [ allocatorType paramTypes first isInteger ] ] ]) ifFalse: [
-		self error: 'The allocator ' , allocator irOperand , ' must be a function ptr (integer), and not ' , allocatorType irString ].
+	self coroCheckRetconAllocator: allocator.
 	deallocator := self
 		               coroFunction: deallocatorNameOrValue
 		               type: (LLVMType functionReturning: LLVMType void params: { LLVMType ptr })
@@ -821,7 +787,6 @@ LLVMIRBuilder >> coroIdRetcon: aName buffer: bufferValue align: alignInteger pro
 	id := self
 		      callIntrinsic: aName
 		      returnType: LLVMType token
-		      paramTypes: { LLVMType i32. LLVMType i32. LLVMType ptr. LLVMType ptr. LLVMType ptr. LLVMType ptr }
 		      args: {
 				      (LLVMValue i32: bytesInteger).
 				      (LLVMValue i32: alignInteger).
@@ -832,7 +797,7 @@ LLVMIRBuilder >> coroIdRetcon: aName buffer: bufferValue align: alignInteger pro
 		      name: 'id'.
 	self currentFunction
 		addAttribute: 'presplitcoroutine';
-		coroutinePrototype: prototypeType.
+		coroutinePrototype: (self coroTypeOfFunction: prototype).
 	^ id
 ]
 
@@ -851,7 +816,7 @@ LLVMIRBuilder >> coroIdRetconOnce: bufferValue align: alignInteger prototype: pr
 		  allocator: allocatorNameOrValue
 		  deallocator: deallocatorNameOrValue
 		  size: bytesInteger
-		  check: [ :function :type |  ]
+		  continuationReturning: nil
 ]
 
 { #category : 'coroutines - switched-resume' }
@@ -862,7 +827,6 @@ LLVMIRBuilder >> coroIsInRamp [
 	^ self
 		  callIntrinsic: 'llvm.coro.is_in_ramp'
 		  returnType: LLVMType i1
-		  paramTypes: {  }
 		  args: {  }
 		  name: 'ramp'
 ]
@@ -874,7 +838,6 @@ LLVMIRBuilder >> coroNoop [
 	^ self
 		  callIntrinsic: 'llvm.coro.noop'
 		  returnType: LLVMType ptr
-		  paramTypes: {  }
 		  args: {  }
 		  name: 'noop'
 ]
@@ -888,7 +851,6 @@ LLVMIRBuilder >> coroPrepare: aFunctionNameOrValue for: aName [
 	^ self
 		  callIntrinsic: aName
 		  returnType: LLVMType ptr
-		  paramTypes: { LLVMType ptr }
 		  args: { function }
 		  name: 'prepared'
 ]
@@ -927,10 +889,6 @@ LLVMIRBuilder >> coroPromise: pointerValue align: alignInteger from: aBoolean na
 	^ self
 		  callIntrinsic: 'llvm.coro.promise'
 		  returnType: LLVMType ptr
-		  paramTypes: {
-				  LLVMType ptr.
-				  LLVMType i32.
-				  LLVMType i1 }
 		  args: {
 				  pointerValue.
 				  (LLVMValue i32: alignInteger).
@@ -956,7 +914,6 @@ LLVMIRBuilder >> coroSave: handleValue [
 	^ self
 		  callIntrinsic: 'llvm.coro.save'
 		  returnType: LLVMType token
-		  paramTypes: { LLVMType ptr }
 		  args: { handleValue }
 		  name: 'save'
 ]
@@ -979,9 +936,6 @@ LLVMIRBuilder >> coroSubfunctionAddress: handleValue index: anInteger [
 	^ self
 		  callIntrinsic: 'llvm.coro.subfn.addr'
 		  returnType: LLVMType ptr
-		  paramTypes: {
-				  LLVMType ptr.
-				  LLVMType i8 }
 		  args: {
 				  handleValue.
 				  (LLVMValue i8: anInteger) }
@@ -997,16 +951,13 @@ LLVMIRBuilder >> coroSuspend: saveTokenOrNil final: aBoolean [
 	self coroCheckIn: #( 'llvm.coro.id' ) for: 'llvm.coro.suspend'.
 	saveTokenOrNil ifNotNil: [ self coroCheckToken: saveTokenOrNil from: #( 'llvm.coro.save' ) for: 'llvm.coro.suspend' ].
 	self coroCheckBoolean: aBoolean for: 'llvm.coro.suspend'.
-	(saveTokenOrNil isNotNil and: [ self coroHasCall: 'llvm.coro.suspend(' with: '(' , saveTokenOrNil typedOperand , ',' ]) ifTrue: [
+	(saveTokenOrNil isNotNil and: [ self currentFunction hasCall: 'llvm.coro.suspend(' with: '(' , saveTokenOrNil typedOperand , ',' ]) ifTrue: [
 		self error: 'The ' , saveTokenOrNil typedOperand , ' already has its llvm.coro.suspend' ].
-	(aBoolean and: [ self coroHasCall: 'llvm.coro.suspend(' with: ', i1 true)' ]) ifTrue: [
+	(aBoolean and: [ self currentFunction hasCall: 'llvm.coro.suspend(' with: ', i1 true)' ]) ifTrue: [
 		self error: 'Function ' , self currentFunction name , ' already has a final llvm.coro.suspend' ].
 	^ self
 		  callIntrinsic: 'llvm.coro.suspend'
 		  returnType: LLVMType i8
-		  paramTypes: {
-				  LLVMType token.
-				  LLVMType i1 }
 		  args: {
 				  (saveTokenOrNil ifNil: [ LLVMValue noneToken ]).
 				  (LLVMValue i1: aBoolean) }
@@ -1023,7 +974,7 @@ LLVMIRBuilder >> coroSuspendAsync: resumeValue projection: projectionNameOrValue
 	| name projection function type |
 	name := 'llvm.coro.suspend.async'.
 	self coroCheckIn: #( 'llvm.coro.id.async' ) for: name.
-	((self coroDefinitionOf: resumeValue) = 'call ptr @llvm.coro.async.resume()') ifFalse: [
+	((self currentFunction definitionOf: resumeValue) beginsWith: 'call ptr @llvm.coro.async.resume()') ifFalse: [
 		self error: name , ' needs the value of llvm.coro.async.resume, got ' , resumeValue typedOperand ].
 	projection := self
 		              coroFunction: projectionNameOrValue
@@ -1082,7 +1033,6 @@ LLVMIRBuilder >> coroVoidIntrinsic: aName pointer: aValue [
 	^ self
 		  callIntrinsic: aName
 		  returnType: LLVMType void
-		  paramTypes: { LLVMType ptr }
 		  args: { aValue }
 		  name: ''
 ]
@@ -1502,6 +1452,18 @@ LLVMIRBuilder >> callIndirect: fnPtrValue returnType: aReturnType paramTypes: aP
 ]
 
 { #category : 'private' }
+LLVMIRBuilder >> callIntrinsic: aName returnType: aType args: args name: aPrefix [
+	"The parameters of the intrinsic have the types of the arguments."
+
+	^ self
+		  callIntrinsic: aName
+		  returnType: aType
+		  paramTypes: (args collect: [ :each | each type ])
+		  args: args
+		  name: aPrefix
+]
+
+{ #category : 'private' }
 LLVMIRBuilder >> callIntrinsic: intrNameString returnType: aReturnType paramTypes: aParamTypesArray args: argsArray name: prefixString [
 
 	self currentModule
@@ -1780,18 +1742,6 @@ LLVMIRBuilder >> emitCallTarget: calleeStr callingConv: ccOrNil signatureType: f
 		  returnType: aReturnType
 		  args: argsArray
 		  attributes: nil
-		  name: prefixString
-]
-
-{ #category : 'private' }
-LLVMIRBuilder >> emitCallTarget: calleeStr signatureType: fnTypeOrNil returnType: aReturnType args: argsArray name: prefixString [
-
-	^ self
-		  emitCallTarget: calleeStr
-		  callingConv: nil
-		  signatureType: fnTypeOrNil
-		  returnType: aReturnType
-		  args: argsArray
 		  name: prefixString
 ]
 

@@ -161,13 +161,13 @@ LLVMCoroutineIntrinsicsTest >> setUp [
 
 { #category : 'helpers' }
 LLVMCoroutineIntrinsicsTest >> should: aBlock refuseWith: aString [
-	"The error names the problem, and nothing is emitted."
+	"The error names the problem, and the module stays as it was: no instruction, no declaration and no attribute."
 
-	| count message |
-	count := builder currentBlock instructions size.
+	| before message |
+	before := module printIR.
 	message := [ aBlock value. 'no error' ] on: Error do: [ :error | error return: error messageText asString ].
 	self assert: (message includesSubstring: aString) description: [ 'Expected an error with "' , aString , '", got: ' , message ].
-	self assert: builder currentBlock instructions size equals: count
+	self assert: module printIR equals: before
 ]
 
 { #category : 'tests - types' }
@@ -523,8 +523,16 @@ LLVMCoroutineIntrinsicsTest >> testCoroIdRetcon [
 { #category : 'tests - returned continuation' }
 LLVMCoroutineIntrinsicsTest >> testCoroIdRetconNeedsAPointerResult [
 
-	self beginRetconFunctionReturning: LLVMType i32 prototype: LLVMType i32 parameters: { LLVMType ptr. LLVMType i1 }.
-	self should: [ self idRetconWith: Dictionary new ] refuseWith: 'Function r must return a ptr, or a struct that starts with one'
+	{
+		LLVMType i32.
+		LLVMType void.
+		(LLVMType struct: {  }).
+		(LLVMType struct: { LLVMType i32. LLVMType ptr }) } do: [ :type |
+		module := LLVMModule named: 'coro'.
+		self beginRetconFunctionReturning: type prototype: type parameters: { LLVMType ptr. LLVMType i1 }.
+		self
+			should: [ self idRetconWith: Dictionary new ]
+			refuseWith: 'Function r must return a ptr, or a struct that starts with one, and not ' , type irString ]
 ]
 
 { #category : 'tests - returned continuation' }
@@ -675,6 +683,22 @@ LLVMCoroutineIntrinsicsTest >> testCoroSuspendAsync [
 	self assert: (suspend value: {  }) type irString equals: '{ i32, ptr }'.
 	self assertLast: '%susp.3 = call { i32, ptr } (i32, ptr, ptr, ...) @llvm.coro.suspend.async.sl_i32p0s(i32 1, ptr %resume.2, ptr @project, ptr @go, i32 %n, ptr %context)'.
 	self assertDeclared: 'declare { i32, ptr } @llvm.coro.suspend.async.sl_i32p0s(i32, ptr, ptr, ...)'
+]
+
+{ #category : 'tests - async' }
+LLVMCoroutineIntrinsicsTest >> testCoroSuspendAsyncWithADebugLocation [
+	"The location is part of the line that defines the value of coroAsyncResume."
+
+	self beginAsyncCoroutine.
+	builder currentDebugLocationId: 7.
+	builder
+		coroSuspendAsync: builder coroAsyncResume
+		projection: 'project'
+		tailCall: 'go'
+		args: function arguments
+		resumedWith: { LLVMType i32. LLVMType ptr }
+		contextIndex: 1.
+	self assertLast: '%susp.3 = call { i32, ptr } (i32, ptr, ptr, ...) @llvm.coro.suspend.async.sl_i32p0s(i32 1, ptr %resume.2, ptr @project, ptr @go, i32 %n, ptr %context), !dbg !7'
 ]
 
 { #category : 'tests - returned continuation' }
