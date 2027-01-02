@@ -159,6 +159,14 @@ LLVMCoroutinePictureTest >> testEventsHaveTheColourOfTheirLane [
 ]
 
 { #category : 'tests - inspector' }
+LLVMCoroutinePictureTest >> testInspectorSaysWhichToolIsMissing [
+
+	| presenter |
+	presenter := self withoutToolsDo: [ self numbersProgram inspectionCoroutines: SpPresenter new ].
+	self assert: presenter text asString equals: 'There is no opt on this machine'
+]
+
+{ #category : 'tests - inspector' }
 LLVMCoroutinePictureTest >> testInspectorShowsTheCoroutines [
 
 	| presenter |
@@ -313,4 +321,18 @@ LLVMCoroutinePictureTest >> testTitleStandsApartFromTheLanes [
 	explanation := canvas shapes asArray detect: [ :each | each class = RSLabel and: [ each text beginsWith: 'Time goes down' ] ].
 	gap := (self labelOf: 'main' in: canvas) encompassingRectangle top - explanation encompassingRectangle bottom.
 	self assert: gap >= 14 description: 'only ' , gap rounded asString , ' pixels'
+]
+
+{ #category : 'helpers' }
+LLVMCoroutinePictureTest >> withoutToolsDo: aBlock [
+
+	| environment old |
+	environment := OSEnvironment current.
+	old := #( 'PATH' 'HOME' 'LLVMIR_OPT' 'LLVMIR_LLC' ) collect: [ :each | each -> (environment at: each ifAbsent: [ nil ]) ].
+	old do: [ :each | environment at: each key put: '/nowhere' ].
+	^ aBlock ensure: [
+		  old do: [ :each |
+			  each value
+				  ifNil: [ environment removeKey: each key ]
+				  ifNotNil: [ environment at: each key put: each value ] ] ]
 ]

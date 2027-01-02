@@ -13,10 +13,17 @@ LLVMModule >> coroutinePicture [
 
 { #category : '*LLVM-Spec' }
 LLVMModule >> inspectionCoroutines: aBuilder [
+	"The picture, or why there is none."
 
 	<inspectorPresentationOrder: 10 title: 'Coroutines'>
+	| picture |
+	picture := [ self coroutinePicture ] on: Error do: [ :error |
+		           ^ aBuilder newText
+			             text: error messageText;
+			             beNotEditable;
+			             yourself ].
 	^ (aBuilder instantiate: SpRoassalInspectorPresenter)
-		  canvas: (self coroutinePicture canvas
+		  canvas: (picture canvas
 				   @ RSCanvasController;
 				   yourself);
 		  yourself
