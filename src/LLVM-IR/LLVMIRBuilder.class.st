@@ -176,6 +176,19 @@ LLVMIRBuilder >> coroDestroy: handleValue [
 	^ self coroVoidIntrinsic: 'llvm.coro.destroy' pointer: handleValue
 ]
 
+{ #category : 'coroutines - handles' }
+LLVMIRBuilder >> coroDone: handleValue [
+	"Emit `@llvm.coro.done`: an i1, whether a suspended switched-resume coroutine is at its final suspend."
+
+	self coroCheckPointer: handleValue for: 'llvm.coro.done'.
+	^ self
+		  callIntrinsic: 'llvm.coro.done'
+		  returnType: LLVMType i1
+		  paramTypes: { LLVMType ptr }
+		  args: { handleValue }
+		  name: 'done'
+]
+
 { #category : 'coroutines - switched-resume' }
 LLVMIRBuilder >> coroEnd: handleOrNil unwind: aBoolean [
 	"Emit `@llvm.coro.end`, where the coroutine returns to the one who resumed it. What follows runs only in the first call
@@ -237,6 +250,13 @@ LLVMIRBuilder >> coroFree: idToken frame: frameValue [
 		  name: 'mem'
 ]
 
+{ #category : 'coroutines - handles' }
+LLVMIRBuilder >> coroHandleFromPromise: promiseValue align: alignInteger [
+	"Emit `@llvm.coro.promise` in the other direction: from the address of the promise to the handle."
+
+	^ self coroPromise: promiseValue align: alignInteger from: true name: 'hdl'
+]
+
 { #category : 'private - coroutines' }
 LLVMIRBuilder >> coroHasCall: aNamePrefix with: aString [
 
@@ -284,6 +304,34 @@ LLVMIRBuilder >> coroIdAlign: alignInteger promise: allocaOrNil function: functi
 				  (functionOrNil ifNil: [ LLVMValue nullPtr ]).
 				  (globalOrNil ifNil: [ LLVMValue nullPtr ]) }
 		  name: 'id'
+]
+
+{ #category : 'coroutines - handles' }
+LLVMIRBuilder >> coroPromise: handleValue align: alignInteger [
+	"Emit `@llvm.coro.promise`: the address of the promise of a switched-resume coroutine. The alignment must be the one of
+	the alloca that the coroutine gave to coroIdAlign:promise:."
+
+	^ self coroPromise: handleValue align: alignInteger from: false name: 'promise'
+]
+
+{ #category : 'private - coroutines' }
+LLVMIRBuilder >> coroPromise: pointerValue align: alignInteger from: aBoolean name: aName [
+
+	self
+		coroCheckPointer: pointerValue for: 'llvm.coro.promise';
+		coroCheckAlign: alignInteger orZero: false.
+	^ self
+		  callIntrinsic: 'llvm.coro.promise'
+		  returnType: LLVMType ptr
+		  paramTypes: {
+				  LLVMType ptr.
+				  LLVMType i32.
+				  LLVMType i1 }
+		  args: {
+				  pointerValue.
+				  (LLVMValue i32: alignInteger).
+				  (LLVMValue i1: aBoolean) }
+		  name: aName
 ]
 
 { #category : 'coroutines - handles' }

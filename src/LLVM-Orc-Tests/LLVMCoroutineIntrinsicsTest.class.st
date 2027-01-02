@@ -103,6 +103,25 @@ LLVMCoroutineIntrinsicsTest >> testCoroBeginIsTheOnlyOne [
 	self should: [ builder coroBegin: LLVMValue noneToken memory: nil ] refuseWith: 'needs the token of llvm.coro.id or'
 ]
 
+{ #category : 'tests - handles' }
+LLVMCoroutineIntrinsicsTest >> testCoroDoneAndPromise [
+
+	| argument |
+	argument := function argumentAt: 1.
+	self assert: (builder coroDone: argument) type equals: LLVMType i1.
+	self assertLast: '%done.0 = call i1 @llvm.coro.done(ptr %a)'.
+	self assertDeclared: 'declare i1 @llvm.coro.done(ptr)'.
+	self assert: (builder coroPromise: argument align: 8) type equals: LLVMType ptr.
+	self assertLast: '%promise.1 = call ptr @llvm.coro.promise(ptr %a, i32 8, i1 false)'.
+	self assertDeclared: 'declare ptr @llvm.coro.promise(ptr, i32, i1)'.
+	builder coroHandleFromPromise: argument align: 4.
+	self assertLast: '%hdl.2 = call ptr @llvm.coro.promise(ptr %a, i32 4, i1 true)'.
+	self should: [ builder coroDone: nil ] refuseWith: 'llvm.coro.done needs a ptr, got nil'.
+	self should: [ builder coroPromise: argument align: 3 ] refuseWith: 'alignment must be a power of two, got 3'.
+	self should: [ builder coroPromise: nil align: 4 ] refuseWith: 'llvm.coro.promise needs a ptr, got nil'.
+	self should: [ builder coroHandleFromPromise: argument align: 0 ] refuseWith: 'alignment must be a power of two, got 0'
+]
+
 { #category : 'tests - switched-resume' }
 LLVMCoroutineIntrinsicsTest >> testCoroEnd [
 
