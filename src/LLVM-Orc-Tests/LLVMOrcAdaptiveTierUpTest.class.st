@@ -174,6 +174,40 @@ LLVMOrcAdaptiveTierUpTest >> tearDown [
 	super tearDown
 ]
 
+{ #category : 'tests' }
+LLVMOrcAdaptiveTierUpTest >> testEngineForgetsARemovedMethodWhateverItTracks [
+	"The engine ignores system changes only when it tracks no method at all. Here it tracks one method in one table, and it must forget the method when the method or its class is removed."
+
+	#( #pendingTierUpQueue #upgradeFailedMethods #reprofiledOnceMethods #reprofilingHotMethods #resolvedKeyCache )
+		do: [ :table |
+			{
+				[ :cls | cls removeSelector: #tracked ].
+				[ :cls | cls removeFromSystem ] } do: [ :remove |
+				| cls method eng |
+				cls := self newTempClassNamed: #LLVMOrcForgetFixture.
+				cls compile: 'tracked ^ 42'.
+				method := cls >> #tracked.
+				eng := LLVMOrcEngine new.
+				temporaryEngines add: eng.
+				eng autoCompilePragmas: false.
+				eng autoTierUp: false.
+				eng installSystemHooks.
+				table == #pendingTierUpQueue ifTrue: [
+					eng instVarNamed: #pendingTierUpSet put: (IdentitySet with: method) ].
+				eng
+					instVarNamed: table
+					put: (table == #resolvedKeyCache
+							 ifTrue: [ Dictionary with: 1 -> method ]
+							 ifFalse: [
+								 table == #pendingTierUpQueue
+									 ifTrue: [ OrderedCollection with: method ]
+									 ifFalse: [ IdentitySet with: method ] ]).
+				remove value: cls.
+				self
+					assert: (eng instVarNamed: table) isEmpty
+					description: table , ' keeps a removed method' ] ]
+]
+
 { #category : 'helpers' }
 LLVMOrcAdaptiveTierUpTest >> tupleForMethod: aCompiledMethod score: hotScore osr: osrCount sites: numSites mono: monoSites poly: polySites [
 

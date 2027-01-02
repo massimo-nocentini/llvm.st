@@ -295,6 +295,16 @@ LLVMOrcEngine >> installPrimitiveIR: anIRString symbol: symbolNameString unitNam
 		  override ]
 ]
 
+{ #category : 'private' }
+LLVMOrcEngine >> isTrackingNoMethod [
+	"Answer whether no table of mine holds a method that a system change can make stale"
+
+	^ installedBySlot isEmpty and: [
+		  self hasTrackedUpgradeState not and: [
+			  (pendingTierUpQueue isNil or: [ pendingTierUpQueue isEmpty ]) and: [
+				  resolvedKeyCache isNil or: [ resolvedKeyCache isEmpty ] ] ] ]
+]
+
 { #category : 'live primitives' }
 LLVMOrcEngine >> revertOverrideAt: aKey unregister: unregisterBlock [
 	"Answer whether there was an override in the VM or in my table"
@@ -2248,18 +2258,11 @@ LLVMOrcEngine >> methodSortKeyFor: aCompiledMethod [
 { #category : 'system hooks' }
 LLVMOrcEngine >> onClassRemoved: anAnnouncement [
 
-	(self installsInFlight = 0 and: [
-		 installedBySlot isEmpty and: [
-			 self hasTrackedUpgradeState not and: [
-				 (pendingTierUpQueue isNil or: [ pendingTierUpQueue isEmpty ]) and: [
-					 resolvedKeyCache isNil or: [ resolvedKeyCache isEmpty ] ] ] ] ]) ifTrue: [ ^ self ].
+	(self installsInFlight = 0 and: [ self isTrackingNoMethod ]) ifTrue: [ ^ self ].
 	self lock critical: [
 		| affectedBehaviors pkg matches hasLiveSlots |
 		hasLiveSlots := installedBySlot isEmpty not.
-		(hasLiveSlots not and: [
-			 self hasTrackedUpgradeState not and: [
-				 self pendingTierUpQueue isEmpty and: [
-					 resolvedKeyCache isNil or: [ resolvedKeyCache isEmpty ] ] ] ]) ifTrue: [ ^ self ].
+		self isTrackingNoMethod ifTrue: [ ^ self ].
 		anAnnouncement ifNil: [ ^ self ].
 		affectedBehaviors := IdentitySet new.
 		pkg := nil.
@@ -2308,32 +2311,20 @@ LLVMOrcEngine >> onMethodChanged: anAnnouncement [
 
 	| annClass methodRemovedClass |
 	(self installsInFlight = 0 and: [
-		 installedBySlot isEmpty and: [
-			 self hasTrackedUpgradeState not and: [
-				 autoCompilePragmas ~= true and: [
-					 autoTierUp ~= true and: [
-						 (pendingTierUpQueue isNil or: [ pendingTierUpQueue isEmpty ]) and: [
-							 methodHeaderBcIndex isNil and: [
-								 resolvedKeyCache isNil or: [ resolvedKeyCache isEmpty ] ] ] ] ] ] ] ]) ifTrue: [ ^ self ].
+		 self isTrackingNoMethod and: [
+			 autoCompilePragmas ~= true and: [
+				 autoTierUp ~= true and: [ methodHeaderBcIndex isNil ] ] ] ]) ifTrue: [ ^ self ].
 	anAnnouncement ifNil: [ ^ self ].
 	annClass := anAnnouncement class.
 	methodRemovedClass := Smalltalk globals at: #MethodRemoved ifAbsent: [ nil ].
 	(annClass == methodRemovedClass and: [
 		 self installsInFlight = 0 and: [
-			 installedBySlot isEmpty and: [
-				 self hasTrackedUpgradeState not and: [
-					 (pendingTierUpQueue isNil or: [ pendingTierUpQueue isEmpty ]) and: [
-						 methodHeaderBcIndex isNil and: [
-							 resolvedKeyCache isNil or: [ resolvedKeyCache isEmpty ] ] ] ] ] ] ]) ifTrue: [ ^ self ].
+			 self isTrackingNoMethod and: [ methodHeaderBcIndex isNil ] ] ]) ifTrue: [ ^ self ].
 	self lock critical: [
 		| oldMethod newMethod |
-		(installedBySlot isEmpty and: [
-			 self hasTrackedUpgradeState not and: [
-				 autoCompilePragmas ~= true and: [
-					 autoTierUp ~= true and: [
-						 self pendingTierUpQueue isEmpty and: [
-							 methodHeaderBcIndex isNil and: [
-								 resolvedKeyCache isNil or: [ resolvedKeyCache isEmpty ] ] ] ] ] ] ]) ifTrue: [ ^ self ].
+		(self isTrackingNoMethod and: [
+			 autoCompilePragmas ~= true and: [
+				 autoTierUp ~= true and: [ methodHeaderBcIndex isNil ] ] ]) ifTrue: [ ^ self ].
 		oldMethod := nil.
 		newMethod := nil.
 		annClass == methodRemovedClass
