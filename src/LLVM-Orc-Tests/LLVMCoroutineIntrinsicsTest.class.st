@@ -552,6 +552,18 @@ LLVMCoroutineIntrinsicsTest >> testCoroIdRetconOnce [
 	self assert: (function hasAttribute: 'presplitcoroutine')
 ]
 
+{ #category : 'tests - returned continuation' }
+LLVMCoroutineIntrinsicsTest >> testCoroIdRetconRefusesAnAllocaAsBuffer [
+	"opt aborts on it with 'Broken module found'."
+
+	| slot |
+	self beginRetconFunctionReturning: LLVMType ptr prototype: LLVMType ptr parameters: { LLVMType ptr. LLVMType i1 }.
+	slot := builder alloca: LLVMType i64 name: 'slot' align: 8.
+	self
+		should: [ self idRetconWith: { #buffer -> slot } asDictionary ]
+		refuseWith: 'The buffer must not be an alloca of the coroutine, got ptr %slot'
+]
+
 { #category : 'tests - async' }
 LLVMCoroutineIntrinsicsTest >> testCoroPrepareAsync [
 

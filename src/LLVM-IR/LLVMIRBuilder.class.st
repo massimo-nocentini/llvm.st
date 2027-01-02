@@ -404,6 +404,14 @@ LLVMIRBuilder >> coroCheckRetconAllocator: aGlobal [
 ]
 
 { #category : 'private - coroutines' }
+LLVMIRBuilder >> coroCheckRetconBuffer: aValue [
+	"The caller resumes the coroutine with the buffer, when the allocas of the coroutine are gone. opt aborts after the split."
+
+	(self coroIsAlloca: aValue) ifTrue: [
+		self error: 'The buffer must not be an alloca of the coroutine, got ' , aValue typedOperand ]
+]
+
+{ #category : 'private - coroutines' }
 LLVMIRBuilder >> coroCheckRetconPrototype: aGlobal returning: aTypeOrNil [
 	"Without a type any result is right: the continuation of retcon.once returns the final results."
 
@@ -693,7 +701,7 @@ LLVMIRBuilder >> coroIdAlign: alignInteger promise: allocaOrNil function: functi
 	array of the resume, destroy and cleanup functions. A frontend leaves them nil, see coroIdAlign:promise:."
 
 	self coroCheckAlign: alignInteger orZero: true.
-	(allocaOrNil isNil or: [ (self currentFunction definitionOf: allocaOrNil) beginsWith: 'alloca ' ]) ifFalse: [
+	(allocaOrNil isNil or: [ self coroIsAlloca: allocaOrNil ]) ifFalse: [
 		self error: 'The promise must be an alloca of the coroutine, got ' , allocaOrNil typedOperand ].
 	self coroCheckNoOther: 'llvm.coro.id'.
 	^ self
@@ -774,6 +782,7 @@ LLVMIRBuilder >> coroIdRetcon: aName buffer: bufferValue align: alignInteger pro
 	self
 		coroCheckAlign: alignInteger orZero: false;
 		coroCheckPointer: bufferValue for: aName;
+		coroCheckRetconBuffer: bufferValue;
 		coroCheckNoOther: 'llvm.coro.id';
 		coroCheckRetconResults.
 	prototype := self coroFunction: prototypeNameOrValue for: aName.
@@ -817,6 +826,13 @@ LLVMIRBuilder >> coroIdRetconOnce: bufferValue align: alignInteger prototype: pr
 		  deallocator: deallocatorNameOrValue
 		  size: bytesInteger
 		  continuationReturning: nil
+]
+
+{ #category : 'private - coroutines' }
+LLVMIRBuilder >> coroIsAlloca: aValue [
+	"Of the current function."
+
+	^ (self currentFunction definitionOf: aValue) beginsWith: 'alloca '
 ]
 
 { #category : 'coroutines - switched-resume' }
