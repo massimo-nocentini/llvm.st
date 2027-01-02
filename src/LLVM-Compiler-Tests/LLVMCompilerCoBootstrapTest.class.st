@@ -377,6 +377,40 @@ LLVMCompilerCoBootstrapTest >> testRecompileAnnotatedMethodsInClassPackageAndSys
 ]
 
 { #category : 'tests' }
+LLVMCompilerCoBootstrapTest >> testRecompiledMethodKeepsItsSourceReference [
+	"A recompiled method has the source pointer of the old method, or its source property when there is no pointer. This applies to a class, to a trait, and to a caller that is recompiled because a helper changed."
+
+	| cls tr code |
+	code := 'down: n
+	<llvmTailRecursive>
+	n = 0 ifTrue: [ ^ 7 ].
+	^ self down: n - 1'.
+	cls := self newNamedSubclassOf: Object named: #LLVMCoBootSourceFixture package: 'LLVM-Compiler-Tests-Temp'.
+	tr := self newNamedTrait: #LLVMCoBootSourceTrait package: 'LLVM-Compiler-Tests-Temp'.
+	{
+		(cls -> [ LLVMCompiler recompileMethodWithPlugins: cls >> #down: ]).
+		(tr -> [ LLVMCompiler recompileMethodWithPlugins: tr >> #down: ]).
+		(cls -> [ LLVMInlineSelfPlugin recompileMethodForDependentCaller: #down: in: cls ]) } do: [ :route |
+		| behavior old new pointer |
+		behavior := route key.
+		behavior compile: code.
+		old := behavior >> #down:.
+		pointer := old sourcePointer.
+		route value value.
+		new := behavior >> #down:.
+		self deny: new == old.
+		self assert: new sourcePointer equals: pointer.
+		self assert: new sourceCode equals: code.
+
+		new sourcePointer: 0.
+		new propertyAt: #source put: code.
+		route value value.
+		self deny: behavior >> #down: == new.
+		self deny: (behavior >> #down:) hasSourcePointer.
+		self assert: (behavior >> #down: propertyAt: #source) equals: code ]
+]
+
+{ #category : 'tests' }
 LLVMCompilerCoBootstrapTest >> testTailRecursiveAnnotatedMethodsDiscoveryAndSorting [
 
 	| cls tr methods names |

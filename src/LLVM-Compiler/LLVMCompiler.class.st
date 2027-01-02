@@ -90,6 +90,24 @@ LLVMCompiler class >> auditAOTProfileJSON: aJSONString forTarget: aTargetSymbol 
 	^ LLVMAOTProfileAuditor auditJSONString: aJSONString forTarget: aTargetSymbol
 ]
 
+{ #category : 'private' }
+LLVMCompiler class >> compileStrictly: aCompiledMethod with: aCompiler [
+	"Compile the source of aCompiledMethod again and signal each compile error. Do not write to the changes file: the new method gets the source pointer (or the #source property) of aCompiledMethod. The caller installs it."
+
+	| newMethod |
+	aCompiler source: aCompiledMethod sourceCode.
+	(aCompiler respondsTo: #permitFaulty:) ifTrue: [ aCompiler permitFaulty: false ].
+	(aCompiler respondsTo: #logged:) ifTrue: [ aCompiler logged: false ].
+	newMethod := aCompiler compile.
+	aCompiledMethod hasSourcePointer
+		ifTrue: [ newMethod sourcePointer: aCompiledMethod sourcePointer ]
+		ifFalse: [
+			aCompiledMethod
+				propertyAt: #source
+				ifPresent: [ :code | newMethod propertyAt: #source put: code ] ].
+	^ newMethod
+]
+
 { #category : 'exporting' }
 LLVMCompiler class >> exportAOTProfileForTarget: aTargetSymbol sourceTag: aTagString [
 	"Build and answer an LLVMAOTProfileExporter for all <llvmAot> methods matching aTargetSymbol (#all, #native, or #wasm)"
@@ -325,7 +343,7 @@ LLVMCompiler class >> propagateSourceProperty: aSourceString forSelector: aSelec
 LLVMCompiler class >> recompileMethodWithPlugins: aCompiledMethod [
 	"Recompile aCompiledMethod strictly with all LLVMCompiler parse plugins enabled (even if LLVMCompiler is not globally installed), preserving sourcePointer/#source and method protocol silently without writing to the changes file or emitting MethodModified. Answer the newly installed CompiledMethod or nil if obsolete/sourceless."
 
-	| behavior selector oldMethod compiler newMethod sourceProp defaultPlugins addedPlugins |
+	| behavior selector oldMethod newMethod sourceProp defaultPlugins addedPlugins |
 	behavior := aCompiledMethod methodClass.
 	selector := aCompiledMethod selector.
 	(behavior isNil or: [ behavior isObsolete or: [ (behavior includesSelector: selector) not ] ])
@@ -334,21 +352,9 @@ LLVMCompiler class >> recompileMethodWithPlugins: aCompiledMethod [
 		^ LLVMInlineSelfPlugin recompileMethodWithPlugins: aCompiledMethod ].
 	oldMethod := behavior compiledMethodAt: selector.
 	oldMethod hasSourceCode ifFalse: [ ^ nil ].
-	compiler := self configureCompiler: behavior compiler.
-	compiler source: oldMethod sourceCode.
-	(compiler respondsTo: #permitFaulty:) ifTrue: [ compiler permitFaulty: false ].
-	(compiler respondsTo: #logged:) ifTrue: [ compiler logged: false ].
-	newMethod := compiler compile.
+	newMethod := self compileStrictly: oldMethod with: (self configureCompiler: behavior compiler).
 	selector == newMethod selector ifFalse: [ ^ nil ].
-	sourceProp := nil.
-	oldMethod hasSourcePointer
-		ifTrue: [ newMethod sourcePointer: oldMethod sourcePointer ]
-		ifFalse: [
-			oldMethod
-				propertyAt: #source
-				ifPresent: [ :code |
-					sourceProp := code.
-					newMethod propertyAt: #source put: code ] ].
+	sourceProp := oldMethod hasSourcePointer ifFalse: [ oldMethod propertyAt: #source ].
 	defaultPlugins := self compilationContextClass defaultParseTransformationPlugins.
 	addedPlugins := self plugins reject: [ :p | defaultPlugins includes: p ].
 	[

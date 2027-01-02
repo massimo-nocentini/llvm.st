@@ -491,20 +491,11 @@ LLVMInlineSelfPlugin class >> recompileMethodForDependentCaller: callerSelector 
 	compiler := callerClass compiler.
 	(compiler compilationContext astParseTransformPlugins includes: self) ifFalse: [
 		compiler := LLVMCompiler configureCompiler: compiler ].
-	compiler source: oldMethod sourceCode.
-	(compiler respondsTo: #permitFaulty:) ifTrue: [ compiler permitFaulty: false ].
-	(compiler respondsTo: #logged:) ifTrue: [ compiler logged: false ].
-	newMethod := compiler compile.
+	newMethod := LLVMCompiler compileStrictly: oldMethod with: compiler.
 	callerSelector == newMethod selector ifFalse: [
 		self error:
 			'Selector changed while recompiling '
 			, (callerClass name ifNil: [ 'an anonymous class' ]) , '>>#' , callerSelector ].
-	oldMethod hasSourcePointer
-		ifTrue: [ newMethod sourcePointer: oldMethod sourcePointer ]
-		ifFalse: [
-			oldMethod
-				propertyAt: #source
-				ifPresent: [ :code | newMethod propertyAt: #source put: code ] ].
 	callerClass addSelectorSilently: callerSelector withMethod: newMethod.
 	^ newMethod
 ]
@@ -513,25 +504,17 @@ LLVMInlineSelfPlugin class >> recompileMethodForDependentCaller: callerSelector 
 LLVMInlineSelfPlugin class >> recompileMethodWithPlugins: aCompiledMethod [
 	"Recompile aCompiledMethod strictly with all LLVMCompiler parse plugins enabled (even if LLVMCompiler is not globally installed), preserving sourcePointer/#source and method protocol without writing to the changes file. Answer the newly installed CompiledMethod or nil if obsolete/sourceless."
 
-	| behavior selector oldMethod compiler newMethod |
+	| behavior selector oldMethod newMethod |
 	behavior := aCompiledMethod methodClass.
 	selector := aCompiledMethod selector.
 	(behavior isNil or: [ behavior isObsolete or: [ (behavior includesSelector: selector) not ] ])
 		ifTrue: [ ^ nil ].
 	oldMethod := behavior compiledMethodAt: selector.
 	oldMethod hasSourceCode ifFalse: [ ^ nil ].
-	compiler := LLVMCompiler configureCompiler: behavior compiler.
-	compiler source: oldMethod sourceCode.
-	(compiler respondsTo: #permitFaulty:) ifTrue: [ compiler permitFaulty: false ].
-	(compiler respondsTo: #logged:) ifTrue: [ compiler logged: false ].
-	newMethod := compiler compile.
+	newMethod := LLVMCompiler
+		             compileStrictly: oldMethod
+		             with: (LLVMCompiler configureCompiler: behavior compiler).
 	selector == newMethod selector ifFalse: [ ^ nil ].
-	oldMethod hasSourcePointer
-		ifTrue: [ newMethod sourcePointer: oldMethod sourcePointer ]
-		ifFalse: [
-			oldMethod
-				propertyAt: #source
-				ifPresent: [ :code | newMethod propertyAt: #source put: code ] ].
 	behavior addSelectorSilently: selector withMethod: newMethod.
 	^ newMethod
 ]
