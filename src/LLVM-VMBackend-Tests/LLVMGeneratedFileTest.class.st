@@ -9,6 +9,22 @@ Class {
 }
 
 { #category : 'tests' }
+LLVMGeneratedFileTest >> testAFileThatWouldNotChangeIsLeftAlone [
+	"make compiles again what depends on a newer file. Modification times have a resolution of one second."
+
+	self withDirectoryDo: [ :directory |
+		| output time |
+		output := directory / 'out.ll'.
+		LLVMGeneratedFile write: 'the same' to: output.
+		time := output modificationTime.
+		(Delay forMilliseconds: 1100) wait.
+		LLVMGeneratedFile write: 'the same' to: output.
+		self assert: output modificationTime equals: time.
+		LLVMGeneratedFile write: 'another' to: output.
+		self deny: output modificationTime equals: time ]
+]
+
+{ #category : 'tests' }
 LLVMGeneratedFileTest >> testAnUnreadableOldOutputIsReplaced [
 	"A file left by a crash or a full disk need not be UTF-8. It must not stop the next build."
 
@@ -44,4 +60,13 @@ LLVMGeneratedFileTest >> testAnUnreadableOldOutputIsReplaced [
 				        do: [ :error | self fail: error description ].
 			self assert: (output binaryReadStreamDo: [ :stream | stream contents ]) equals: text utf8Encoded ] ]
 		ensure: [ directory ensureDeleteAll ]
+]
+
+{ #category : 'helpers' }
+LLVMGeneratedFileTest >> withDirectoryDo: aBlock [
+
+	| directory |
+	directory := FileLocator temp / ('llvm_generated_' , UUID new asString).
+	directory ensureCreateDirectory.
+	[ aBlock value: directory ] ensure: [ directory ensureDeleteAll ]
 ]
