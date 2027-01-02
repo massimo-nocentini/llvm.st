@@ -48,6 +48,39 @@ LLVMCoroutineLoweringTest >> coroutinePasses [
 ]
 
 { #category : 'helpers - modules' }
+LLVMCoroutineLoweringTest >> defineAsker [
+	"ptr @asker(i1 answer) awaits with the bool form and the function @ask, which answers what the coroutine got."
+
+	self defineFunction: 'ask' returning: LLVMType i1 parameters: { LLVMType ptr. LLVMType ptr } do: [ :b :function |
+		self print: 'ask' on: b.
+		b ret: (b load: LLVMType i1 from: (function argumentAt: 1) align: 1) ].
+	self defineFunction: 'tell' returning: LLVMType void parameters: { LLVMType ptr. LLVMType ptr } do: [ :b |
+		self print: 'tell' on: b.
+		b retVoid ].
+	^ self defineFunction: 'asker' returning: LLVMType ptr parameters: { LLVMType i1 } do: [ :b :function |
+		  | coroutine answer save suspend ready |
+		  coroutine := LLVMCoroutine on: b.
+		  answer := b alloca: LLVMType i1 name: 'answer' align: 1.
+		  coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
+		  b store: (function argumentAt: 1) to: answer align: 1.
+		  coroutine suspendAfterSave: [ b coroAwaitSuspendVoid: 'tell' awaiter: answer handle: coroutine handle ].
+		  suspend := function appendBlock: 'suspend'.
+		  ready := function appendBlock: 'ready'.
+		  save := b coroSave: coroutine handle.
+		  b
+			  condBr: (b coroAwaitSuspendBool: 'ask' awaiter: answer handle: coroutine handle) then: suspend else: ready;
+			  positionAtEnd: suspend;
+			  switch: (b coroSuspend: save final: false)
+			  default: coroutine suspendBlock
+			  cases: { 0 -> ready. 1 -> coroutine cleanupBlock };
+			  positionAtEnd: ready.
+		  self print: 'ready' on: b.
+		  coroutine
+			  finalSuspend;
+			  endFreeingWith: 'free' ]
+]
+
+{ #category : 'helpers - modules' }
 LLVMCoroutineLoweringTest >> defineFunction: aName returning: aType parameters: types do: aBlock [
 	"The block gets the builder at the first block of the new function, and the function."
 
@@ -186,6 +219,22 @@ LLVMCoroutineLoweringTest >> tearDown [
 
 	directory ifNotNil: [ directory ensureDeleteAll ].
 	super tearDown
+]
+
+{ #category : 'tests - switched-resume' }
+LLVMCoroutineLoweringTest >> testAwaitSuspendVoidAndBool [
+
+	self defineAsker.
+	self defineMain: [ :b |
+		| handle |
+		#( false true ) do: [ :answer |
+			handle := b call: 'asker' returnType: LLVMType ptr args: { LLVMValue i1: answer }.
+			b coroResume: handle.
+			self print: (b zext: (b coroDone: handle) to: LLVMType i32) on: b ].
+		b coroResume: handle.
+		self print: (b zext: (b coroDone: handle) to: LLVMType i32) on: b.
+		b coroDestroy: handle ].
+	self assertOutput: 'tell ask ready 1 tell ask 0 ready 1'
 ]
 
 { #category : 'tests - switched-resume' }

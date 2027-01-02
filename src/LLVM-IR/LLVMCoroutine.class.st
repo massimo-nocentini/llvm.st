@@ -145,6 +145,13 @@ LLVMCoroutine >> suspendAfterSave: aBlock [
 	self switch: (builder coroSuspend: save final: false) resume: (self append: 'coro.resume')
 ]
 
+{ #category : 'accessing' }
+LLVMCoroutine >> suspendBlock [
+	"Where the coroutine returns to its caller: the default of the switch after each coroSuspend:final:."
+
+	^ suspendBlock
+]
+
 { #category : 'private' }
 LLVMCoroutine >> switch: stateValue resume: aBlock [
 
