@@ -82,7 +82,7 @@ LLVMGenerator class >> rangeFrom: startNumber to: stopNumber by: stepNumber [
 
 { #category : 'instance creation' }
 LLVMGenerator class >> stepBlock: aOneArgBlock [
-	"Create a single-use generator backed directly by a 1-arg stepBlock `[ :gen | ... ]`."
+	"Create a single-use generator backed directly by a 1-arg stepBlock `[ :gen | ... ]`. Each evaluation must send yieldValue: to gen to go on: I am exhausted after one that does not, or that an error unwinds."
 
 	^ self new
 		  initializeStepBlock: aOneArgBlock;
@@ -258,6 +258,8 @@ LLVMGenerator >> ensurePeeked [
 			self markExhausted.
 			^ self ].
 		stepBlock := factoryBlock value ].
+	"If an error unwinds this step I stay exhausted: another step would run the statements before the error again. yieldValue: clears it."
+	exhausted := true.
 	stepBlock value: self
 ]
 
@@ -273,5 +275,7 @@ LLVMGenerator >> markExhausted [
 LLVMGenerator >> yieldValue: anObject [
 
 	peeked := anObject.
-	hasPeeked := true
+	hasPeeked := true.
+	"after a close during this step I stay exhausted"
+	stepBlock ifNotNil: [ exhausted := false ]
 ]

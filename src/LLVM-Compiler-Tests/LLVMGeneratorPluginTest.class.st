@@ -285,3 +285,46 @@ LLVMGeneratorPluginTest >> testSequentialYields [
 	self assert: gen atEnd.
 	self assert: gen next isNil
 ]
+
+{ #category : 'tests' }
+LLVMGeneratorPluginTest >> testErrorFinishesTheGenerator [
+	"As with the Generator of Pharo, the statements before the error do not run again"
+
+	| log gen |
+	self compileGenerator: 'log: log divisor: aBlock
+	<llvmGenerator>
+	log add: #a.
+	self yield: 1.
+	log add: #b.
+	self yield: 10 / aBlock value.
+	log add: #c.
+	self yield: 3'.
+	log := OrderedCollection new.
+	gen := testClass new log: log divisor: [ 0 ].
+	self assert: gen next equals: 1.
+	self should: [ gen next ] raise: ZeroDivide.
+	self assert: gen atEnd.
+	self assert: gen next isNil.
+	self assert: (gen nextOr: [ #done ]) equals: #done.
+	self assert: gen asArray isEmpty.
+	self assert: log asArray equals: #( #a #b ).
+
+	"An error that is repaired in place does not unwind the step"
+	gen := testClass new log: log divisor: [ 0 ].
+	self
+		assert: ([ gen asArray ] on: ZeroDivide do: [ :error | error return: #unwound ])
+		equals: #unwound.
+	gen reset.
+	self
+		assert: ([ gen asArray ] on: ZeroDivide do: [ :error | error resume: 7 ])
+		equals: #( 1 7 3 ).
+
+	"The same for a hand-written stepBlock; one that yields nothing ends the generator, and so does a close inside a step"
+	gen := LLVMGenerator stepBlock: [ :g | self error: 'broken' ].
+	self should: [ gen next ] raise: Error.
+	self assert: gen atEnd.
+	self assert: (LLVMGenerator stepBlock: [ :g |  ]) atEnd.
+	gen := LLVMGenerator factoryBlock: [ [ :g | g close. g yieldValue: 1 ] ].
+	self assert: gen atEnd.
+	self assert: gen next isNil
+]
