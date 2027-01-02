@@ -551,6 +551,28 @@ LLVMIRBuilderTest >> testOrcEngineGracefulAvailabilityAndSessionReset [
 ]
 
 { #category : 'tests' }
+LLVMIRBuilderTest >> testPrintLine [
+
+	| mod fn |
+	mod := LLVMModule named: 'm'.
+	fn := mod defineFunction: 'show' returnType: LLVMType void paramTypes: { LLVMType i32 } do: [ :b :function |
+		      | n |
+		      n := function argumentAt: 1.
+		      b
+			      printLine: 'start' with: {  };
+			      printLine: 'main: %d, %d' with: { n. b add: n and: n };
+			      printLine: 'start' with: {  };
+			      retVoid ].
+	self assert: mod globals asArray equals: #( '@text.start = private constant [7 x i8] c"start\0A\00"'
+		   '@text.maindd = private constant [14 x i8] c"main: %d, %d\0A\00"' ).
+	self assert: (self linesOf: fn) equals: #( 'entry:' '%call.0 = call i32 (ptr, ...) @printf(ptr @text.start)'
+		   '%add.1 = add i32 %p1, %p1'
+		   '%call.2 = call i32 (ptr, ...) @printf(ptr @text.maindd, i32 %p1, i32 %add.1)'
+		   '%call.3 = call i32 (ptr, ...) @printf(ptr @text.start)' 'ret void' ).
+	self assert: mod declarations asArray equals: #( 'declare i32 @printf(ptr, ...)' )
+]
+
+{ #category : 'tests' }
 LLVMIRBuilderTest >> testSistaDecoderSumToAndExtensions [
 
 	| cls cm dec extDec |

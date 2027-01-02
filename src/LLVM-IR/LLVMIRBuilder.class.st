@@ -1307,6 +1307,22 @@ LLVMIRBuilder >> load: anLLVMType fromPromiseOf: handleValue align: alignInteger
 	^ self load: anLLVMType from: (self coroPromise: handleValue align: alignInteger) align: alignInteger
 ]
 
+{ #category : 'calls' }
+LLVMIRBuilder >> printLine: aFormat with: aCollection [
+	"Emit a printf of the format and a line end. The values are i32, with a %d for each."
+
+	| name |
+	name := 'text.' , (aFormat select: #isAlphaNumeric).
+	self currentModule
+		addRawGlobalLine: '@' , name , ' = private constant [' , (aFormat size + 2) asString , ' x i8] c"' , aFormat , '\0A\00"';
+		declareVariadicFunction: 'printf' returnType: LLVMType i32 paramTypes: { LLVMType ptr }.
+	self
+		callVariadic: 'printf'
+		fixedParamTypes: { LLVMType ptr }
+		returnType: LLVMType i32
+		args: { LLVMValue global: name type: LLVMType ptr } , aCollection
+]
+
 { #category : 'intrinsics' }
 LLVMIRBuilder >> stripInvariantGroupPtr: ptrValue [
 	"Emit `@llvm.strip.invariant.group.p0(ptr)` for pointer identity comparisons when Spur64 header invariant groups are active."
