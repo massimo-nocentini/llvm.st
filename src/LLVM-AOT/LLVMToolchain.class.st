@@ -66,8 +66,12 @@ LLVMToolchain >> release [
 
 { #category : 'private' }
 LLVMToolchain >> run: aToolName with: arguments [
+	"Run a tool in my directory. Signal an error with its text when it fails."
 
-	LibC uniqueInstance system: 'cd "' , directory fullName , '" && "' , (self class toolNamed: aToolName) , '" ' , arguments
+	| status |
+	status := LibC uniqueInstance system:
+		          'cd "' , directory fullName , '" && "' , (self class toolNamed: aToolName) , '" ' , arguments , ' 2>stderr.txt'.
+	status = 0 ifFalse: [ self error: aToolName , ' ' , arguments , ' failed: ' , (directory / 'stderr.txt') contents ]
 ]
 
 { #category : 'private' }

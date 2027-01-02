@@ -39,6 +39,17 @@ LLVMToolchainTest >> tearDown [
 ]
 
 { #category : 'tests - lowering' }
+LLVMToolchainTest >> testFailingToolShowsItsErrorText [
+
+	self skipWithout: toolchain missingTools.
+	self
+		should: [ toolchain lower: (LLVMModule named: 'm') passes: 'no-such-pass' ]
+		raise: Error
+		whoseDescriptionIncludes: 'unknown module pass ''no-such-pass'''
+		description: 'no error'
+]
+
+{ #category : 'tests - lowering' }
 LLVMToolchainTest >> testLowersAModule [
 
 	| module lowered |
