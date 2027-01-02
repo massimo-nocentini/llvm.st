@@ -31,6 +31,18 @@ Class {
 	#package : 'LLVM-Compiler'
 }
 
+{ #category : 'profile key' }
+LLVMAOTEligibility class >> bytecodesOf: aCompiledMethod [
+
+	| start end bytes |
+	start := aCompiledMethod initialPC.
+	end := aCompiledMethod endPC.
+	end < start ifTrue: [ ^ ByteArray new ].
+	bytes := ByteArray new: end - start + 1.
+	start to: end do: [ :i | bytes at: i - start + 1 put: (aCompiledMethod at: i) ].
+	^ bytes
+]
+
 { #category : 'instance creation' }
 LLVMAOTEligibility class >> check: aCompiledMethod [
 
@@ -68,6 +80,19 @@ LLVMAOTEligibility class >> fnv1a64ForHeaderOop: headerOop bytecodes: aByteArray
 	aByteArray do: [ :b |
 		h := ((h bitXor: b) * prime) bitAnd: mask ].
 	^ h
+]
+
+{ #category : 'profile key' }
+LLVMAOTEligibility class >> headerOopForMethod: aCompiledMethod [
+	"The tagged method header as the VM keeps it. The VM sets the sign bit, which headers of recent images do not have."
+
+	^ ((aCompiledMethod header bitShift: 3) bitAnd: 16rFFFFFFFFFFFFFFFF) bitOr: 16r8000000000000001
+]
+
+{ #category : 'profile key' }
+LLVMAOTEligibility class >> hex64: anInteger [
+
+	^ '0x' , (anInteger printStringBase: 16 length: 16 padded: true) asLowercase
 ]
 
 { #category : 'constants' }
@@ -148,8 +173,8 @@ LLVMAOTEligibility >> analyze: aCompiledMethod [
 		^ self ].
 
 	bytecodeSize := (aCompiledMethod endPC - aCompiledMethod initialPC + 1) max: 0.
-	headerOop := ((aCompiledMethod header bitShift: 3) bitAnd: 16rFFFFFFFFFFFFFFFF) bitOr: 16r8000000000000001.
-	bytecodes := self extractBytecodesFrom: aCompiledMethod.
+	headerOop := self class headerOopForMethod: aCompiledMethod.
+	bytecodes := self class bytecodesOf: aCompiledMethod.
 	contentHash := self computeFNV1a64ForHeaderOop: headerOop bytecodes: bytecodes.
 
 	(aCompiledMethod primitive ~= 0 or: [ (headerOop bitAnd: 16r80000) ~= 0 ]) ifTrue: [
@@ -247,7 +272,7 @@ LLVMAOTEligibility >> contentHash [
 LLVMAOTEligibility >> contentHashHex [
 
 	contentHash ifNil: [ ^ nil ].
-	^ '0x' , (contentHash printStringBase: 16 length: 16 padded: true) asLowercase
+	^ self class hex64: contentHash
 ]
 
 { #category : 'private' }
@@ -331,18 +356,6 @@ LLVMAOTEligibility >> decodeBytecodes: aByteArray [
 			put: { op. blen. extA. extB. hasExtA. hasExtB. startPC + blen. rawArgs }.
 		pc := startPC + blen ].
 	^ insns
-]
-
-{ #category : 'private' }
-LLVMAOTEligibility >> extractBytecodesFrom: aCompiledMethod [
-
-	| start end bytes |
-	start := aCompiledMethod initialPC.
-	end := aCompiledMethod endPC.
-	end < start ifTrue: [ ^ ByteArray new ].
-	bytes := ByteArray new: end - start + 1.
-	start to: end do: [ :i | bytes at: i - start + 1 put: (aCompiledMethod at: i) ].
-	^ bytes
 ]
 
 { #category : 'testing' }

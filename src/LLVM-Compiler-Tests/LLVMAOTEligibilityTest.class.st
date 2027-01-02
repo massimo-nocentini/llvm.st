@@ -92,6 +92,27 @@ LLVMAOTEligibilityTest >> testContentHashIgnoresTheSignBitOfTheHeader [
 ]
 
 { #category : 'tests' }
+LLVMAOTEligibilityTest >> testKeyOfAMethodIsItsHeaderOopAndBytecodes [
+	"The header oop is the tagged method header with the sign bit that the VM sets, also on an image whose headers have no sign bit"
+
+	| method headerOop bytecodes |
+	method := Integer >> #gcd:.
+	headerOop := LLVMAOTEligibility headerOopForMethod: method.
+	bytecodes := LLVMAOTEligibility bytecodesOf: method.
+	self assert: headerOop >> 63 equals: 1.
+	self assert: (headerOop bitAnd: 7) equals: 1.
+	self assert: ((headerOop >> 3) bitAnd: 16r7FFF) equals: method numLiterals.
+	self assert: ((headerOop >> 27) bitAnd: 16rF) equals: method numArgs.
+	self assert: bytecodes size equals: method endPC - method initialPC + 1.
+	self assert: bytecodes first equals: (method at: method initialPC).
+	self assert: bytecodes last equals: (method at: method endPC).
+	self
+		assert: (LLVMAOTEligibility hex64: (LLVMAOTEligibility fnv1a64ForHeaderOop: headerOop bytecodes: bytecodes))
+		equals: (LLVMAOTEligibility check: method) contentHashHex.
+	self assert: (LLVMAOTEligibility hex64: 16rAB) equals: '0x00000000000000ab'
+]
+
+{ #category : 'tests' }
 LLVMAOTEligibilityTest >> testUninitializedInstancePrintsSafely [
 
 	self assert: (LLVMAOTEligibility new printString includesSubstring: 'LLVMAOTEligibility')

@@ -270,11 +270,9 @@ LLVMAOTProfileAuditor >> auditCuratedMethodsAgainst: profileByKey referencedKeys
 		report isEligible ifTrue: [
 			| headerInt headerHex bytecodes key profEntry reasons |
 			curatedCheckedCount := curatedCheckedCount + 1.
-			headerInt := ((cm header bitShift: 3) bitAnd: 16rFFFFFFFFFFFFFFFF) bitOr: 16r8000000000000001.
-			headerHex := self formatHex64: headerInt.
-			bytecodes := ByteArray new: cm endPC - cm initialPC + 1.
-			cm initialPC to: cm endPC do: [ :i |
-				bytecodes at: i - cm initialPC + 1 put: (cm at: i) ].
+			headerInt := LLVMAOTEligibility headerOopForMethod: cm.
+			headerHex := LLVMAOTEligibility hex64: headerInt.
+			bytecodes := LLVMAOTEligibility bytecodesOf: cm.
 			key := headerHex -> bytecodes.
 			profEntry := profileByKey at: key ifAbsent: [ nil ].
 			reasons := profEntry
@@ -372,7 +370,7 @@ LLVMAOTProfileAuditor >> auditMethodsOf: anExporter against: profileByKey refere
 	anExporter entries do: [ :expEntry |
 		| headerInt key profEntry reasons |
 		headerInt := self parseUint64: (expEntry at: 'header_oop').
-		key := (self formatHex64: headerInt) -> (expEntry at: 'bytecodes').
+		key := (LLVMAOTEligibility hex64: headerInt) -> (expEntry at: 'bytecodes').
 		profEntry := profileByKey at: key ifAbsent: [ nil ].
 		reasons := profEntry
 			           ifNil: [ { 'missing from profile (bytecode/header drifted)' } ]
@@ -480,7 +478,7 @@ LLVMAOTProfileAuditor >> compareCuratedBytecodes: aByteArray withProfileEntry: p
 	expectedHashInt := LLVMAOTEligibility
 		                   fnv1a64ForHeaderOop: headerInt
 		                   bytecodes: aByteArray.
-	expectedHash := self formatHex64: expectedHashInt.
+	expectedHash := LLVMAOTEligibility hex64: expectedHashInt.
 	profHash := profEntry at: 'fnv1a_64' ifAbsent: [ nil ].
 	profHashInt := self parseUint64: profHash ifInvalid: [ nil ].
 	(profHashInt notNil and: [ profHashInt = expectedHashInt ]) ifFalse: [
@@ -526,7 +524,7 @@ LLVMAOTProfileAuditor >> compareExportedEntry: expEntry withProfileEntry: profEn
 	expectedHashInt := LLVMAOTEligibility
 		                   fnv1a64ForHeaderOop: headerInt
 		                   bytecodes: (expEntry at: 'bytecodes').
-	expectedHash := self formatHex64: expectedHashInt.
+	expectedHash := LLVMAOTEligibility hex64: expectedHashInt.
 	expHashInt := self parseUint64: (expEntry at: 'fnv1a_64') ifInvalid: [ nil ].
 	profHash := profEntry at: 'fnv1a_64' ifAbsent: [ nil ].
 	profHashInt := self parseUint64: profHash ifInvalid: [ nil ].
@@ -624,12 +622,6 @@ LLVMAOTProfileAuditor >> curatedMatchedCount [
 LLVMAOTProfileAuditor >> drifted [
 
 	^ drifted copy
-]
-
-{ #category : 'private' }
-LLVMAOTProfileAuditor >> formatHex64: anInteger [
-
-	^ '0x' , (anInteger printStringBase: 16 length: 16 padded: true) asLowercase
 ]
 
 { #category : 'private' }
@@ -1321,7 +1313,7 @@ LLVMAOTProfileAuditor >> profileEntryKeyFor: profEntry [
 	headerVal := profEntry at: 'header_oop' ifAbsent: [
 		             self error: 'AOT profile JSON method entry missing "header_oop"' ].
 	headerInt := self parseUint64: headerVal.
-	headerHex := self formatHex64: headerInt.
+	headerHex := LLVMAOTEligibility hex64: headerInt.
 	rawBC := profEntry at: 'bytecodes' ifAbsent: [
 		         self error: 'AOT profile JSON method entry missing "bytecodes"' ].
 	(rawBC isCollection and: [ rawBC isSequenceable and: [ rawBC isString not ] ]) ifFalse: [

@@ -1115,11 +1115,9 @@ LLVMAOTProfileExporter >> processMethod: aCompiledMethod [
 		baseSkipped add: aCompiledMethod -> ('; ' join: report reasons).
 		^ self ].
 
-	headerOop := ((aCompiledMethod header bitShift: 3) bitAnd: 16rFFFFFFFFFFFFFFFF) bitOr: 16r8000000000000001.
-	headerHex := '0x' , (headerOop printStringBase: 16 length: 16 padded: true) asLowercase.
-	bytecodes := ByteArray new: aCompiledMethod endPC - aCompiledMethod initialPC + 1.
-	aCompiledMethod initialPC to: aCompiledMethod endPC do: [ :i |
-		bytecodes at: i - aCompiledMethod initialPC + 1 put: (aCompiledMethod at: i) ].
+	headerOop := LLVMAOTEligibility headerOopForMethod: aCompiledMethod.
+	headerHex := LLVMAOTEligibility hex64: headerOop.
+	bytecodes := LLVMAOTEligibility bytecodesOf: aCompiledMethod.
 	key := headerHex -> bytecodes.
 	name := self class methodDisplayNameFor: aCompiledMethod.
 	effectiveTag := (sourceTag isString and: [ sourceTag isNotEmpty ])
@@ -1361,8 +1359,8 @@ LLVMAOTProfileExporter >> validateAndNormalizeProfileEntry: rawEntry ifInvalid: 
 	expBcStart := (headerOop bitAnd: 16r3FFF8) + 16.
 	expBcLen := bc size.
 	expHashInt := LLVMAOTEligibility fnv1a64ForHeaderOop: headerOop bytecodes: bc.
-	expHashHex := '0x' , (expHashInt printStringBase: 16 length: 16 padded: true) asLowercase.
-	expHeaderHex := '0x' , (headerOop printStringBase: 16 length: 16 padded: true) asLowercase.
+	expHashHex := LLVMAOTEligibility hex64: expHashInt.
+	expHeaderHex := LLVMAOTEligibility hex64: headerOop.
 
 	{
 		('num_args' -> expArgs).
