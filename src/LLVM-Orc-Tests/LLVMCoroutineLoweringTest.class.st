@@ -153,6 +153,20 @@ LLVMCoroutineLoweringTest >> defineMain: aBlock [
 ]
 
 { #category : 'helpers - modules' }
+LLVMCoroutineLoweringTest >> defineSwap [
+	"ptr @swap(ptr cell, ptr handle): the cell holds the coroutine that waits. I put the current one there and answer the
+	other. swap:in:on: goes on with it."
+
+	self defineFunction: 'swap' returning: LLVMType ptr parameters: { LLVMType ptr. LLVMType ptr } do: [ :b :function |
+		| cell next |
+		cell := function argumentAt: 1.
+		next := b load: LLVMType ptr from: cell align: 8.
+		b
+			store: (function argumentAt: 2) to: cell align: 8;
+			ret: next ]
+]
+
+{ #category : 'helpers - modules' }
 LLVMCoroutineLoweringTest >> defineTracingAllocator [
 	"malloc and free of the C library behind functions that print what they do."
 
@@ -234,6 +248,13 @@ LLVMCoroutineLoweringTest >> setUp [
 	module := LLVMModule named: 'coroutines'.
 	directory := FileLocator temp / ('llvm_coroutine_test_' , UUID new asString36).
 	directory ensureCreateDirectory
+]
+
+{ #category : 'helpers - modules' }
+LLVMCoroutineLoweringTest >> swap: aCoroutine in: cellValue on: aBuilder [
+	"The code between a save and its suspend that goes on with the coroutine in the cell."
+
+	^ [ aBuilder coroAwaitSuspendHandle: 'swap' awaiter: cellValue handle: aCoroutine handle ]
 ]
 
 { #category : 'running' }
@@ -480,6 +501,53 @@ LLVMCoroutineLoweringTest >> testExampleOfTheClassComment [
 	self assert: (parts size = 3 and: [ parts second beginsWith: 'smalltalk' ]) description: 'No example in the comment'.
 	module := LLVMCoroutine compiler evaluate: (parts second allButFirst: 'smalltalk' size).
 	self assertOutput: 'hi'
+]
+
+{ #category : 'tests - switched-resume' }
+LLVMCoroutineLoweringTest >> testFinalSuspendGoesOnWithAnotherCoroutine [
+	"The producer is done for the consumer, and not before its last transfer."
+
+	self defineSwap.
+	self defineFunction: 'producer' returning: LLVMType ptr parameters: { LLVMType ptr } do: [ :b :function |
+		| coroutine swap |
+		coroutine := LLVMCoroutine on: b.
+		swap := self swap: coroutine in: (function argumentAt: 1) on: b.
+		coroutine
+			beginAllocatingWith: 'malloc' sizeType: LLVMType i64;
+			suspend.
+		self print: 'first' on: b.
+		coroutine suspendAfterSave: swap.
+		self print: 'last' on: b.
+		coroutine
+			finalSuspendAfterSave: swap;
+			endFreeingWith: 'free' ].
+	self defineFunction: 'consumer' returning: LLVMType ptr parameters: { LLVMType ptr } do: [ :b :function |
+		| coroutine cell printDone |
+		cell := function argumentAt: 1.
+		coroutine := LLVMCoroutine on: b.
+		printDone := [
+		             self print: (b zext: (b coroDone: (b load: LLVMType ptr from: cell align: 8)) to: LLVMType i32) on: b ].
+		coroutine
+			beginAllocatingWith: 'malloc' sizeType: LLVMType i64;
+			suspend.
+		printDone value.
+		coroutine suspendAfterSave: (self swap: coroutine in: cell on: b).
+		printDone value.
+		coroutine
+			finalSuspend;
+			endFreeingWith: 'free' ].
+	self defineMain: [ :b |
+		| cell producer consumer |
+		cell := b alloca: LLVMType ptr name: 'cell' align: 8.
+		producer := b call: 'producer' returnType: LLVMType ptr args: { cell }.
+		consumer := b call: 'consumer' returnType: LLVMType ptr args: { cell }.
+		b
+			store: consumer to: cell align: 8;
+			coroResume: producer;
+			coroDestroy: producer;
+			coroDestroy: consumer.
+		self print: 'end' on: b ].
+	self assertOutput: 'first 0 last 1 end'
 ]
 
 { #category : 'tests - switched-resume' }
@@ -816,14 +884,7 @@ LLVMCoroutineLoweringTest >> testRetconOnceRuns [
 { #category : 'tests - switched-resume' }
 LLVMCoroutineLoweringTest >> testSymmetricTransferDoesNotGrowTheStack [
 
-	"The cell holds the coroutine that waits. swap puts the current one there and answers the other."
-	self defineFunction: 'swap' returning: LLVMType ptr parameters: { LLVMType ptr. LLVMType ptr } do: [ :b :function |
-		| cell next |
-		cell := function argumentAt: 1.
-		next := b load: LLVMType ptr from: cell align: 8.
-		b
-			store: (function argumentAt: 2) to: cell align: 8;
-			ret: next ].
+	self defineSwap.
 	self defineFunction: 'player' returning: LLVMType ptr parameters: { LLVMType ptr } do: [ :b :function |
 		| coroutine counter loop body done count |
 		coroutine := LLVMCoroutine on: b.
@@ -842,8 +903,7 @@ LLVMCoroutineLoweringTest >> testSymmetricTransferDoesNotGrowTheStack [
 			condBr: (b icmp: #slt lhs: count rhs: (LLVMValue i32: 500000)) then: body else: done;
 			positionAtEnd: body;
 			store: (b add: count and: (LLVMValue i32: 1)) to: counter align: 4.
-		coroutine suspendAfterSave: [
-			b coroAwaitSuspendHandle: 'swap' awaiter: (function argumentAt: 1) handle: coroutine handle ].
+		coroutine suspendAfterSave: (self swap: coroutine in: (function argumentAt: 1) on: b).
 		b
 			br: loop;
 			positionAtEnd: done.
