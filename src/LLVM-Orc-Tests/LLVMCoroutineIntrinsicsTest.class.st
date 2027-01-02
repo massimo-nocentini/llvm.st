@@ -183,6 +183,27 @@ LLVMCoroutineIntrinsicsTest >> testAsyncFunctionPointer [
 	self deny: (module definesAsyncFunctionPointer: (LLVMValue global: 'other.pointer' type: LLVMType ptr))
 ]
 
+{ #category : 'tests - documentation' }
+LLVMCoroutineIntrinsicsTest >> testCommentsNameExistingMessages [
+	"Every coro...: message that a comment of the builder or the helper names. Three dots stand for the rest of a selector."
+
+	| unknown count |
+	unknown := OrderedCollection new.
+	count := 0.
+	{ LLVMIRBuilder. LLVMCoroutine. LLVMModule } do: [ :class |
+		class methods do: [ :method |
+			'coro([A-Za-z]*\:)+([.][.][.])?' asRegex matchesIn: (method comment ifNil: [ '' ]) do: [ :name |
+				| start |
+				count := count + 1.
+				start := (name endsWith: '...') ifTrue: [ name allButLast: 3 ] ifFalse: [ nil ].
+				(start
+					 ifNil: [ LLVMIRBuilder includesSelector: name asSymbol ]
+					 ifNotNil: [ LLVMIRBuilder selectors anySatisfy: [ :each | each beginsWith: start ] ]) ifFalse: [
+					unknown add: name , ' in ' , method selector ] ] ] ].
+	self assert: count > 20.
+	self assert: unknown isEmpty description: [ 'No such message: ' , (', ' join: unknown) ]
+]
+
 { #category : 'tests - switched-resume' }
 LLVMCoroutineIntrinsicsTest >> testCoroAllocTakesTheTokenOfCoroId [
 

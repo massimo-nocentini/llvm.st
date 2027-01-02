@@ -691,7 +691,7 @@ LLVMIRBuilder >> coroHasCall: aNamePrefix with: aString [
 LLVMIRBuilder >> coroIdAlign: alignInteger promise: allocaOrNil [
 	"Emit `@llvm.coro.id`, which makes the current function a switched-resume coroutine, and answer its token.
 	alignInteger is the alignment of the memory given to coroBegin:memory:, where 0 stands for twice the size of a pointer.
-	The promise is an alloca of the coroutine that its users can reach with coroPromise:align:from:."
+	The promise is an alloca of the coroutine that its users can reach with coroPromise:align:."
 
 	| id |
 	id := self
