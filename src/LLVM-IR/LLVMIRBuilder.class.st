@@ -136,6 +136,14 @@ LLVMIRBuilder >> coroCheckToken: aValue from: intrinsicNames for: aName [
 			, (aValue ifNil: [ 'nil' ] ifNotNil: [ aValue typedOperand ]) ]
 ]
 
+{ #category : 'coroutines - switched-resume' }
+LLVMIRBuilder >> coroDead: frameValue [
+	"Emit `@llvm.coro.dead`: a hint that the frame is not used from here on. With it LLVM can also elide the allocation of a
+	coroutine that runs to its end and is never destroyed explicitly."
+
+	^ self coroVoidIntrinsic: 'llvm.coro.dead' pointer: frameValue
+]
+
 { #category : 'private - coroutines' }
 LLVMIRBuilder >> coroDefinitionOf: aValue [
 	"The instruction of the current function that defines aValue, without the name and the equals sign, or an empty string."
@@ -158,6 +166,25 @@ LLVMIRBuilder >> coroFrameConstant: aName type: anIntegerType [
 		  paramTypes: {  }
 		  args: {  }
 		  name: aName
+]
+
+{ #category : 'coroutines - switched-resume' }
+LLVMIRBuilder >> coroFree: idToken frame: frameValue [
+	"Emit `@llvm.coro.free`: the memory to give back, or null when LLVM elided the allocation."
+
+	self
+		coroCheckToken: idToken from: #( 'llvm.coro.id' ) for: 'llvm.coro.free';
+		coroCheckPointer: frameValue for: 'llvm.coro.free'.
+	^ self
+		  callIntrinsic: 'llvm.coro.free'
+		  returnType: LLVMType ptr
+		  paramTypes: {
+				  LLVMType token.
+				  LLVMType ptr }
+		  args: {
+				  idToken.
+				  frameValue }
+		  name: 'mem'
 ]
 
 { #category : 'coroutines - switched-resume' }
@@ -206,6 +233,18 @@ LLVMIRBuilder >> coroSize: anIntegerType [
 	"Emit `@llvm.coro.size`: the bytes that the coroutine frame needs as an i32 or i64, a constant once the coroutine is split."
 
 	^ self coroFrameConstant: 'size' type: anIntegerType
+]
+
+{ #category : 'private - coroutines' }
+LLVMIRBuilder >> coroVoidIntrinsic: aName pointer: aValue [
+
+	self coroCheckPointer: aValue for: aName.
+	^ self
+		  callIntrinsic: aName
+		  returnType: LLVMType void
+		  paramTypes: { LLVMType ptr }
+		  args: { aValue }
+		  name: ''
 ]
 
 { #category : 'accessing' }

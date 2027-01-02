@@ -97,6 +97,23 @@ LLVMCoroutineIntrinsicsTest >> testCoroBeginIsTheOnlyOne [
 ]
 
 { #category : 'tests - switched-resume' }
+LLVMCoroutineIntrinsicsTest >> testCoroFreeAndDead [
+
+	| id handle |
+	id := builder coroIdAlign: 0 promise: nil.
+	handle := builder coroBegin: id memory: nil.
+	self assert: (builder coroFree: id frame: handle) type equals: LLVMType ptr.
+	self assertLast: '%mem.2 = call ptr @llvm.coro.free(token %id.0, ptr %hdl.1)'.
+	self assertDeclared: 'declare ptr @llvm.coro.free(token, ptr)'.
+	self assert: (builder coroDead: handle) isNil.
+	self assertLast: 'call void @llvm.coro.dead(ptr %hdl.1)'.
+	self assertDeclared: 'declare void @llvm.coro.dead(ptr)'.
+	self should: [ builder coroFree: handle frame: handle ] refuseWith: 'llvm.coro.free needs the token of llvm.coro.id'.
+	self should: [ builder coroFree: id frame: id ] refuseWith: 'llvm.coro.free needs a ptr'.
+	self should: [ builder coroDead: nil ] refuseWith: 'llvm.coro.dead needs a ptr, got nil'
+]
+
+{ #category : 'tests - switched-resume' }
 LLVMCoroutineIntrinsicsTest >> testCoroIdMarksTheFunctionPresplit [
 
 	| promise id |
