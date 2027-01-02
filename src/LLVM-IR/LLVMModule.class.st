@@ -237,6 +237,23 @@ LLVMModule >> addDwarfFileNamed: filenameString directory: directoryString [
 			   nextPutAll: '")' ])
 ]
 
+{ #category : 'functions' }
+LLVMModule >> defineFunction: aNameString returnType: aReturnType paramTypes: aParamTypesArray do: aBlock [
+	"Answer the new function. Its parameters are p1, p2 and so on. The block gets a builder that stands in the first basic
+	block, and if it wants the function."
+
+	| function builder |
+	function := self
+		            defineFunction: aNameString
+		            returnType: aReturnType
+		            paramTypes: aParamTypesArray
+		            paramNames: ((1 to: aParamTypesArray size) collect: [ :i | 'p' , i asString ]).
+	builder := LLVMIRBuilder new.
+	builder positionAtEnd: (function appendBlock: 'entry').
+	aBlock cull: builder cull: function.
+	^ function
+]
+
 { #category : 'coroutines' }
 LLVMModule >> definesAsyncFunctionPointer: aGlobal [
 

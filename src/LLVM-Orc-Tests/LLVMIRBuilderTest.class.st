@@ -363,6 +363,24 @@ LLVMIRBuilderTest >> testBuilderMemoryGepCastsPhiSwitchAndCalls [
 ]
 
 { #category : 'tests' }
+LLVMIRBuilderTest >> testDefineFunctionWithItsBuilder [
+
+	| mod fn |
+	mod := LLVMModule named: 'm'.
+	fn := mod
+		      defineFunction: 'sum'
+		      returnType: LLVMType i64
+		      paramTypes: { LLVMType i64. LLVMType i64 }
+		      do: [ :b :function | b ret: (b add: (function argumentAt: 1) and: (function argumentAt: 2)) ].
+	self assert: fn name equals: 'sum'.
+	self assert: fn attributes equals: 'nounwind'.
+	self assert: (fn argumentAt: 2) typedOperand equals: 'i64 %p2'.
+	self assert: (self linesOf: fn) equals: #( 'entry:' '%add.0 = add i64 %p1, %p2' 'ret i64 %add.0' ).
+	mod defineFunction: 'nothing' returnType: LLVMType void paramTypes: {  } do: [ :b | b retVoid ].
+	self assert: (mod functions collect: [ :each | each name ]) asArray equals: #( 'sum' 'nothing' )
+]
+
+{ #category : 'tests' }
 LLVMIRBuilderTest >> testFrameModelOffsets [
 
 	"No args: local temp 0 at -40, local temp 1 at -48"
@@ -393,23 +411,18 @@ LLVMIRBuilderTest >> testFrameModelOffsets [
 LLVMIRBuilderTest >> testLoopWithBasicBlocksInside [
 	"The inner loop ends in a block of its own, and the outer one goes back from there."
 
-	| fn b again |
-	fn := (LLVMModule named: 'm')
-		      defineFunction: 'nested'
-		      returnType: LLVMType void
-		      paramTypes: { LLVMType i1 }
-		      paramNames: #( 'again' ).
-	b := LLVMIRBuilder new.
-	b positionAtEnd: (fn appendBlock: 'entry').
-	again := fn argumentAt: 1.
-	b
-		while: [ again ] do: [ b while: [ again ] do: [  ] ];
-		retVoid.
+	| fn |
+	fn := (LLVMModule named: 'm') defineFunction: 'nested' returnType: LLVMType void paramTypes: { LLVMType i1 } do: [ :b :function |
+		      | again |
+		      again := [ function argumentAt: 1 ].
+		      b
+			      while: again do: [ b while: again do: [  ] ];
+			      retVoid ].
 	self assert: (self linesOf: fn) equals: #( 'entry:' 'br label %loop'
-		   'loop:' 'br i1 %again, label %body, label %done'
+		   'loop:' 'br i1 %p1, label %body, label %done'
 		   'body:' 'br label %loop.0'
 		   'done:' 'ret void'
-		   'loop.0:' 'br i1 %again, label %body.1, label %done.2'
+		   'loop.0:' 'br i1 %p1, label %body.1, label %done.2'
 		   'body.1:' 'br label %loop.0'
 		   'done.2:' 'br label %loop' )
 ]
@@ -417,24 +430,19 @@ LLVMIRBuilderTest >> testLoopWithBasicBlocksInside [
 { #category : 'tests' }
 LLVMIRBuilderTest >> testLoopWithItsBlocks [
 
-	| fn b cell value |
-	fn := (LLVMModule named: 'm')
-		      defineFunction: 'count'
-		      returnType: LLVMType void
-		      paramTypes: { LLVMType ptr }
-		      paramNames: #( 'cell' ).
-	b := LLVMIRBuilder new.
-	b positionAtEnd: (fn appendBlock: 'entry').
-	cell := fn argumentAt: 1.
-	b
-		while: [
-			value := b load: LLVMType i32 from: cell align: 4.
-			b icmp: #slt lhs: value rhs: (LLVMValue i32: 3) ]
-		do: [ b store: (b add: value and: (LLVMValue i32: 1)) to: cell align: 4 ].
-	b retVoid.
+	| fn |
+	fn := (LLVMModule named: 'm') defineFunction: 'count' returnType: LLVMType void paramTypes: { LLVMType ptr } do: [ :b :function |
+		      | cell value |
+		      cell := function argumentAt: 1.
+		      b
+			      while: [
+				      value := b load: LLVMType i32 from: cell align: 4.
+				      b icmp: #slt lhs: value rhs: (LLVMValue i32: 3) ]
+			      do: [ b store: (b add: value and: (LLVMValue i32: 1)) to: cell align: 4 ];
+			      retVoid ].
 	self assert: (self linesOf: fn) equals: #( 'entry:' 'br label %loop'
-		   'loop:' '%ld.0 = load i32, ptr %cell, align 4' '%cmp.1 = icmp slt i32 %ld.0, 3' 'br i1 %cmp.1, label %body, label %done'
-		   'body:' '%add.2 = add i32 %ld.0, 1' 'store i32 %add.2, ptr %cell, align 4' 'br label %loop'
+		   'loop:' '%ld.0 = load i32, ptr %p1, align 4' '%cmp.1 = icmp slt i32 %ld.0, 3' 'br i1 %cmp.1, label %body, label %done'
+		   'body:' '%add.2 = add i32 %ld.0, 1' 'store i32 %add.2, ptr %p1, align 4' 'br label %loop'
 		   'done:' 'ret void' )
 ]
 

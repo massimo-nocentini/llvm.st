@@ -100,16 +100,7 @@ LLVMCoroutineLoweringTest >> defineAsyncParts [
 LLVMCoroutineLoweringTest >> defineFunction: aName returning: aType parameters: types do: aBlock [
 	"The block gets the builder at the first block of the new function, and the function."
 
-	| function builder |
-	function := module
-		            defineFunction: aName
-		            returnType: aType
-		            paramTypes: types
-		            paramNames: ((1 to: types size) collect: [ :i | 'p' , i asString ]).
-	builder := LLVMIRBuilder new.
-	builder positionAtEnd: (function appendBlock: 'entry').
-	aBlock cull: builder cull: function.
-	^ function
+	^ module defineFunction: aName returnType: aType paramTypes: types do: aBlock
 ]
 
 { #category : 'helpers - modules' }
