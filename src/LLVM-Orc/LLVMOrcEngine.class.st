@@ -4292,7 +4292,7 @@ LLVMOrcEngine >> isCompileObjectSupported [
 
 { #category : 'external symbols' }
 LLVMOrcEngine >> loadLibrary: pathStringOrNil [
-	"Load a shared library via dlopen(RTLD_NOW | RTLD_LOCAL) into an isolated newest-first ORC JITDylib for !llvmir.orc.extern_c primitive units (or validate host process lookup when nil/empty)."
+	"Load a shared library via dlopen(RTLD_NOW | RTLD_LOCAL) into an isolated newest-first ORC JITDylib for !llvmir.orc.extern_c primitive units (or validate host process lookup when nil/empty). The path is a String of characters, not of UTF-8 bytes."
 
 	| normalizedPath |
 	normalizedPath := pathStringOrNil ifNotNil: [ :p |
@@ -4302,6 +4302,9 @@ LLVMOrcEngine >> loadLibrary: pathStringOrNil [
 				                  (p isString not and: [ p respondsTo: #fullName ])
 					                  ifTrue: [ p fullName ]
 					                  ifFalse: [ p ] ] ].
+	"dlopen() wants UTF-8 bytes; the plugin refuses what is not a String."
+	normalizedPath isString ifTrue: [
+		normalizedPath := normalizedPath utf8Encoded asString ].
 	^ self lock critical: [ self primitiveLoadLibrary: normalizedPath ]
 ]
 
