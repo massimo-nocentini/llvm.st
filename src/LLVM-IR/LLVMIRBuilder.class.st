@@ -1309,18 +1309,20 @@ LLVMIRBuilder >> load: anLLVMType fromPromiseOf: handleValue align: alignInteger
 
 { #category : 'calls' }
 LLVMIRBuilder >> printLine: aFormat with: aCollection [
-	"Emit a printf of the format and a line end. The values are i32, with a %d for each."
+	"Emit a printf of the format and a line end. The values are i32, or i1 that show as 0 or 1, with a %d for each."
 
-	| name |
+	| name values |
 	name := 'text.' , (aFormat select: #isAlphaNumeric).
 	self currentModule
 		addRawGlobalLine: '@' , name , ' = private constant [' , (aFormat size + 2) asString , ' x i8] c"' , aFormat , '\0A\00"';
 		declareVariadicFunction: 'printf' returnType: LLVMType i32 paramTypes: { LLVMType ptr }.
+	values := aCollection collect: [ :each |
+		          each type = LLVMType i1 ifTrue: [ self zext: each to: LLVMType i32 ] ifFalse: [ each ] ].
 	self
 		callVariadic: 'printf'
 		fixedParamTypes: { LLVMType ptr }
 		returnType: LLVMType i32
-		args: { LLVMValue global: name type: LLVMType ptr } , aCollection
+		args: { LLVMValue global: name type: LLVMType ptr } , values
 ]
 
 { #category : 'intrinsics' }

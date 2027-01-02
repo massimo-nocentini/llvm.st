@@ -573,6 +573,18 @@ LLVMIRBuilderTest >> testPrintLine [
 ]
 
 { #category : 'tests' }
+LLVMIRBuilderTest >> testPrintLineShowsABooleanAsANumber [
+
+	| fn |
+	fn := (LLVMModule named: 'm') defineFunction: 'show' returnType: LLVMType void paramTypes: { LLVMType i1. LLVMType i32 } do: [ :b :function |
+		      b
+			      printLine: '%d %d' with: { function argumentAt: 1. function argumentAt: 2 };
+			      retVoid ].
+	self assert: (self linesOf: fn) equals: #( 'entry:' '%zext.0 = zext i1 %p1 to i32'
+		   '%call.1 = call i32 (ptr, ...) @printf(ptr @text.dd, i32 %zext.0, i32 %p2)' 'ret void' )
+]
+
+{ #category : 'tests' }
 LLVMIRBuilderTest >> testSistaDecoderSumToAndExtensions [
 
 	| cls cm dec extDec |

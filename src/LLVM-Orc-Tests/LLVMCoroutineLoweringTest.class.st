@@ -197,7 +197,7 @@ LLVMCoroutineLoweringTest >> pointerSize [
 
 { #category : 'helpers - modules' }
 LLVMCoroutineLoweringTest >> print: aStringOrValue on: aBuilder [
-	"Emit a printf of a text or an i32."
+	"Print a text, or an i32, or an i1 as 0 or 1."
 
 	aStringOrValue isString
 		ifTrue: [ aBuilder printLine: aStringOrValue with: {  } ]
@@ -312,7 +312,7 @@ LLVMCoroutineLoweringTest >> testAsyncCoroutineRuns [
 	self defineMain: [ :b |
 		| size context call |
 		size := b load: LLVMType i32 from: (b gepI8: pointer offset: 4) align: 4.
-		self print: (b zext: (b icmp: #ugt lhs: size rhs: (LLVMValue i32: 16)) to: LLVMType i32) on: b.
+		self print: (b icmp: #ugt lhs: size rhs: (LLVMValue i32: 16)) on: b.
 		module declareFunction: 'malloc' returnType: LLVMType ptr paramTypes: { LLVMType i64 }.
 		context := b call: 'malloc' returnType: LLVMType ptr args: { b zext: size to: LLVMType i64 }.
 		call := [ :target :value |
@@ -353,9 +353,9 @@ LLVMCoroutineLoweringTest >> testAwaitSuspendVoidAndBool [
 		#( false true ) do: [ :answer |
 			handle := b call: 'asker' returnType: LLVMType ptr args: { LLVMValue i1: answer }.
 			b coroResume: handle.
-			self print: (b zext: (b coroDone: handle) to: LLVMType i32) on: b ].
+			self print: (b coroDone: handle) on: b ].
 		b coroResume: handle.
-		self print: (b zext: (b coroDone: handle) to: LLVMType i32) on: b.
+		self print: (b coroDone: handle) on: b.
 		b coroDestroy: handle ].
 	self assertOutput: 'tell ask ready 1 tell ask 0 ready 1'
 ]
@@ -527,7 +527,7 @@ LLVMCoroutineLoweringTest >> testFinalSuspendGoesOnWithAnotherCoroutine [
 		cell := function argumentAt: 1.
 		coroutine := LLVMCoroutine on: b.
 		printDone := [
-		             self print: (b zext: (b coroDone: (b load: LLVMType ptr from: cell align: 8)) to: LLVMType i32) on: b ].
+		             self print: (b coroDone: (b load: LLVMType ptr from: cell align: 8)) on: b ].
 		coroutine
 			beginAllocatingWith: 'malloc' sizeType: LLVMType i64;
 			suspend.
@@ -629,9 +629,9 @@ LLVMCoroutineLoweringTest >> testGeneratorRuns [
 		2 timesRepeat: [
 			b coroResume: handle.
 			value value ].
-		self print: (b zext: (b coroDone: handle) to: LLVMType i32) on: b.
+		self print: (b coroDone: handle) on: b.
 		b coroResume: handle.
-		self print: (b zext: (b coroDone: handle) to: LLVMType i32) on: b.
+		self print: (b coroDone: handle) on: b.
 		b coroDestroy: handle.
 		self print: 'end' on: b ].
 	"default<O2> sees the whole life of the coroutine and puts its frame on the stack of main."
@@ -647,9 +647,9 @@ LLVMCoroutineLoweringTest >> testNoopFrameRampAndSubfunction [
 		promise := coroutine promise: LLVMType ptr align: 8.
 		coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
 		b store: b coroFrame to: promise align: 8.
-		self print: (b zext: b coroIsInRamp to: LLVMType i32) on: b.
+		self print: b coroIsInRamp on: b.
 		coroutine suspend.
-		self print: (b zext: b coroIsInRamp to: LLVMType i32) on: b.
+		self print: b coroIsInRamp on: b.
 		coroutine
 			finalSuspend;
 			endFreeingWith: 'free' after: [ self print: 'cleanup' on: b ] ].
@@ -662,7 +662,7 @@ LLVMCoroutineLoweringTest >> testNoopFrameRampAndSubfunction [
 		promise := b coroPromise: handle align: 8.
 		isSame := [ :pointer |
 		          same := b icmp: #eq lhs: pointer rhs: handle.
-		          self print: (b zext: same to: LLVMType i32) on: b ].
+		          self print: same on: b ].
 		isSame value: (b load: LLVMType ptr from: promise align: 8).
 		isSame value: (b coroHandleFromPromise: promise align: 8).
 		call := [ :index |
@@ -826,7 +826,7 @@ LLVMCoroutineLoweringTest >> testRetconGeneratorRuns [
 			          returnType: pair
 			          paramTypes: types
 			          args: { buffer. LLVMValue i1: true. LLVMValue i32: 0 }.
-		self print: (b zext: (b icmp: #eq lhs: (b extractValue: answer index: 0) rhs: LLVMValue nullPtr) to: LLVMType i32) on: b ].
+		self print: (b icmp: #eq lhs: (b extractValue: answer index: 0) rhs: LLVMValue nullPtr) on: b ].
 	"With small pointers the frame can fit into the buffer, and only the alloca is allocated."
 	self
 		assertOutput: (self pointerSize = 8
@@ -931,9 +931,9 @@ LLVMCoroutineLoweringTest >> testUnwindingEndMarksTheCoroutineDone [
 		b
 			condBr: (function argumentAt: 1) then: unwind else: normal;
 			positionAtEnd: unwind.
-		self print: (b zext: (b coroDone: coroutine handle) to: LLVMType i32) on: b.
+		self print: (b coroDone: coroutine handle) on: b.
 		b coroEnd: coroutine handle unwind: true.
-		self print: (b zext: (b coroDone: coroutine handle) to: LLVMType i32) on: b.
+		self print: (b coroDone: coroutine handle) on: b.
 		module declareFunction: 'exit' returnType: LLVMType void paramTypes: { LLVMType i32 }.
 		b
 			call: 'exit' returnType: LLVMType void args: { LLVMValue i32: 0 };
