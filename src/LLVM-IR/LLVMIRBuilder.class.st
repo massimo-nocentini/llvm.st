@@ -536,6 +536,41 @@ LLVMIRBuilder >> coroIdAlign: alignInteger promise: allocaOrNil function: functi
 		  name: 'id'
 ]
 
+{ #category : 'coroutines - async' }
+LLVMIRBuilder >> coroIdAsync: contextValue align: alignInteger functionPointer: aGlobal size: bytesInteger [
+	"Emit `@llvm.coro.id.async`, which makes the current function, a void one, an async coroutine, and answer its token.
+	contextValue is the argument with the async context. Its first bytesInteger bytes belong to the program, and the frame
+	comes behind them. aGlobal is from LLVMModule>>addAsyncFunctionPointerNamed:for:contextSize:."
+
+	| name index id |
+	name := 'llvm.coro.id.async'.
+	self
+		coroCheckPointer: contextValue for: name;
+		coroCheckAlign: alignInteger orZero: false;
+		coroCheckNoOther: 'llvm.coro.id'.
+	index := self currentFunction arguments indexOf: contextValue.
+	index = 0 ifTrue: [
+		self error: 'The async context must be an argument of function ' , self currentFunction name , ', got ' , contextValue typedOperand ].
+	(bytesInteger isInteger and: [ bytesInteger >= 0 ]) ifFalse: [
+		self error: 'The size of the async context must be 0 or more, got ' , bytesInteger printString ].
+	(self currentModule definesAsyncFunctionPointer: aGlobal) ifFalse: [
+		self error: 'The function pointer ' , aGlobal typedOperand , ' must come from addAsyncFunctionPointerNamed:for:contextSize:' ].
+	self currentFunction returnType isVoid ifFalse: [
+		self error: 'Function ' , self currentFunction name , ' must return void, and not ' , self currentFunction returnType irString ].
+	id := self
+		      callIntrinsic: name
+		      returnType: LLVMType token
+		      paramTypes: { LLVMType i32. LLVMType i32. LLVMType i32. LLVMType ptr }
+		      args: {
+				      (LLVMValue i32: bytesInteger).
+				      (LLVMValue i32: alignInteger).
+				      (LLVMValue i32: index - 1).
+				      aGlobal }
+		      name: 'id'.
+	self currentFunction addAttribute: 'presplitcoroutine'.
+	^ id
+]
+
 { #category : 'coroutines - returned continuation' }
 LLVMIRBuilder >> coroIdRetcon: bufferValue align: alignInteger prototype: prototypeNameOrValue allocator: allocatorNameOrValue deallocator: deallocatorNameOrValue size: bytesInteger [
 	"Emit `@llvm.coro.id.retcon`, which makes the current function a returned-continuation coroutine, and answer its token.

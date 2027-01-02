@@ -30,6 +30,20 @@ LLVMCoroutineIntrinsicsTest >> assertLast: aLine [
 ]
 
 { #category : 'helpers' }
+LLVMCoroutineIntrinsicsTest >> beginAsyncFunctionReturning: aType [
+	"A new function aType @co(i32 %n, ptr %context) with swiftcc, and its function pointer."
+
+	function := module
+		            defineFunction: 'co'
+		            returnType: aType
+		            paramTypes: { LLVMType i32. LLVMType ptr }
+		            paramNames: #( 'n' 'context' ).
+	function callingConv: 'swiftcc'.
+	builder positionAtEnd: (function appendBlock: 'entry').
+	^ module addAsyncFunctionPointerNamed: 'co.pointer' for: function contextSize: 16
+]
+
+{ #category : 'helpers' }
 LLVMCoroutineIntrinsicsTest >> beginRetconFunctionReturning: aType prototype: prototypeType parameters: types [
 	"A new function aType @r(ptr %buffer, i32 %n), its continuation prototype, an allocator and a deallocator."
 
@@ -308,6 +322,32 @@ LLVMCoroutineIntrinsicsTest >> testCoroFreeAndDead [
 	self should: [ builder coroFree: handle frame: handle ] refuseWith: 'llvm.coro.free needs the token of llvm.coro.id'.
 	self should: [ builder coroFree: id frame: id ] refuseWith: 'llvm.coro.free needs a ptr'.
 	self should: [ builder coroDead: nil ] refuseWith: 'llvm.coro.dead needs a ptr, got nil'
+]
+
+{ #category : 'tests - async' }
+LLVMCoroutineIntrinsicsTest >> testCoroIdAsync [
+
+	| pointer context |
+	pointer := self beginAsyncFunctionReturning: LLVMType void.
+	context := function argumentAt: 2.
+	self
+		should: [ builder coroIdAsync: (function argumentAt: 1) align: 16 functionPointer: pointer size: 16 ]
+		refuseWith: 'llvm.coro.id.async needs a ptr, got i32 %n';
+		should: [ builder coroIdAsync: LLVMValue nullPtr align: 16 functionPointer: pointer size: 16 ]
+		refuseWith: 'context must be an argument of function co, got ptr null';
+		should: [ builder coroIdAsync: context align: 3 functionPointer: pointer size: 16 ] refuseWith: 'alignment must be a power of two, got 3';
+		should: [ builder coroIdAsync: context align: 16 functionPointer: (LLVMValue global: 'co' type: LLVMType ptr) size: 16 ]
+		refuseWith: 'addAsyncFunctionPointerNamed:for:contextSize:';
+		should: [ builder coroIdAsync: context align: 16 functionPointer: pointer size: -1 ] refuseWith: 'size of the async context must be 0 or more, got -1'.
+	self assert: (builder coroIdAsync: context align: 16 functionPointer: pointer size: 16) type equals: LLVMType token.
+	self assertLast: '%id.0 = call token @llvm.coro.id.async(i32 16, i32 16, i32 1, ptr @co.pointer)'.
+	self assertDeclared: 'declare token @llvm.coro.id.async(i32, i32, i32, ptr)'.
+	self assert: (function hasAttribute: 'presplitcoroutine').
+	self should: [ builder coroIdAsync: context align: 16 functionPointer: pointer size: 16 ] refuseWith: 'already has a llvm.coro.id'.
+	pointer := self beginAsyncFunctionReturning: LLVMType i32.
+	self
+		should: [ builder coroIdAsync: (function argumentAt: 2) align: 16 functionPointer: pointer size: 16 ]
+		refuseWith: 'Function co must return void, and not i32'
 ]
 
 { #category : 'tests - switched-resume' }
