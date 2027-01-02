@@ -81,6 +81,46 @@ LLVMVMGenericDispatchTest >> findSendPcOfSelector: aSelector inMethod: aCompiled
 ]
 
 { #category : 'helpers' }
+LLVMVMGenericDispatchTest >> newStaleDispatchEntry [
+
+	| host |
+	host := self newTempClassNamed: #LLVMGDStaleHost superclass: Object slots: #(  ).
+	self trackGeneric: #staleEval: on: host.
+	LLVMGenericDispatch
+		for: #staleEval:
+		on: host
+		whenExact: { host. SmallInteger }
+		compile: 'staleEval: x ^ x + 3'.
+	^ LLVMGenericDispatch entryFor: #staleEval: on: host
+]
+
+{ #category : 'helpers' }
+LLVMVMGenericDispatchTest >> newStubDispatchEngineClass [
+	"An engine without plugin, that logs what it gets and can run a block while a dispatcher is built or installed"
+
+	| stubEngineClass |
+	stubEngineClass := self
+		                   newTempClassNamed: #LLVMGDStaleEngine
+		                   superclass: LLVMOrcEngine
+		                   slots: #( #log #whileBuilding #whileInstalling ).
+	stubEngineClass
+		compile: 'log ^ log ifNil: [ log := OrderedCollection new ]';
+		compile: 'whileBuilding: aBlock whileBuilding := aBlock';
+		compile: 'whileInstalling: aBlock whileInstalling := aBlock';
+		compile: 'isGenericDispatcherSupported ^ true';
+		compile: 'isEnabled ^ true';
+		compile: 'vmLayout
+	whileBuilding value.
+	^ LLVMTargetLayout defaultOffline';
+		compile: 'installGenericDispatcherId: id epoch: epoch ir: ir symbol: symbol optLevel: optLevel
+	whileInstalling value.
+	^ #unit';
+		compile: 'retireCodeUnit: aUnit self log add: #retired -> aUnit';
+		compile: 'uninstallGenericDispatcherId: id self log add: #uninstalled -> id'.
+	^ stubEngineClass
+]
+
+{ #category : 'helpers' }
 LLVMVMGenericDispatchTest >> newTempClassNamed: aSymbol superclass: aSuperclass slots: aSlotNamesArray [
 
 	| cls |
@@ -905,36 +945,13 @@ LLVMVMGenericDispatchTest >> testMovingGCStressAndZeroStubFrameWhenVMPrimitivePr
 LLVMVMGenericDispatchTest >> testStaleNativeDispatcherRetiresOnlyItsOwnUnit [
 	"When the rules change while a dispatcher is compiled, its code is useless. Retire that code, but do not uninstall the dispatcher id, which can have newer code by then."
 
-	| host stubEngineClass entry |
-	host := self newTempClassNamed: #LLVMGDStaleHost superclass: Object slots: #(  ).
-	stubEngineClass := self
-		                   newTempClassNamed: #LLVMGDStaleEngine
-		                   superclass: LLVMOrcEngine
-		                   slots: #( #log #whileInstalling ).
-	stubEngineClass
-		compile: 'log ^ log';
-		compile: 'log: aCollection whileInstalling: aBlock log := aCollection. whileInstalling := aBlock';
-		compile: 'isGenericDispatcherSupported ^ true';
-		compile: 'isEnabled ^ true';
-		compile: 'vmLayout ^ LLVMTargetLayout defaultOffline';
-		compile: 'installGenericDispatcherId: id epoch: epoch ir: ir symbol: symbol optLevel: optLevel
-	whileInstalling value.
-	^ #unit';
-		compile: 'retireCodeUnit: aUnit log add: #retired -> aUnit';
-		compile: 'uninstallGenericDispatcherId: id log add: #uninstalled -> id'.
-	self trackGeneric: #staleEval: on: host.
-	LLVMGenericDispatch
-		for: #staleEval:
-		on: host
-		whenExact: { host. SmallInteger }
-		compile: 'staleEval: x ^ x + 3'.
-	entry := LLVMGenericDispatch entryFor: #staleEval: on: host.
+	| stubEngineClass entry |
+	stubEngineClass := self newStubDispatchEngineClass.
+	entry := self newStaleDispatchEntry.
 	#( false true ) do: [ :isAsync |
 		| stubEngine |
 		stubEngine := stubEngineClass new.
-		stubEngine
-			log: OrderedCollection new
-			whileInstalling: [ entry rebuildDescriptorAndBumpEpoch: false ].
+		stubEngine whileInstalling: [ entry rebuildDescriptorAndBumpEpoch: false ].
 		entry engine: stubEngine.
 		self
 			assert: (entry compileNativeDispatcherOptLevel: 2 async: isAsync)
@@ -1958,4 +1975,24 @@ LLVMVMGenericDispatchTest >> testTraitUserWithoutTheTraitIsNotInTheBitset [
 	self assert: (hasBit value: user).
 	self assert: (hasBit value: sub).
 	self deny: (hasBit value: other)
+]
+
+{ #category : 'tests - regressions' }
+LLVMVMGenericDispatchTest >> testStaleNativeDispatcherIsNotInstalled [
+	"When the rules change before the install, the code for the old rules must not reach the VM"
+
+	| stubEngine entry installs |
+	stubEngine := self newStubDispatchEngineClass new.
+	entry := self newStaleDispatchEntry.
+	installs := 0.
+	stubEngine
+		whileBuilding: [ entry rebuildDescriptorAndBumpEpoch: false ];
+		whileInstalling: [ installs := installs + 1 ].
+	entry engine: stubEngine.
+	self deny: (entry compileNativeDispatcherOptLevel: 2 async: false).
+	self assert: installs equals: 0.
+
+	stubEngine whileBuilding: nil.
+	self assert: (entry compileNativeDispatcherOptLevel: 2 async: false).
+	self assert: installs equals: 1
 ]
