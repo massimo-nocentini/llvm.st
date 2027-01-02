@@ -19,6 +19,15 @@ LLVMCoroutinePictureTest >> canvasOf: lines [
 ]
 
 { #category : 'helpers' }
+LLVMCoroutinePictureTest >> collectFonts [
+	"A font is an ephemeron key of a cache, so it takes a second round after its finalization."
+
+	3 timesRepeat: [
+		Smalltalk garbageCollect.
+		50 milliSeconds wait ]
+]
+
+{ #category : 'helpers' }
 LLVMCoroutinePictureTest >> ifCairo: aBlock [
 
 	^ aBlock on: Error do: [ :error |
@@ -174,6 +183,22 @@ LLVMCoroutinePictureTest >> testEventsHaveTheColourOfTheirLane [
 	self assert: colors third saturation > 0.5.
 	self deny: colors second equals: colors third.
 	self assert: colors fourth equals: colors second
+]
+
+{ #category : 'tests - picture' }
+LLVMCoroutinePictureTest >> testFontsSurviveThePicture [
+	"cairo knows a font by the address of its face. When a font is collected and the next picture makes a new one at the same
+	address, cairo draws single letters with the old font."
+
+	| before fonts |
+	self collectFonts.
+	before := CairoScaledFont allInstances.
+	self canvasOf: #( 'main: a' ).
+	fonts := WeakArray withAll: (CairoScaledFont allInstances copyWithoutAll: before).
+	self collectFonts.
+	self
+		assert: (fonts noneSatisfy: [ :each | each isNil ])
+		description: (fonts count: [ :each | each isNil ]) asString , ' fonts were collected'
 ]
 
 { #category : 'tests - inspector' }

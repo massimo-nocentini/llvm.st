@@ -18,10 +18,37 @@ Class {
 		'title',
 		'events'
 	],
+	#classInstVars : [
+		'fonts'
+	],
 	#category : 'LLVM-Spec-UI',
 	#package : 'LLVM-Spec',
 	#tag : 'UI'
 }
+
+{ #category : 'fonts' }
+LLVMCoroutinePicture class >> boldFontOfSize: aNumber [
+
+	^ self fontOfSize: aNumber emphasis: TextEmphasis bold emphasisCode
+]
+
+{ #category : 'fonts' }
+LLVMCoroutinePicture class >> fontOfSize: aNumber [
+
+	^ self fontOfSize: aNumber emphasis: TextEmphasis normal emphasisCode
+]
+
+{ #category : 'fonts' }
+LLVMCoroutinePicture class >> fontOfSize: aNumber emphasis: aCode [
+	"The font of Roassal, kept forever: cairo finds the glyphs of a font by the address of its face. If a font is collected, a
+	new one can get the same address, and then cairo draws some of its letters with the old font."
+
+	| family |
+	family := RSLabel new fontName.
+	^ (fonts ifNil: [ fonts := Dictionary new ])
+		  at: { family. aNumber. aCode }
+		  ifAbsentPut: [ (LogicalFont familyName: family pointSize: aNumber) emphasized: aCode ]
+]
 
 { #category : 'colors' }
 LLVMCoroutinePicture class >> laneColors [
@@ -89,8 +116,8 @@ LLVMCoroutinePicture >> canvas [
 	"The canvas has the size of the picture and shows it from its top left corner."
 
 	| names labels columns boxes canvas |
-	names := self lanes collect: [ :each | (self text: each model: each) bold ].
-	labels := events collect: [ :each | self text: each value model: each ].
+	names := self lanes collect: [ :each | self text: each model: each font: (self class boldFontOfSize: 13) ].
+	labels := events collect: [ :each | self text: each value model: each font: (self class fontOfSize: 13) ].
 	columns := self columnsFor: names and: labels.
 	self place: names and: labels in: columns.
 	boxes := labels collect: [ :each | self boxAround: each in: (columns at: each model key) ].
@@ -248,11 +275,11 @@ LLVMCoroutinePicture >> setText: aText title: aString [
 ]
 
 { #category : 'private' }
-LLVMCoroutinePicture >> text: aString model: anObject [
+LLVMCoroutinePicture >> text: aString model: anObject font: aFont [
 
 	^ RSLabel new
+		  font: aFont;
 		  text: aString;
-		  fontSize: 13;
 		  color: self ink;
 		  model: anObject;
 		  yourself
@@ -269,11 +296,8 @@ LLVMCoroutinePicture >> titles [
 	"The title and how to read the picture."
 
 	| titleLabel note |
-	titleLabel := (self text: title model: nil)
-		              fontSize: 18;
-		              bold;
-		              yourself.
-	note := (self text: self explanation model: nil)
+	titleLabel := self text: title model: nil font: (self class boldFontOfSize: 18).
+	note := (self text: self explanation model: nil font: (self class fontOfSize: 13))
 		        color: self quietInk;
 		        yourself.
 	titleLabel translateTopLeftTo: 0 @ ((self rowOf: -2) - 16).
