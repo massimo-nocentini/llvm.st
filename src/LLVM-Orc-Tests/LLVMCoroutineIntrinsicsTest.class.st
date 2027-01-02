@@ -131,6 +131,17 @@ LLVMCoroutineIntrinsicsTest >> testCoroBeginIsTheOnlyOne [
 	self should: [ builder coroBegin: LLVMValue noneToken memory: nil ] refuseWith: 'needs the token of llvm.coro.id or'
 ]
 
+{ #category : 'tests - switched-resume' }
+LLVMCoroutineIntrinsicsTest >> testCoroBeginWithACustomAbi [
+
+	id := builder coroIdAlign: 0 promise: nil.
+	self should: [ builder coroBegin: id memory: nil customAbi: -1 ] refuseWith: 'number of a custom ABI must be 0 or more, got -1'.
+	self assert: (builder coroBegin: id memory: (function argumentAt: 1) customAbi: 1) type equals: LLVMType ptr.
+	self assertLast: '%hdl.1 = call ptr @llvm.coro.begin.custom.abi(token %id.0, ptr %a, i32 1)'.
+	self assertDeclared: 'declare ptr @llvm.coro.begin.custom.abi(token, ptr, i32)'.
+	self should: [ builder coroBegin: id memory: nil ] refuseWith: 'already has a llvm.coro.begin'
+]
+
 { #category : 'tests - handles' }
 LLVMCoroutineIntrinsicsTest >> testCoroDoneAndPromise [
 

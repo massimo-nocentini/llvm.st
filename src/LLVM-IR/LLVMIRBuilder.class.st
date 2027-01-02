@@ -153,19 +153,40 @@ LLVMIRBuilder >> coroBegin: idToken memory: pointerOrNil [
 	"Emit `@llvm.coro.begin` and answer the handle of the coroutine, which is the address of its frame. The memory must have
 	the size coroSize: and the alignment coroAlign:. Returned-continuation and async coroutines ignore it: give nil."
 
-	self
-		coroCheckToken: idToken from: #( 'llvm.coro.id' 'llvm.coro.id.retcon' 'llvm.coro.id.retcon.once' 'llvm.coro.id.async' ) for: 'llvm.coro.begin';
-		coroCheckNoOther: 'llvm.coro.begin'.
-	pointerOrNil ifNotNil: [ self coroCheckPointer: pointerOrNil for: 'llvm.coro.begin' ].
+	^ self coroBegin: idToken memory: pointerOrNil intrinsic: 'llvm.coro.begin' extraTypes: {  } extraArgs: {  }
+]
+
+{ #category : 'coroutines - switched-resume' }
+LLVMIRBuilder >> coroBegin: idToken memory: pointerOrNil customAbi: anInteger [
+	"Emit `@llvm.coro.begin.custom.abi`, for a CoroSplit pass that an LLVM plugin makes with a list of custom ABIs;
+	anInteger is the position in that list, from 0. The opt and the clang of LLVM have no such list and crash on it."
+
+	(anInteger isInteger and: [ anInteger >= 0 ]) ifFalse: [
+		self error: 'The number of a custom ABI must be 0 or more, got ' , anInteger printString ].
 	^ self
-		  callIntrinsic: 'llvm.coro.begin'
+		  coroBegin: idToken
+		  memory: pointerOrNil
+		  intrinsic: 'llvm.coro.begin.custom.abi'
+		  extraTypes: { LLVMType i32 }
+		  extraArgs: { (LLVMValue i32: anInteger) }
+]
+
+{ #category : 'private - coroutines' }
+LLVMIRBuilder >> coroBegin: idToken memory: pointerOrNil intrinsic: aName extraTypes: types extraArgs: args [
+
+	self
+		coroCheckToken: idToken from: #( 'llvm.coro.id' 'llvm.coro.id.retcon' 'llvm.coro.id.retcon.once' 'llvm.coro.id.async' ) for: aName;
+		coroCheckNoOther: 'llvm.coro.begin'.
+	pointerOrNil ifNotNil: [ self coroCheckPointer: pointerOrNil for: aName ].
+	^ self
+		  callIntrinsic: aName
 		  returnType: LLVMType ptr
 		  paramTypes: {
 				  LLVMType token.
-				  LLVMType ptr }
+				  LLVMType ptr } , types
 		  args: {
 				  idToken.
-				  (pointerOrNil ifNil: [ LLVMValue nullPtr ]) }
+				  (pointerOrNil ifNil: [ LLVMValue nullPtr ]) } , args
 		  name: 'hdl'
 ]
 
