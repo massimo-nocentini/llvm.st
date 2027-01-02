@@ -1,6 +1,6 @@
 Class {
 	#name : 'LLVMCoroutinePictureTest',
-	#superclass : 'TestCase',
+	#superclass : 'LLVMCoroutineDrawingTest',
 	#category : 'LLVM-Spec-Tests',
 	#package : 'LLVM-Spec-Tests'
 }
@@ -26,15 +26,6 @@ LLVMCoroutinePictureTest >> collectFonts [
 	3 timesRepeat: [
 		Smalltalk garbageCollect.
 		50 milliSeconds wait ]
-]
-
-{ #category : 'helpers' }
-LLVMCoroutinePictureTest >> directoryDo: aBlock [
-
-	| directory |
-	directory := FileLocator temp asFileReference / ('llvm_pictures_' , UUID new asString36).
-	directory createDirectory.
-	[ aBlock value: directory ] ensure: [ directory ensureDeleteAll ]
 ]
 
 { #category : 'helpers' }
@@ -102,20 +93,6 @@ LLVMCoroutinePictureTest >> numbersProgram [
 LLVMCoroutinePictureTest >> pictureOf: lines [
 
 	^ LLVMCoroutinePicture of: (String lf join: lines) title: 'test'
-]
-
-{ #category : 'helpers' }
-LLVMCoroutinePictureTest >> skipWithoutCairo [
-
-	(self pictureOf: #(  )) missingLibraryText ifNotNil: [ self skip: 'Cairo is not available' ]
-]
-
-{ #category : 'helpers' }
-LLVMCoroutinePictureTest >> skipWithoutTools [
-
-	| toolchain |
-	toolchain := LLVMToolchain new.
-	[ toolchain missingToolsToRun ifNotNil: [ :text | self skip: text ] ] ensure: [ toolchain release ]
 ]
 
 { #category : 'tests - picture' }

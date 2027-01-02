@@ -3,7 +3,7 @@ I verify what `LLVMCoroutineGallery` writes, and that the gallery in the reposit
 "
 Class {
 	#name : 'LLVMCoroutineGalleryTest',
-	#superclass : 'TestCase',
+	#superclass : 'LLVMCoroutineDrawingTest',
 	#category : 'LLVM-Spec-Tests',
 	#package : 'LLVM-Spec-Tests'
 }
@@ -36,6 +36,30 @@ LLVMCoroutineGalleryTest >> testTextOfAPattern [
 		self
 			assert: (parts at: i) lines asArray
 			equals: #( 'smalltalk' ) , (LLVMCoroutinePatterns class >> selector) sourceCode trimRight lines ]
+]
+
+{ #category : 'tests - files' }
+LLVMCoroutineGalleryTest >> testUpdateInADirectory [
+	"The file is UTF-8, and nothing of a longer one stays."
+
+	self
+		skipWithoutTools;
+		skipWithoutCairo.
+	self directoryDo: [ :directory |
+		| file text |
+		file := directory / 'gallery.md'.
+		text := String lf join: {
+				        ('Caf' , 233 asCharacter asString).
+				        '<!-- patterns -->'.
+				        (String new: 200000 withAll: $x).
+				        '<!-- end of patterns -->'.
+				        'end' }.
+		file writeStreamDo: [ :stream | stream nextPutAll: text ].
+		LLVMCoroutineGallery new updateIn: directory.
+		self assert: file contents equals: (LLVMCoroutineGallery new updated: text).
+		self
+			assert: ((directory / 'images') files collect: [ :each | each basename ]) asArray sort
+			equals: (LLVMCoroutineGallery new patterns collect: [ :each | 'coroutine-' , each , '.png' ]) asArray sort ]
 ]
 
 { #category : 'tests - text' }

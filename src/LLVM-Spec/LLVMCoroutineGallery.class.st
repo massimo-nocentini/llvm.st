@@ -83,6 +83,19 @@ LLVMCoroutineGallery >> textOf: aPattern [
 ]
 
 { #category : 'writing' }
+LLVMCoroutineGallery >> updateIn: aDirectory [
+	"Write gallery.md again, and the pictures into the directory images. The pictures need the library cairo and the tools of
+	LLVMToolchain."
+
+	| file text |
+	file := aDirectory / 'gallery.md'.
+	text := self updated: file contents.
+	file ensureDelete.
+	file writeStreamDo: [ :stream | stream nextPutAll: text ].
+	LLVMCoroutinePicture exportAllTo: (aDirectory / 'images') ensureCreateDirectory
+]
+
+{ #category : 'writing' }
 LLVMCoroutineGallery >> updated: aString [
 	"The text of docs/gallery.md with all patterns and their helpers between the two marks."
 
