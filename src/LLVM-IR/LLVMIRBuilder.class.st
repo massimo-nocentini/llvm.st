@@ -395,6 +395,38 @@ LLVMIRBuilder >> coroCheckPointer: aValue for: aName [
 ]
 
 { #category : 'private - coroutines' }
+LLVMIRBuilder >> coroCheckRetconAllocator: aGlobal [
+
+	| type |
+	type := self coroTypeOfFunction: aGlobal.
+	(type isNil or: [ type returnType isPointer and: [ type paramTypes size = 1 and: [ type paramTypes first isInteger ] ] ]) ifFalse: [
+		self error: 'The allocator ' , aGlobal irOperand , ' must be a function ptr (integer), and not ' , type irString ]
+]
+
+{ #category : 'private - coroutines' }
+LLVMIRBuilder >> coroCheckRetconPrototype: aGlobal returning: aTypeOrNil [
+	"Without a type any result is right: the continuation of retcon.once returns the final results."
+
+	| type |
+	type := self coroTypeOfFunction: aGlobal.
+	type ifNil: [ ^ self ].
+	(aTypeOrNil isNil or: [ type returnType = aTypeOrNil ]) ifFalse: [
+		self error: 'The prototype ' , aGlobal irOperand , ' must return ' , aTypeOrNil irString , ', as the coroutine does, and not '
+			, type returnType irString ].
+	(type paramTypes size >= 2 and: [ type paramTypes first isPointer and: [ type paramTypes second isInteger ] ]) ifFalse: [
+		self error: 'The prototype ' , aGlobal irOperand , ' must take a ptr and an integer first' ]
+]
+
+{ #category : 'private - coroutines' }
+LLVMIRBuilder >> coroCheckRetconResults [
+
+	| results |
+	results := self currentFunction returnType.
+	(results isPointer or: [ results isStruct and: [ results fieldTypes isNotEmpty and: [ results fieldTypes first isPointer ] ] ]) ifFalse: [
+		self error: 'Function ' , self currentFunction name , ' must return a ptr, or a struct that starts with one, and not ' , results irString ]
+]
+
+{ #category : 'private - coroutines' }
 LLVMIRBuilder >> coroCheckTailCall: aGlobal args: args resumedWith: types for: aName [
 	"CoroSplit makes a musttail call of it, in the coroutine and in the functions that continue it. Except with the two
 	conventions made for this, the parameters must be the same, unless LLVM can inline the callee from this module."
@@ -730,36 +762,24 @@ LLVMIRBuilder >> coroIdRetcon: bufferValue align: alignInteger prototype: protot
 		  allocator: allocatorNameOrValue
 		  deallocator: deallocatorNameOrValue
 		  size: bytesInteger
-		  check: [ :function :type |
-			  type returnType = self currentFunction returnType ifFalse: [
-				  self error: 'The prototype ' , function irOperand , ' must return ' , self currentFunction returnType irString
-					  , ', as the coroutine does, and not ' , type returnType irString ] ]
+		  continuationReturning: self currentFunction returnType
 ]
 
 { #category : 'private - coroutines' }
-LLVMIRBuilder >> coroIdRetcon: aName buffer: bufferValue align: alignInteger prototype: prototypeNameOrValue allocator: allocatorNameOrValue deallocator: deallocatorNameOrValue size: bytesInteger check: aBlock [
+LLVMIRBuilder >> coroIdRetcon: aName buffer: bufferValue align: alignInteger prototype: prototypeNameOrValue allocator: allocatorNameOrValue deallocator: deallocatorNameOrValue size: bytesInteger continuationReturning: aTypeOrNil [
 
-	| prototype prototypeType allocator allocatorType deallocator results id |
+	| prototype allocator deallocator id |
 	(bytesInteger isInteger and: [ bytesInteger >= 4 ]) ifFalse: [
 		self error: 'The buffer must have at least the size of a pointer, got ' , bytesInteger printString ].
 	self
 		coroCheckAlign: alignInteger orZero: false;
 		coroCheckPointer: bufferValue for: aName;
-		coroCheckNoOther: 'llvm.coro.id'.
-	results := self currentFunction returnType.
-	(results isPointer or: [ results isStruct and: [ results fieldTypes isNotEmpty and: [ results fieldTypes first isPointer ] ] ]) ifFalse: [
-		self error: 'Function ' , self currentFunction name , ' must return a ptr, or a struct that starts with one, and not ' , results irString ].
+		coroCheckNoOther: 'llvm.coro.id';
+		coroCheckRetconResults.
 	prototype := self coroFunction: prototypeNameOrValue for: aName.
-	prototypeType := self coroTypeOfFunction: prototype.
-	prototypeType ifNotNil: [
-		aBlock value: prototype value: prototypeType.
-		(prototypeType paramTypes size >= 2 and: [ prototypeType paramTypes first isPointer and: [ prototypeType paramTypes second isInteger ] ]) ifFalse: [
-			self error: 'The prototype ' , prototype irOperand , ' must take a ptr and an integer first' ] ].
+	self coroCheckRetconPrototype: prototype returning: aTypeOrNil.
 	allocator := self coroFunction: allocatorNameOrValue for: aName.
-	allocatorType := self coroTypeOfFunction: allocator.
-	(allocatorType isNil or: [
-		 allocatorType returnType isPointer and: [ allocatorType paramTypes size = 1 and: [ allocatorType paramTypes first isInteger ] ] ]) ifFalse: [
-		self error: 'The allocator ' , allocator irOperand , ' must be a function ptr (integer), and not ' , allocatorType irString ].
+	self coroCheckRetconAllocator: allocator.
 	deallocator := self
 		               coroFunction: deallocatorNameOrValue
 		               type: (LLVMType functionReturning: LLVMType void params: { LLVMType ptr })
@@ -777,7 +797,7 @@ LLVMIRBuilder >> coroIdRetcon: aName buffer: bufferValue align: alignInteger pro
 		      name: 'id'.
 	self currentFunction
 		addAttribute: 'presplitcoroutine';
-		coroutinePrototype: prototypeType.
+		coroutinePrototype: (self coroTypeOfFunction: prototype).
 	^ id
 ]
 
@@ -796,7 +816,7 @@ LLVMIRBuilder >> coroIdRetconOnce: bufferValue align: alignInteger prototype: pr
 		  allocator: allocatorNameOrValue
 		  deallocator: deallocatorNameOrValue
 		  size: bytesInteger
-		  check: [ :function :type |  ]
+		  continuationReturning: nil
 ]
 
 { #category : 'coroutines - switched-resume' }
