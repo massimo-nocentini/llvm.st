@@ -652,9 +652,7 @@ LLVMUFFIStubCompiler >> emitFollowPtrOopAndLoadHeader: ptrOopVal prefix: pref [
 		        returnType: LLVMType i64
 		        args: { ptrOopVal }
 		        name: pref , '_fo'.
-	fIsPtr := builder
-		          and: (builder icmp: #eq lhs: (builder and: fOop and: (LLVMValue i64: 7)) rhs: (LLVMValue i64: 0))
-		          and: (builder icmp: #ne lhs: fOop rhs: (LLVMValue i64: 0)).
+	fIsPtr := self emitIsHeapPointer: fOop.
 	builder condBrLikely: fIsPtr trueBlock: fwdHdrBlk falseBlock: bailPc0Block.
 
 	builder positionAtEnd: fwdHdrBlk.
@@ -719,13 +717,19 @@ LLVMUFFIStubCompiler >> emitIndirectCCallTo: cFnPtr args: argValues paramSpecs: 
 ]
 
 { #category : 'private - lowering' }
+LLVMUFFIStubCompiler >> emitIsHeapPointer: oopVal [
+	"Answer the i1 that is true when oopVal has no tag bits and is not 0, thus the object header can be read"
+
+	^ builder
+		  and: (builder icmp: #eq lhs: (builder and: oopVal and: (LLVMValue i64: 7)) rhs: (LLVMValue i64: 0))
+		  and: (builder icmp: #ne lhs: oopVal rhs: (LLVMValue i64: 0))
+]
+
+{ #category : 'private - lowering' }
 LLVMUFFIStubCompiler >> emitLoadFixedPointerSlot: zeroBasedSlot fromObjectOop: objOopVal prefix: pref [
 
-	| tag isPtr okObjBlk loadSlotBlk pair rPtr hdr64 fmt fmtOk1 fmtOk3 fmtOk ns nsOk cond |
-	tag := builder and: objOopVal and: (LLVMValue i64: 7).
-	isPtr := builder
-		         and: (builder icmp: #eq lhs: tag rhs: (LLVMValue i64: 0))
-		         and: (builder icmp: #ne lhs: objOopVal rhs: (LLVMValue i64: 0)).
+	| isPtr okObjBlk loadSlotBlk pair rPtr hdr64 fmt fmtOk1 fmtOk3 fmtOk ns nsOk cond |
+	isPtr := self emitIsHeapPointer: objOopVal.
 	okObjBlk := function appendBlock: pref , '_hdr'.
 	loadSlotBlk := function appendBlock: pref , '_ld'.
 	builder condBrLikely: isPtr trueBlock: okObjBlk falseBlock: bailPc0Block.
@@ -804,9 +808,7 @@ LLVMUFFIStubCompiler >> emitLoadSourceValue: srcSpec index: idx numMethodArgs: n
 LLVMUFFIStubCompiler >> emitLoadValidatedAddressFromExternalAddressOop: eaOopVal classIndex: eaClassIdx prefix: pref requireNonNull: nonNullBool nextBlock: nextBlk [
 
 	| isPtr hdrBlk loadBlk eaPtr hdr64 ci fmt ns ok addr cond |
-	isPtr := builder
-		         and: (builder icmp: #eq lhs: (builder and: eaOopVal and: (LLVMValue i64: 7)) rhs: (LLVMValue i64: 0))
-		         and: (builder icmp: #ne lhs: eaOopVal rhs: (LLVMValue i64: 0)).
+	isPtr := self emitIsHeapPointer: eaOopVal.
 	hdrBlk := function appendBlock: pref , '_hdr'.
 	loadBlk := function appendBlock: pref , '_ld'.
 	builder condBrLikely: isPtr trueBlock: hdrBlk falseBlock: bailPc0Block.
@@ -865,9 +867,7 @@ LLVMUFFIStubCompiler >> emitLoadValidatedFunctionPointerFromSpec: spec FailureBl
 		         load: LLVMType i64
 		         from: (builder gepI8: mPtr offset: 16 + ((efLitIdx - 1) * 8))
 		         align: 8.
-	isPtr := builder
-		         and: (builder icmp: #eq lhs: (builder and: efOop and: (LLVMValue i64: 7)) rhs: (LLVMValue i64: 0))
-		         and: (builder icmp: #ne lhs: efOop rhs: (LLVMValue i64: 0)).
+	isPtr := self emitIsHeapPointer: efOop.
 	efHdrBlk := function appendBlock: 'ef_hdr'.
 	efSlotsBlk := function appendBlock: 'ef_slots'.
 	builder condBrLikely: isPtr trueBlock: efHdrBlk falseBlock: failBlk.
@@ -961,9 +961,7 @@ LLVMUFFIStubCompiler >> emitUnboxFFICallbackFrom: objPtr classIndex: ci format: 
 				         and: (builder icmp: #ne lhs: cbBlk rhs: vmNil))
 		        and: (builder
 				         and: (builder icmp: #ne lhs: cbBack rhs: vmNil)
-				         and: (builder
-						          and: (builder icmp: #eq lhs: (builder and: cbBack and: (LLVMValue i64: 7)) rhs: (LLVMValue i64: 0))
-						          and: (builder icmp: #ne lhs: cbBack rhs: (LLVMValue i64: 0)))).
+				         and: (self emitIsHeapPointer: cbBack)).
 	builder condBrLikely: cbOk trueBlock: cbHdrBlk falseBlock: bailPc0Block.
 
 	builder positionAtEnd: cbHdrBlk.
@@ -1118,9 +1116,7 @@ LLVMUFFIStubCompiler >> emitUnboxPinnedOopPayload: oopVal index: idx [
 	"Fast path for PointerUtils oopForObjectForcePinInMemory: anObject -> oop + 8 when already pinned and non-forwarded (bails to pc = 0 on first unpinned call so Pharo pins it once)."
 
 	| isPtr hdrBlk pinBlk pair objPtr hdr64 ci isPinned |
-	isPtr := builder
-		         and: (builder icmp: #eq lhs: (builder and: oopVal and: (LLVMValue i64: 7)) rhs: (LLVMValue i64: 0))
-		         and: (builder icmp: #ne lhs: oopVal rhs: (LLVMValue i64: 0)).
+	isPtr := self emitIsHeapPointer: oopVal.
 	hdrBlk := function appendBlock: 'fp_hdr_' , idx asString.
 	pinBlk := function appendBlock: 'fp_ok_' , idx asString.
 	builder condBrLikely: isPtr trueBlock: hdrBlk falseBlock: bailPc0Block.
@@ -1170,9 +1166,7 @@ LLVMUFFIStubCompiler >> emitUnboxPointerOop: oopVal index: idx [
 	incoming add: LLVMValue nullPtr -> nilEntryBlk.
 
 	builder positionAtEnd: nonNilBlk.
-	isPtr := builder
-		         and: (builder icmp: #eq lhs: (builder and: oopVal and: (LLVMValue i64: 7)) rhs: (LLVMValue i64: 0))
-		         and: (builder icmp: #ne lhs: oopVal rhs: (LLVMValue i64: 0)).
+	isPtr := self emitIsHeapPointer: oopVal.
 	builder condBrLikely: isPtr trueBlock: ptrHdrBlk falseBlock: bailPc0Block.
 
 	builder positionAtEnd: ptrHdrBlk.
@@ -1266,9 +1260,7 @@ LLVMUFFIStubCompiler >> emitUnwrapSlot0Handle: hOop eaClassIdx: eaCi pinnedClass
 	incoming add: LLVMValue nullPtr -> hMergeBlk.
 
 	builder positionAtEnd: hNotNilBlk.
-	hIsPtr := builder
-		          and: (builder icmp: #eq lhs: (builder and: hOop and: (LLVMValue i64: 7)) rhs: (LLVMValue i64: 0))
-		          and: (builder icmp: #ne lhs: hOop rhs: (LLVMValue i64: 0)).
+	hIsPtr := self emitIsHeapPointer: hOop.
 	builder condBrLikely: hIsPtr trueBlock: hHdrBlk falseBlock: bailPc0Block.
 
 	builder positionAtEnd: hHdrBlk.
@@ -1312,9 +1304,7 @@ LLVMUFFIStubCompiler >> emitUnwrapSlot0Handle: hOop eaClassIdx: eaCi pinnedClass
 LLVMUFFIStubCompiler >> emitValidateDefinitionOop: defOop classIndex: defClassIdx defHash: defIdHash paramsHash: paramsIdHash retHash: retIdHash failureBlock: failBlk [
 
 	| defPtrChk defHdrBlk defSlotsBlk defSigBlk defLoadBlk pair defPtr defHdr64 defCi defId defNs defOk paramsOop retOop slotsPtrOk pPair rPair pId rId sigOk |
-	defPtrChk := builder
-		             and: (builder icmp: #eq lhs: (builder and: defOop and: (LLVMValue i64: 7)) rhs: (LLVMValue i64: 0))
-		             and: (builder icmp: #ne lhs: defOop rhs: (LLVMValue i64: 0)).
+	defPtrChk := self emitIsHeapPointer: defOop.
 	defHdrBlk := function appendBlock: 'def_hdr'.
 	defSlotsBlk := function appendBlock: 'def_sl'.
 	defSigBlk := function appendBlock: 'def_sig'.
@@ -1339,12 +1329,8 @@ LLVMUFFIStubCompiler >> emitValidateDefinitionOop: defOop classIndex: defClassId
 	paramsOop := builder load: LLVMType i64 from: (builder gepI8: defPtr offset: 16) align: 8.
 	retOop := builder load: LLVMType i64 from: (builder gepI8: defPtr offset: 24) align: 8.
 	slotsPtrOk := builder
-		              and: (builder
-				               and: (builder icmp: #eq lhs: (builder and: paramsOop and: (LLVMValue i64: 7)) rhs: (LLVMValue i64: 0))
-				               and: (builder icmp: #ne lhs: paramsOop rhs: (LLVMValue i64: 0)))
-		              and: (builder
-				               and: (builder icmp: #eq lhs: (builder and: retOop and: (LLVMValue i64: 7)) rhs: (LLVMValue i64: 0))
-				               and: (builder icmp: #ne lhs: retOop rhs: (LLVMValue i64: 0))).
+		              and: (self emitIsHeapPointer: paramsOop)
+		              and: (self emitIsHeapPointer: retOop).
 	builder condBrLikely: slotsPtrOk trueBlock: defSigBlk falseBlock: failBlk.
 
 	builder positionAtEnd: defSigBlk.

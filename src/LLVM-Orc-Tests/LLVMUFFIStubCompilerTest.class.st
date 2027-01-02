@@ -830,3 +830,26 @@ LLVMUFFIStubCompilerTest >> testStructByValueDeclinedWithoutHangAndDiskCachePres
 			(Smalltalk globals at: #FFIMethodRegistry ifAbsent: [ nil ]) ifNotNil: [ :reg |
 				reg uniqueInstance reset ] ]
 ]
+
+{ #category : 'tests - uffi' }
+LLVMUFFIStubCompilerTest >> testStubChecksEveryOopBeforeItReadsTheObject [
+	"An oop that the stub turns into an address must have no tag bits and must not be 0. Only the running method needs no check."
+
+	| ir checked |
+	LibC memCopy: #[ 1 2 3 4 ] to: (ByteArray new: 4) size: 4.
+	ir := (LLVMUFFIStubCompiler
+		       compileMethod: LibC >> #memCopy:to:size:
+		       layout: LLVMTargetLayout defaultOffline
+		       triple: 'x86_64-unknown-linux-gnu'
+		       speculativeEpoch: 1
+		       forceBailSupport: false) irString.
+	checked := Set new.
+	ir lines do: [ :line |
+		(line includesSubstring: ' = inttoptr i64 %') ifTrue: [
+			checked add: ((line copyAfter: $=) copyAfter: $%) substrings first ] ].
+	checked remove: 'method'.
+	self assert: checked size > 5.
+	checked do: [ :oop |
+		self assert: (ir includesSubstring: ' = and i64 %' , oop , ', 7' , String lf).
+		self assert: (ir includesSubstring: ' = icmp ne i64 %' , oop , ', 0' , String lf) ]
+]
