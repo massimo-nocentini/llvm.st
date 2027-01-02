@@ -615,6 +615,7 @@ LLVMIRBuilder >> coroFrame [
 { #category : 'private - coroutines' }
 LLVMIRBuilder >> coroFrameConstant: aName type: anIntegerType [
 
+	self coroCheckIn: #( 'llvm.coro.id' ) for: 'llvm.coro.' , aName.
 	({ LLVMType i32. LLVMType i64 } includes: anIntegerType) ifFalse: [
 		self error: 'The type of llvm.coro.' , aName , ' must be i32 or i64, got ' , anIntegerType irString ].
 	^ self

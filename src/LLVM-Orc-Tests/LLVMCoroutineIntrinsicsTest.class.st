@@ -543,15 +543,20 @@ LLVMCoroutineIntrinsicsTest >> testCoroSaveAndSuspend [
 { #category : 'tests - switched-resume' }
 LLVMCoroutineIntrinsicsTest >> testCoroSizeAndAlignAreOverloadedOnTheResult [
 
+	self should: [ builder coroSize: LLVMType i64 ] refuseWith: 'llvm.coro.size needs a llvm.coro.id in function f'.
+	self should: [ builder coroAlign: LLVMType i64 ] refuseWith: 'llvm.coro.align needs a llvm.coro.id in function f'.
+	self beginSwitchedCoroutine.
 	self assert: (builder coroSize: LLVMType i64) type equals: LLVMType i64.
-	self assertLast: '%size.0 = call i64 @llvm.coro.size.i64()'.
+	self assertLast: '%size.2 = call i64 @llvm.coro.size.i64()'.
 	self assertDeclared: 'declare i64 @llvm.coro.size.i64()'.
 	builder coroSize: LLVMType i32.
-	self assertLast: '%size.1 = call i32 @llvm.coro.size.i32()'.
+	self assertLast: '%size.3 = call i32 @llvm.coro.size.i32()'.
 	builder coroAlign: LLVMType i32.
-	self assertLast: '%align.2 = call i32 @llvm.coro.align.i32()'.
+	self assertLast: '%align.4 = call i32 @llvm.coro.align.i32()'.
 	self should: [ builder coroSize: LLVMType ptr ] refuseWith: 'must be i32 or i64, got ptr'.
-	self should: [ builder coroAlign: LLVMType i8 ] refuseWith: 'must be i32 or i64, got i8'
+	self should: [ builder coroAlign: LLVMType i8 ] refuseWith: 'must be i32 or i64, got i8'.
+	self beginRetconReturning: LLVMType ptr resumedWith: {  }.
+	self should: [ builder coroSize: LLVMType i64 ] refuseWith: 'llvm.coro.size needs a llvm.coro.id in function r'
 ]
 
 { #category : 'tests - handles' }
