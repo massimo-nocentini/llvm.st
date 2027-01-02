@@ -28,13 +28,27 @@ LLVMAOTClusterTest >> tearDown [
 ]
 
 { #category : 'helpers' }
-LLVMAOTClusterTest >> irCalling: aSource [
-	"The IR of a method that sends the one-argument message compiled from aSource to the helper, with the recorded receiver class of that send."
+LLVMAOTClusterTest >> artifactCalling: aSource [
+	"The code of a method that sends the one-argument message compiled from aSource to the helper, with the recorded receiver class of that send."
 
 	| callee caller |
 	callee := helperClass >> (helperClass compile: aSource).
 	caller := helperClass >> (helperClass compile: 'call: x ^ self ' , callee selector , ' x').
-	^ self irOf: caller calling: callee calleeSites: nil
+	^ self artifactOf: caller sites: (self siteIn: caller to: callee) calling: callee calleeSites: nil
+]
+
+{ #category : 'helpers' }
+LLVMAOTClusterTest >> irCalling: aSource [
+
+	^ (self artifactCalling: aSource) irString
+]
+
+{ #category : 'helpers' }
+LLVMAOTClusterTest >> methodsMergedInto: anArtifact [
+	"A change of one of these methods retires the code."
+
+	^ anArtifact inlinedCalleeSnapshots collect: [ :each |
+		  LLVMAOTSliceLowering methodFromInlinedCalleeSnapshot: each ]
 ]
 
 { #category : 'helpers' }
@@ -146,7 +160,7 @@ LLVMAOTClusterTest >> testSendToSelfUsesTheKnownReceiverClassNotTheRecordedOne [
 	   'step ^ 1' 'step ^ 2' 'run: x ^ self step' )
 		groupsOf: 3
 		atATimeDo: [ :recordedSource :rightSource :calleeSource |
-			| recorded right callee caller artifact merged |
+			| recorded right callee caller artifact |
 			recorded := subclasses first >> (subclasses first compile: recordedSource).
 			right := subclasses second >> (subclasses second compile: rightSource).
 			callee := helperClass >> (helperClass compile: calleeSource).
@@ -156,9 +170,7 @@ LLVMAOTClusterTest >> testSendToSelfUsesTheKnownReceiverClassNotTheRecordedOne [
 				            sites: (self siteIn: caller to: callee receiver: subclasses second)
 				            calling: callee
 				            calleeSites: (self siteIn: callee to: recorded receiver: subclasses first).
-			merged := artifact inlinedCalleeSnapshots collect: [ :each |
-				          LLVMAOTSliceLowering methodFromInlinedCalleeSnapshot: each ].
-			self assertCollection: merged hasSameElements: { callee. right }.
+			self assertCollection: (self methodsMergedInto: artifact) hasSameElements: { callee. right }.
 			self deny: (artifact irString includesSubstring:
 					 ', ' , subclasses first basicIdentityHash asString , String lf) ]
 ]
@@ -214,4 +226,25 @@ LLVMAOTClusterTest >> testMinIsMergedOnlyWhenIntegersAndFloatsShareIt [
 	SmallFloat64 compile: 'min: aMagnitude ^ super min: aMagnitude'.
 	self deny: ((self irCalling: source) includesSubstring: 'cmm_sf_') ] ensure: [
 		SmallFloat64 removeSelector: #min: ]
+]
+
+{ #category : 'tests' }
+LLVMAOTClusterTest >> testAMergedIntrinsicDependsOnTheMethodsOfBothClasses [
+	"The merged code of these messages serves integers and floats, so it needs the stock method in both classes and must be retired when either one changes."
+
+	{
+		{ 'pick: x ^ x min: 3'. 'cmm_sf_'. 'min: aMagnitude ^ self < aMagnitude ifTrue: [ self ] ifFalse: [ aMagnitude ]'. 'min: x ^ super min: x'. #(  ) }.
+		{ 'pick: x ^ x max: 3'. 'cmm_sf_'. 'max: aMagnitude ^ self > aMagnitude ifTrue: [ self ] ifFalse: [ aMagnitude ]'. 'max: x ^ super max: x'. #(  ) }.
+		{ 'pick: x ^ x abs'. 'cabs_sf_'. 'abs ^ self <= 0.0 ifTrue: [ 0.0 - self ] ifFalse: [ self ]'. 'abs ^ super abs'. { SmallInteger lookupSelector: #negated } } } do: [ :row |
+		| selector artifact |
+		selector := SmallFloat64 compile: row third.
+		[
+		artifact := self artifactCalling: row first.
+		self assert: (artifact irString includesSubstring: row second).
+		self
+			assertCollection: (self methodsMergedInto: artifact)
+			hasSameElements: { helperClass >> #pick:. SmallInteger lookupSelector: selector. SmallFloat64 >> selector } , row fifth.
+		SmallFloat64 compile: row fourth.
+		self deny: ((self irCalling: row first) includesSubstring: row second) ] ensure: [
+			SmallFloat64 removeSelector: selector ] ]
 ]
