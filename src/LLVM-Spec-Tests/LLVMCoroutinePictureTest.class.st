@@ -12,6 +12,14 @@ LLVMCoroutinePictureTest >> pictureOf: lines [
 ]
 
 { #category : 'tests - events' }
+LLVMCoroutinePictureTest >> testControlMovesBetweenLanes [
+	"Control is somewhere else after the events 1 and 3. The event 2 goes on in its own lane."
+
+	self assert: (self pictureOf: #( 'main: a' 'squares: b' 'squares: c' 'main: d' )) moves equals: #( 1 3 ).
+	self assert: (self pictureOf: #(  )) moves isEmpty
+]
+
+{ #category : 'tests - events' }
 LLVMCoroutinePictureTest >> testEventsAreWhoAndWhat [
 
 	self

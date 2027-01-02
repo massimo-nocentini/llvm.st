@@ -42,6 +42,13 @@ LLVMCoroutinePicture >> lanes [
 	^ (events collect: [ :each | each key ]) asOrderedCollection removeDuplicates asArray
 ]
 
+{ #category : 'accessing' }
+LLVMCoroutinePicture >> moves [
+	"The numbers of the events after which control is in another lane."
+
+	^ (1 to: events size - 1) select: [ :i | (events at: i) key ~= (events at: i + 1) key ]
+]
+
 { #category : 'initialization' }
 LLVMCoroutinePicture >> setText: aText title: aString [
 
