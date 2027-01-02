@@ -618,7 +618,11 @@ LLVMAOTProfileAuditor >> canonicalSpecSortKeyFor: aNormSpec [
 			  nextPut: $|;
 			  nextPutAll: (aNormSpec at: 'unroll') printString;
 			  nextPut: $|;
-			  nextPutAll: (aNormSpec at: 'vectorize') printString ]
+			  nextPutAll: (aNormSpec at: 'vectorize') printString;
+			  nextPut: $|;
+			  nextPutAll: (aNormSpec at: 'fastMath') printString;
+			  nextPut: $|;
+			  nextPutAll: (aNormSpec at: 'branchless') printString ]
 ]
 
 { #category : 'private' }
@@ -670,7 +674,7 @@ LLVMAOTProfileAuditor >> compareCuratedBytecodes: aByteArray withProfileEntry: p
 { #category : 'private' }
 LLVMAOTProfileAuditor >> compareExportedEntry: expEntry withProfileEntry: profEntry headerInt: headerInt [
 
-	| reasons expectedHashInt expectedHash expHashInt profHash profHashInt numLits expTarget profTarget expUnroll profUnroll expVec rawProfVec expSpecs profSpecs |
+	| reasons expectedHashInt expectedHash expHashInt profHash profHashInt numLits expTarget profTarget expUnroll profUnroll expSpecs profSpecs |
 	reasons := OrderedCollection new.
 
 	expectedHashInt := LLVMAOTEligibility
@@ -722,18 +726,20 @@ LLVMAOTProfileAuditor >> compareExportedEntry: expEntry withProfileEntry: profEn
 					'metadata/specialization mismatch: aot_unroll differs (image='
 					, expUnroll printString , ', profile=' , profUnroll printString , ')' ] ].
 
-	expVec := (expEntry at: 'aot_vectorize' ifAbsent: [ false ]) == true.
-	rawProfVec := profEntry at: 'aot_vectorize' ifAbsent: [ false ].
-	(rawProfVec isKindOf: Boolean)
-		ifFalse: [
-			reasons add:
-				'metadata/specialization mismatch: aot_vectorize must be a boolean, got '
-				, rawProfVec printString ]
-		ifTrue: [
-			expVec = rawProfVec ifFalse: [
+	#( 'aot_vectorize' 'aot_fast_math' 'aot_branchless' ) do: [ :key |
+		| expFlag profFlag |
+		expFlag := (expEntry at: key ifAbsent: [ false ]) == true.
+		profFlag := profEntry at: key ifAbsent: [ false ].
+		(profFlag isKindOf: Boolean)
+			ifFalse: [
 				reasons add:
-					'metadata/specialization mismatch: aot_vectorize differs (image='
-					, expVec printString , ', profile=' , rawProfVec printString , ')' ] ].
+					'metadata/specialization mismatch: ' , key , ' must be a boolean, got '
+					, profFlag printString ]
+			ifTrue: [
+				expFlag = profFlag ifFalse: [
+					reasons add:
+						'metadata/specialization mismatch: ' , key , ' differs (image='
+						, expFlag printString , ', profile=' , profFlag printString , ')' ] ] ].
 
 	expSpecs := self normalizedSpecializationsFor: expEntry.
 	profSpecs := self normalizedSpecializationsFor: profEntry.
@@ -891,6 +897,7 @@ LLVMAOTProfileAuditor >> validateProfileKnownSendLiterals: profEntry againstLive
 
 { #category : 'private' }
 LLVMAOTProfileAuditor >> normalizedSpecializationsFor: anEntryDict [
+	"A specialization without fastMath inherits aot_fast_math of its entry"
 
 	| rawSpecs normalized |
 	rawSpecs := anEntryDict at: 'specializations' ifAbsent: [ nil ].
@@ -899,7 +906,7 @@ LLVMAOTProfileAuditor >> normalizedSpecializationsFor: anEntryDict [
 		^ #invalidSpecializations ].
 	normalized := OrderedCollection new: rawSpecs size.
 	rawSpecs do: [ :spec |
-		| rawTypes typesCopy unrollVal rawVec norm |
+		| rawTypes typesCopy unrollVal norm |
 		spec isDictionary ifFalse: [ ^ #invalidSpecializations ].
 		rawTypes := spec at: 'types' ifAbsent: [ nil ].
 		rawTypes isDictionary ifFalse: [ ^ #invalidSpecializations ].
@@ -911,13 +918,17 @@ LLVMAOTProfileAuditor >> normalizedSpecializationsFor: anEntryDict [
 		unrollVal := spec at: 'unroll' ifAbsent: [ nil ].
 		(unrollVal notNil and: [ unrollVal isInteger not ]) ifTrue: [
 			^ #invalidSpecializations ].
-		rawVec := spec at: 'vectorize' ifAbsent: [ false ].
-		(rawVec isKindOf: Boolean) ifFalse: [ ^ #invalidSpecializations ].
 		norm := Dictionary new
 			        at: 'types' put: typesCopy;
 			        at: 'unroll' put: unrollVal;
-			        at: 'vectorize' put: rawVec;
+			        at: 'vectorize' put: (spec at: 'vectorize' ifAbsent: [ false ]);
+			        at: 'fastMath' put: (spec
+					         at: 'fastMath'
+					         ifAbsent: [ (anEntryDict at: 'aot_fast_math' ifAbsent: [ false ]) == true ]);
+			        at: 'branchless' put: (spec at: 'branchless' ifAbsent: [ false ]);
 			        yourself.
+		#( 'vectorize' 'fastMath' 'branchless' ) do: [ :key |
+			((norm at: key) isKindOf: Boolean) ifFalse: [ ^ #invalidSpecializations ] ].
 		normalized add: norm ].
 	^ (normalized asArray sorted: [ :a :b |
 		   (self canonicalSpecSortKeyFor: a) <= (self canonicalSpecSortKeyFor: b) ])

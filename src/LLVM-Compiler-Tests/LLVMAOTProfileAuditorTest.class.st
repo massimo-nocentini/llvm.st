@@ -1048,3 +1048,41 @@ LLVMAOTProfileAuditorTest >> testWorkloadCheckReturnsExpectedChecksum [
 	self assert: LLVMAOTProfileAuditor expectedWorkloadSum equals: 78174.
 	self assert: LLVMAOTProfileAuditor runWorkloadCheck equals: 78174
 ]
+
+{ #category : 'tests' }
+LLVMAOTProfileAuditorTest >> testFastMathAndBranchlessDrift [
+	"These pragmas are not in the bytecodes, so only the comparison of the hints sees that a method changed"
+
+	| clsA clsB source json audit types hints |
+	clsA := self newNamedSubclassOf: Object named: #LLVMAOTAuditFlagsFixture.
+	clsB := self newNamedSubclassOf: Object named: #LLVMAOTAuditFlagsTwinFixture.
+	source := [ :pragmas :selector |
+	          'f: a g: b
+	<llvmAot>
+	' , pragmas , '
+	^ (a + b) ' , selector , ' a' ].
+	types := '<llvmAotType: #a as: #SmallFloat64> '.
+	hints := #( '' '<llvmFastMath>' '<llvmBranchless>' '<llvmFastMath> <llvmBranchless>' ).
+	{ ''. types } do: [ :level |
+		hints do: [ :old |
+			clsA compile: (source value: level , old value: '-').
+			json := (LLVMAOTProfileExporter forMethods: { (clsA >> #f:g:) }) toJSONString.
+			hints do: [ :new |
+				clsA compile: (source value: level , new value: '-').
+				audit := LLVMAOTProfileAuditor auditJSONString: json methods: { (clsA >> #f:g:) }.
+				self assert: audit isClean equals: old = new ] ] ].
+
+	"Two methods with the same bytecodes share one entry: fast math only if both allow it, branchless if one wants it"
+	clsA compile: (source value: types , '<llvmFastMath>' value: '-').
+	clsB compile: (source value: types , '<llvmBranchless>' value: '*').
+	json := (LLVMAOTProfileExporter forMethods: { (clsA >> #f:g:). (clsB >> #f:g:) }) toJSONString.
+	audit := LLVMAOTProfileAuditor
+		         auditJSONString: json
+		         methods: { (clsB >> #f:g:). (clsA >> #f:g:) }.
+	self assert: audit isClean.
+	clsB compile: (source value: types value: '*').
+	audit := LLVMAOTProfileAuditor
+		         auditJSONString: json
+		         methods: { (clsA >> #f:g:). (clsB >> #f:g:) }.
+	self deny: audit isClean
+]
