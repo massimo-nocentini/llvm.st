@@ -108,13 +108,27 @@ LLVMIRBuilder >> coroCheckAlign: anInteger orZero: aBoolean [
 ]
 
 { #category : 'private - coroutines' }
+LLVMIRBuilder >> coroCheckBoolean: aValue for: aName [
+	"LLVM casts these flags to a constant without a check."
+
+	(aValue == true or: [ aValue == false ]) ifFalse: [
+		self error: 'The flag of ' , aName , ' must be true or false, got ' , aValue printString ]
+]
+
+{ #category : 'private - coroutines' }
+LLVMIRBuilder >> coroCheckIn: idNames for: aName [
+	"The current function must be a coroutine of the right kind: each has its own suspend and end."
+
+	(idNames anySatisfy: [ :each | self coroHasCall: each , '(' with: '' ]) ifFalse: [
+		self error: aName , ' needs a ' , (' or ' join: idNames) , ' in function ' , self currentFunction name ]
+]
+
+{ #category : 'private - coroutines' }
 LLVMIRBuilder >> coroCheckNoOther: aNamePrefix [
 	"LLVM stops with a fatal error when a coroutine has two of these."
 
-	self currentFunction blocks do: [ :block |
-		block instructions do: [ :each |
-			(each includesSubstring: '@' , aNamePrefix) ifTrue: [
-				self error: 'Function ' , self currentFunction name , ' already has a ' , aNamePrefix ] ] ]
+	(self coroHasCall: aNamePrefix with: '') ifTrue: [
+		self error: 'Function ' , self currentFunction name , ' already has a ' , aNamePrefix ]
 ]
 
 { #category : 'private - coroutines' }
@@ -187,6 +201,14 @@ LLVMIRBuilder >> coroFree: idToken frame: frameValue [
 		  name: 'mem'
 ]
 
+{ #category : 'private - coroutines' }
+LLVMIRBuilder >> coroHasCall: aNamePrefix with: aString [
+
+	^ self currentFunction blocks anySatisfy: [ :block |
+		  block instructions anySatisfy: [ :each |
+			  (each includesSubstring: '@' , aNamePrefix) and: [ aString isEmpty or: [ each includesSubstring: aString ] ] ] ]
+]
+
 { #category : 'coroutines - switched-resume' }
 LLVMIRBuilder >> coroIdAlign: alignInteger promise: allocaOrNil [
 	"Emit `@llvm.coro.id`, which makes the current function a switched-resume coroutine, and answer its token.
@@ -229,10 +251,47 @@ LLVMIRBuilder >> coroIdAlign: alignInteger promise: allocaOrNil function: functi
 ]
 
 { #category : 'coroutines - switched-resume' }
+LLVMIRBuilder >> coroSave: handleValue [
+	"Emit `@llvm.coro.save` and answer its token for coroSuspend:final:. From here on the coroutine may be resumed, even by
+	another thread before the suspend is reached."
+
+	self coroCheckPointer: handleValue for: 'llvm.coro.save'.
+	^ self
+		  callIntrinsic: 'llvm.coro.save'
+		  returnType: LLVMType token
+		  paramTypes: { LLVMType ptr }
+		  args: { handleValue }
+		  name: 'save'
+]
+
+{ #category : 'coroutines - switched-resume' }
 LLVMIRBuilder >> coroSize: anIntegerType [
 	"Emit `@llvm.coro.size`: the bytes that the coroutine frame needs as an i32 or i64, a constant once the coroutine is split."
 
 	^ self coroFrameConstant: 'size' type: anIntegerType
+]
+
+{ #category : 'coroutines - switched-resume' }
+LLVMIRBuilder >> coroSuspend: saveTokenOrNil final: aBoolean [
+	"Emit `@llvm.coro.suspend` of a switched-resume coroutine. The i8 that it answers goes into a switch: 0 resumed,
+	1 destroyed, anything else (the default) suspended. Without a save token the state is saved here.
+	At the final suspend, one for each coroutine, coroDone: becomes true and only destroying is allowed."
+
+	self coroCheckIn: #( 'llvm.coro.id' ) for: 'llvm.coro.suspend'.
+	saveTokenOrNil ifNotNil: [ self coroCheckToken: saveTokenOrNil from: #( 'llvm.coro.save' ) for: 'llvm.coro.suspend' ].
+	self coroCheckBoolean: aBoolean for: 'llvm.coro.suspend'.
+	(aBoolean and: [ self coroHasCall: 'llvm.coro.suspend(' with: ', i1 true)' ]) ifTrue: [
+		self error: 'Function ' , self currentFunction name , ' already has a final llvm.coro.suspend' ].
+	^ self
+		  callIntrinsic: 'llvm.coro.suspend'
+		  returnType: LLVMType i8
+		  paramTypes: {
+				  LLVMType token.
+				  LLVMType i1 }
+		  args: {
+				  (saveTokenOrNil ifNil: [ LLVMValue noneToken ]).
+				  (LLVMValue i1: aBoolean) }
+		  name: 'susp'
 ]
 
 { #category : 'private - coroutines' }

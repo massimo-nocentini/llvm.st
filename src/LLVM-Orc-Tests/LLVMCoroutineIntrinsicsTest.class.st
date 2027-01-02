@@ -9,7 +9,9 @@ Class {
 	#instVars : [
 		'module',
 		'function',
-		'builder'
+		'builder',
+		'id',
+		'handle'
 	],
 	#category : 'LLVM-Orc-Tests',
 	#package : 'LLVM-Orc-Tests'
@@ -25,6 +27,13 @@ LLVMCoroutineIntrinsicsTest >> assertDeclared: aLine [
 LLVMCoroutineIntrinsicsTest >> assertLast: aLine [
 
 	self assert: builder currentBlock instructions last equals: aLine
+]
+
+{ #category : 'helpers' }
+LLVMCoroutineIntrinsicsTest >> beginSwitchedCoroutine [
+
+	id := builder coroIdAlign: 0 promise: nil.
+	handle := builder coroBegin: id memory: nil
 ]
 
 { #category : 'running' }
@@ -73,7 +82,6 @@ LLVMCoroutineIntrinsicsTest >> testAddAttributeKeepsTheOthersAndAddsOnce [
 { #category : 'tests - switched-resume' }
 LLVMCoroutineIntrinsicsTest >> testCoroAllocTakesTheTokenOfCoroId [
 
-	| id |
 	id := builder coroIdAlign: 0 promise: nil.
 	self assert: (builder coroAlloc: id) type equals: LLVMType i1.
 	self assertLast: '%alloc.1 = call i1 @llvm.coro.alloc(token %id.0)'.
@@ -86,7 +94,6 @@ LLVMCoroutineIntrinsicsTest >> testCoroAllocTakesTheTokenOfCoroId [
 { #category : 'tests - switched-resume' }
 LLVMCoroutineIntrinsicsTest >> testCoroBeginIsTheOnlyOne [
 
-	| id |
 	id := builder coroIdAlign: 0 promise: nil.
 	self should: [ builder coroBegin: id memory: (function argumentAt: 2) ] refuseWith: 'llvm.coro.begin needs a ptr, got i32 %n'.
 	self assert: (builder coroBegin: id memory: (function argumentAt: 1)) type equals: LLVMType ptr.
@@ -99,7 +106,6 @@ LLVMCoroutineIntrinsicsTest >> testCoroBeginIsTheOnlyOne [
 { #category : 'tests - switched-resume' }
 LLVMCoroutineIntrinsicsTest >> testCoroFreeAndDead [
 
-	| id handle |
 	id := builder coroIdAlign: 0 promise: nil.
 	handle := builder coroBegin: id memory: nil.
 	self assert: (builder coroFree: id frame: handle) type equals: LLVMType ptr.
@@ -116,7 +122,7 @@ LLVMCoroutineIntrinsicsTest >> testCoroFreeAndDead [
 { #category : 'tests - switched-resume' }
 LLVMCoroutineIntrinsicsTest >> testCoroIdMarksTheFunctionPresplit [
 
-	| promise id |
+	| promise |
 	promise := builder alloca: LLVMType i32 name: 'promise' align: 4.
 	id := builder coroIdAlign: 16 promise: promise.
 	self assert: id type equals: LLVMType token.
@@ -132,6 +138,27 @@ LLVMCoroutineIntrinsicsTest >> testCoroIdRefusesWrongArguments [
 	self should: [ builder coroIdAlign: 16 promise: (function argumentAt: 1) ] refuseWith: 'promise must be an alloca'.
 	builder coroIdAlign: 0 promise: nil.
 	self should: [ builder coroIdAlign: 0 promise: nil ] refuseWith: 'already has a llvm.coro.id'
+]
+
+{ #category : 'tests - switched-resume' }
+LLVMCoroutineIntrinsicsTest >> testCoroSaveAndSuspend [
+
+	| save |
+	self should: [ builder coroSuspend: nil final: false ] refuseWith: 'llvm.coro.suspend needs a llvm.coro.id in function f'.
+	self beginSwitchedCoroutine.
+	self assert: (builder coroSuspend: nil final: false) type equals: LLVMType i8.
+	self assertLast: '%susp.2 = call i8 @llvm.coro.suspend(token none, i1 false)'.
+	self assertDeclared: 'declare i8 @llvm.coro.suspend(token, i1)'.
+	save := builder coroSave: handle.
+	self assert: save type equals: LLVMType token.
+	self assertLast: '%save.3 = call token @llvm.coro.save(ptr %hdl.1)'.
+	self assertDeclared: 'declare token @llvm.coro.save(ptr)'.
+	builder coroSuspend: save final: true.
+	self assertLast: '%susp.4 = call i8 @llvm.coro.suspend(token %save.3, i1 true)'.
+	self should: [ builder coroSuspend: nil final: true ] refuseWith: 'already has a final llvm.coro.suspend'.
+	self should: [ builder coroSuspend: id final: false ] refuseWith: 'needs the token of llvm.coro.save, got token %id.0'.
+	self should: [ builder coroSuspend: nil final: 1 ] refuseWith: 'must be true or false, got 1'.
+	self should: [ builder coroSave: nil ] refuseWith: 'llvm.coro.save needs a ptr, got nil'
 ]
 
 { #category : 'tests - switched-resume' }
