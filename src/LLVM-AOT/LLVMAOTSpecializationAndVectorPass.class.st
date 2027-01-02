@@ -395,6 +395,14 @@ LLVMAOTSpecializationAndVectorPass >> prepareFromLowering [
 ]
 
 { #category : 'public - queries' }
+LLVMAOTSpecializationAndVectorPass >> relaxesArithmetic [
+	"Answer true when any variant of this method may have results that differ from strict IEEE-754 (<llvmFastMath>)."
+
+	^ fastMathEnabled == true or: [
+		  specializations anySatisfy: [ :spec | (spec at: 'fastMath' ifAbsent: [ false ]) == true ] ]
+]
+
+{ #category : 'public - queries' }
 LLVMAOTSpecializationAndVectorPass >> scalarLoopTargetBlockForPc: targetPc [
 
 	activeScalarBlocksByHdr ifNotNil: [ :dict |

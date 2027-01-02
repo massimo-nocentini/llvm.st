@@ -856,3 +856,50 @@ LLVMFastMathAndBranchlessTest >> testBranchlessFastLoopDictionarySparseSlotCheck
 		triples: #( 'x86_64-unknown-linux-gnu' 'aarch64-unknown-linux-gnu' 'wasm64-unknown-emscripten' )
 		label: 'branchless_fastloop_ado'
 ]
+
+{ #category : 'tests - twins' }
+LLVMFastMathAndBranchlessTest >> testFastMathCodeIsNotUsedByPlainTwin [
+	"The AOT key has no pragmas. Code with relaxed arithmetic is keyed on the literals too, with selector and class."
+
+	| fast plain engine wasEnabled data artifact |
+	fast := self makeTempClassNamed: #LLVMFastMathTwinFast.
+	plain := self makeTempClassNamed: #LLVMFastMathTwinPlain.
+	fast compile: 'sum: arr
+	<llvmAot>
+	<llvmFastMath>
+	<llvmAotVectorize>
+	<llvmAotType: #arr as: #Float64Array>
+	| s |
+	s := 0.0.
+	1 to: arr size do: [ :i | s := s + (arr at: i) ].
+	^ s'.
+	plain compile: 'sum: arr
+	| s |
+	s := 0.0.
+	1 to: arr size do: [ :i | s := s + (arr at: i) ].
+	^ s'.
+	{ fast. plain } do: [ :each | each compile: 'run: arr
+	| r |
+	1 to: 50 do: [ :i | r := self sum: arr ].
+	^ r' ].
+	self assert: (fast >> #sum:) bytecodes equals: (plain >> #sum:) bytecodes.
+	artifact := LLVMAOTSliceLowering lowerMethod: fast >> #sum: layout: LLVMTargetLayout defaultOffline.
+	self assert: artifact usedLiteralKeying.
+	self assert: artifact expectedLiteralHash notNil.
+	self deny: (LLVMAOTSliceLowering lowerMethod: plain >> #sum: layout: LLVMTargetLayout defaultOffline) usedLiteralKeying.
+
+	engine := LLVMOrcEngine default.
+	engine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
+	data := Float64Array new: 64.
+	1 to: 64 do: [ :i | data at: i put: (#( 1.0 1.0e16 -1.0e16 1.0 ) at: i - 1 \\ 4 + 1) ].
+	wasEnabled := engine isEnabled.
+	engine enable.
+	[
+	| installed |
+	installed := engine compileAndInstall: fast >> #sum:.
+	fast new run: data.
+	self assert: installed hits >= 1.
+	self assert: (plain new run: data) equals: 31.0 ] ensure: [
+		engine retireAll.
+		wasEnabled ifFalse: [ engine disable ] ]
+]

@@ -596,6 +596,34 @@ LLVMAOTProfileExporter >> discoverSystemPragmaMethods [
 		  (self class methodDisplayNameFor: a) <= (self class methodDisplayNameFor: b) ]
 ]
 
+{ #category : 'private' }
+LLVMAOTProfileExporter >> dropFastMathSharedWithPlainTwins [
+	"The VM finds a static entry by method header and bytecodes, and pragmas are in neither. So do not export relaxed arithmetic for a live method when the image has an equal method without <llvmFastMath>, and record a warning."
+
+	| statesByHeader |
+	statesByHeader := Dictionary new.
+	mergeStateByKey valuesDo: [ :state |
+		((state at: #primaryMethod ifAbsent: [ nil ]) notNil and: [ self isFastMathState: state ]) ifTrue: [
+			(statesByHeader
+				 at: ((state at: #primaryMethod) header bitAnd: SmallInteger maxVal)
+				 ifAbsentPut: [ OrderedCollection new ]) add: state ] ].
+	statesByHeader ifEmpty: [ ^ self ].
+	Smalltalk globals allClassesAndTraits do: [ :classOrTrait |
+		{ classOrTrait. classOrTrait classSide } do: [ :behavior |
+			behavior methodsDo: [ :method |
+				statesByHeader at: (method header bitAnd: SmallInteger maxVal) ifPresent: [ :states |
+					states do: [ :state |
+						((self isFastMathState: state) and: [
+							 self isPlainMethod: method twinOf: (state at: #primaryMethod) ]) ifTrue: [
+							state at: #genFastMath put: false.
+							(state at: #specsByKey) valuesDo: [ :spec | spec at: #fastMath put: false ].
+							warnings add:
+								(self class methodDisplayNameFor: (state at: #primaryMethod))
+								, ': dropped <llvmFastMath>, because '
+								, (self class methodDisplayNameFor: method)
+								, ' has the same bytecodes without this pragma' ] ] ] ] ] ]
+]
+
 { #category : 'accessing' }
 LLVMAOTProfileExporter >> entries [
 
@@ -753,6 +781,27 @@ LLVMAOTProfileExporter >> initialize [
 ]
 
 { #category : 'private' }
+LLVMAOTProfileExporter >> isFastMathState: state [
+
+	^ (state at: #genFastMath ifAbsent: [ false ]) == true or: [
+		  (state at: #specsByKey) anySatisfy: [ :spec | (spec at: #fastMath ifAbsent: [ false ]) == true ] ]
+]
+
+{ #category : 'private' }
+LLVMAOTProfileExporter >> isPlainMethod: aCompiledMethod twinOf: anotherMethod [
+	"Answer true when aCompiledMethod has the bytecodes of anotherMethod, but not <llvmFastMath>. The headers are already known to be equal."
+
+	| size |
+	aCompiledMethod == anotherMethod ifTrue: [ ^ false ].
+	size := anotherMethod endPC - anotherMethod initialPC.
+	aCompiledMethod endPC - aCompiledMethod initialPC = size ifFalse: [ ^ false ].
+	0 to: size do: [ :i |
+		(aCompiledMethod at: aCompiledMethod initialPC + i)
+		= (anotherMethod at: anotherMethod initialPC + i) ifFalse: [ ^ false ] ].
+	^ (aCompiledMethod pragmas anySatisfy: [ :pragma | pragma selector == #llvmFastMath ]) not
+]
+
+{ #category : 'private' }
 LLVMAOTProfileExporter >> key: kA entry: eA sortsBeforeKey: kB entry: eB [
 
 	| nameA nameB |
@@ -780,7 +829,7 @@ LLVMAOTProfileExporter >> mergeHints: hints sourceTag: effectiveTag intoState: s
 	"Merge live-image pragma hints into `state`:
 	- unroll: nil + v -> v; v + v -> v; v1 + v2 (v1 ~= v2) -> dropped with persistent conflict flag;
 	- vectorize / branchless: false/absent + true -> true (opt-in logical OR union);
-	- fastMath: live image pragma is authoritative over any prior offline JSON entry; when two live methods share the same key, combine with logical AND so fast-math is never silently widened."
+	- fastMath: live image pragma is authoritative over any prior offline JSON entry; when two live methods share the same key, combine with logical AND so fast-math is never silently widened (dropFastMathSharedWithPlainTwins does the same for live methods that are not exported)."
 
 	| typeMap unrollVal vecVal fastMathVal branchlessVal incomingGenUnroll incomingGenVec incomingGenFastMath incomingGenBranchless wasFromImage |
 	typeMap := hints at: #types.
@@ -1230,6 +1279,7 @@ LLVMAOTProfileExporter >> processMethod: aCompiledMethod [
 LLVMAOTProfileExporter >> rebuildEntries [
 
 	| liveKeys jsonKeys orderedKeys |
+	self dropFastMathSharedWithPlainTwins.
 	liveKeys := entryOrder select: [ :k | (mergeStateByKey at: k) at: #fromImage ].
 	jsonKeys := (entryOrder reject: [ :k | (mergeStateByKey at: k) at: #fromImage ]) asArray sorted: [ :kA :kB |
 		            self

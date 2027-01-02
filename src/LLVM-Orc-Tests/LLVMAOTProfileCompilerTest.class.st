@@ -551,3 +551,26 @@ LLVMAOTProfileCompilerTest >> testProfileDictionaryAndExporterIntegration [
 	self assert: ((compilerCurated compiledEntries first at: #flags) bitAnd: 4) equals: 4.
 	self assert: ((compilerCurated compiledEntries second at: #flags) bitAnd: 4) equals: 0
 ]
+
+{ #category : 'tests' }
+LLVMAOTProfileCompilerTest >> testFastMathEntriesCarryTheirFlag [
+	"The VM enters an entry with flag 64 (LLVMIR_AOT_FLAG_FAST_MATH) only for a method with <llvmFastMath>."
+
+	| cls body compiler |
+	cls := Object newAnonymousSubclass.
+	body := '
+	<llvmAot>
+	<llvmAotVectorize>
+	<llvmAotType: #arr as: #Float64Array>
+	| s |
+	s := 0.0.
+	1 to: arr size do: [ :i | s := s + (arr at: i) ].
+	^ s'.
+	cls compile: 'fast: arr
+	<llvmFastMath>' , body.
+	cls compile: 'plain: arr' , body.
+	#( #fast: 64 #plain: 0 ) pairsDo: [ :selector :flag |
+		compiler := LLVMAOTProfileCompiler new.
+		compiler compileMethods: { cls >> selector } targetLayout: LLVMTargetLayout defaultNativeX86_64DarwinWithJIT.
+		self assert: ((compiler compiledEntries first at: #flags) bitAnd: 64) equals: flag ]
+]

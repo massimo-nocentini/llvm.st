@@ -1115,3 +1115,44 @@ LLVMAOTProfileExporterTest >> testStickyEmptyKnownSendLiteralsAssociativeRoundTr
 		              description: 'pre-m7-plus'.
 	self assert: (preM7PlusA entries first at: 'known_send_literals') equals: #( #( 0 'min:' ) )
 ]
+
+{ #category : 'tests' }
+LLVMAOTProfileExporterTest >> testFastMathIsDroppedWhenImageHasPlainTwin [
+	"A static entry is found by header and bytecodes only, so a plain twin would run the relaxed code."
+
+	| fast plain body exporter |
+	fast := self
+		        newNamedSubclassOf: Object
+		        named: #LLVMAOTFastTwinFixture
+		        classVarNames: #(  ).
+	plain := self
+		         newNamedSubclassOf: Object
+		         named: #LLVMAOTPlainTwinFixture
+		         classVarNames: #(  ).
+	body := '
+	| s |
+	s := 0.0.
+	1 to: arr size do: [ :i | s := s + (arr at: i) ].
+	^ s'.
+	fast compile: 'twinSum: arr
+	<llvmAot>
+	<llvmFastMath>
+	<llvmAotVectorize>
+	<llvmAotType: #arr as: #Float64Array>' , body.
+
+	exporter := LLVMAOTProfileExporter forMethods: { fast >> #twinSum: } target: #all sourceTag: 'twin'.
+	self assert: (exporter entries first at: 'aot_fast_math').
+	self assert: exporter warnings isEmpty.
+
+	plain compile: 'twinSum: arr' , body.
+	exporter := LLVMAOTProfileExporter forMethods: { fast >> #twinSum: } target: #all sourceTag: 'twin'.
+	self deny: (exporter entries first at: 'aot_fast_math' ifAbsent: [ false ]).
+	(exporter entries first at: 'specializations') do: [ :spec |
+		self deny: (spec at: 'fastMath' ifAbsent: [ false ]) ].
+	self assert: exporter warnings size equals: 1.
+
+	plain compile: 'twinSum: arr
+	<llvmFastMath>' , body.
+	exporter := LLVMAOTProfileExporter forMethods: { fast >> #twinSum: } target: #all sourceTag: 'twin'.
+	self assert: (exporter entries first at: 'aot_fast_math')
+]

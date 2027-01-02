@@ -850,6 +850,9 @@ LLVMAOTSliceLowering >> computeEntryFlags [
 	(hasFast or: [ specializationPass shouldPinInHybridAutoWithBytecodeSize: bytecodes size ]) ifTrue: [
 		flags := flags bitOr: 8 ].
 	self usedLiteralKeying ifTrue: [ flags := flags bitOr: 32 ].
+	(self staticBatchMode and: [ specializationPass relaxesArithmetic ]) ifTrue: [
+		"LLVMIR_AOT_FLAG_FAST_MATH: the VM enters this static code only for a method with <llvmFastMath>."
+		flags := flags bitOr: 64 ].
 	^ flags
 ]
 
@@ -1592,8 +1595,8 @@ LLVMAOTSliceLowering >> lowerMethod: aCompiledMethod allowLiteralHashRetry: allo
 	specializationPass prepareFromLowering.
 	escapeAnalyzer := self analyzeEscapes.
 	(self staticBatchMode not and: [ method isCompiledMethod and: [
-		 escapeAnalyzer dependsOnLiterals ] ]) ifTrue: [
-		"Literals are in neither the header nor the bytecodes. The literal hash includes selector and class, so a twin does not get this code. Hash first, then read the literals."
+		 specializationPass relaxesArithmetic or: [ escapeAnalyzer dependsOnLiterals ] ] ]) ifTrue: [
+		"Pragmas and literals are in neither the header nor the bytecodes. The literal hash includes selector and class, so a twin does not get this code. Hash first, then read the literals."
 		usedLiteralKeying := true.
 		preLitHash ifNil: [
 			preLitHash := LLVMAOTRuntimeABI literalHashForMethod: method.

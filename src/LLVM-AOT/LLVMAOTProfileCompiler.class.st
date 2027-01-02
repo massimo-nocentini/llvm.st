@@ -525,7 +525,7 @@ LLVMAOTProfileCompiler >> computeEntryFlagsFromArtifact: artifact batch: batch [
 	(batch at: #useJit) ifTrue: [
 		pinPolicy == #auto ifTrue: [ pinJit := (artifact flags bitAnd: 8) ~= 0 ].
 		pinPolicy == #m6 ifTrue: [ pinJit := (artifact flags bitAnd: 2) ~= 0 ] ].
-	^ (artifact flags bitAnd: 7) bitOr: (pinJit
+	^ (artifact flags bitAnd: 7 + 64) bitOr: (pinJit
 		   ifTrue: [ 8 ]
 		   ifFalse: [ 0 ])
 ]
