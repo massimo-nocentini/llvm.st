@@ -745,6 +745,25 @@ LLVMPass1WasmCompilerTest >> testAddress32NativeI32LocalsVsPtr64Mode [
 ]
 
 { #category : 'tests' }
+LLVMPass1WasmCompilerTest >> testColdBlocksCallTheFunctionOfTheirExit [
+
+	| called block |
+	called := Dictionary new.
+	(LLVMPass1WasmCompiler compileCanonicalString: self miniCanonicalIr address32: false withAOT: false) linesDo: [ :line |
+		(LLVMCanonicalModule parseLabelLine: line) ifNotNil: [ :label | block := label ].
+		(line beginsWith: '  call void @llvmir_rt_') ifTrue: [
+			called at: block put: ((line copyAfter: $@) copyUpTo: $() ] ].
+	#( #( 'cold_generic_s0' 'llvmir_rt_generic' ) #( 'cold_float_box' 'llvmir_rt_float_box' )
+	   #( 'cold_marry_tc' 'llvmir_rt_marry_this_context' ) #( 'cold_marry_cl' 'llvmir_rt_marry_for_closure' )
+	   #( 'cold_ctx_ivar' 'llvmir_rt_context_ivar' ) #( 'cold_overflow' 'llvmir_rt_overflow' )
+	   #( 'cold_events' 'llvmir_rt_events' ) #( 'cold_return' 'llvmir_rt_return' )
+	   #( 'cold_send_miss' 'llvmir_rt_send_miss' ) ) do: [ :pair |
+		self
+			assert: pair first -> (called at: pair first ifAbsent: [ nil ])
+			equals: pair first -> pair second ]
+]
+
+{ #category : 'tests' }
 LLVMPass1WasmCompilerTest >> testColdCallsPassTheStateOfTheirBlock [
 	"Every cold exit leaves ip, sp, fp and method in phis of its own; the runtime function it calls must get these four."
 
