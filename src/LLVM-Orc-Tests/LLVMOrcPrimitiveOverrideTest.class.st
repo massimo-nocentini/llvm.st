@@ -256,11 +256,12 @@ LLVMOrcPrimitiveOverrideTest >> testRefusedNewVersionKeepsTheInstalledOverride [
 
 	| stubEngineClass |
 	stubEngineClass := (LLVMOrcEngine << #LLVMOrcOverrideStubEngine
-		                    slots: #( #retired #refuses #handles );
+		                    slots: #( #retired #unregistered #refuses #handles );
 		                    package: 'LLVM-Orc-Tests-Temp') install.
 	[
 		stubEngineClass
 			compile: 'retired ^ retired ifNil: [ retired := OrderedCollection new ]';
+			compile: 'unregistered ^ unregistered ifNil: [ unregistered := OrderedCollection new ]';
 			compile: 'refuses: aBoolean refuses := aBoolean';
 			compile: 'isPrimitiveOverrideSupported ^ true';
 			compile: 'compilePrimitiveIR: ir symbol: symbol name: name optLevel: optLevel
@@ -268,13 +269,15 @@ LLVMOrcPrimitiveOverrideTest >> testRefusedNewVersionKeepsTheInstalledOverride [
 	^ LLVMOrcCodeUnit engine: self handle: handles name: name optLevel: optLevel';
 			compile: 'primitiveRegisterNamedPrimitive: handle module: module name: name refuses == true ifTrue: [ self error: ''refused'' ]';
 			compile: 'primitiveRegisterNumberedPrimitive: handle index: index refuses == true ifTrue: [ self error: ''refused'' ]';
-			compile: 'primitiveUnregisterNamedPrimitive: module name: name ^ true';
-			compile: 'primitiveUnregisterNumberedPrimitive: index ^ true';
+			compile: 'primitiveUnregisterNamedPrimitive: module name: name self unregistered add: { module. name }. ^ true';
+			compile: 'primitiveUnregisterNumberedPrimitive: index self unregistered add: index. ^ true';
 			compile: 'primitiveRetireUnit: handle self retired add: handle. ^ 1'.
 		{
-			[ :stub | stub installNamedPrimitive: 'aPrimitive' module: 'AModule' ir: 'ir' symbol: 'aSymbol' ].
-			[ :stub | stub installNumberedPrimitive: 580 ir: 'ir' symbol: 'aSymbol' ] } do: [ :install |
-			| stub first second |
+			({ 'AModule'. 'aPrimitive' } -> [ :stub |
+			 stub installNamedPrimitive: 'aPrimitive' module: 'AModule' ir: 'ir' symbol: 'aSymbol' ]).
+			(580 -> [ :stub | stub installNumberedPrimitive: 580 ir: 'ir' symbol: 'aSymbol' ]) } do: [ :each |
+			| install stub first second |
+			install := each value.
 			stub := stubEngineClass new.
 			first := install value: stub.
 			stub refuses: true.
@@ -288,7 +291,9 @@ LLVMOrcPrimitiveOverrideTest >> testRefusedNewVersionKeepsTheInstalledOverride [
 			self deny: first isValid.
 			self assert: stub activePrimitiveOverrides asArray equals: { second }.
 			self deny: first revert.
+			self assert: stub unregistered isEmpty.
 			self assert: second revert.
+			self assert: stub unregistered asArray equals: { each key }.
 			self assert: stub retired asArray equals: #( 2 1 3 ).
 			self assert: stub activePrimitiveOverrides isEmpty ] ]
 		ensure: [ stubEngineClass removeFromSystem ]
