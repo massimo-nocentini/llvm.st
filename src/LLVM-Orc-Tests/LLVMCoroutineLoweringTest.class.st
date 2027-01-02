@@ -189,6 +189,35 @@ LLVMCoroutineLoweringTest >> tearDown [
 ]
 
 { #category : 'tests - switched-resume' }
+LLVMCoroutineLoweringTest >> testDestroyBeforeTheEnd [
+
+	self defineTracingAllocator.
+	(self defineFunction: 'endless' returning: LLVMType ptr parameters: {  } do: [ :b :function |
+		 | coroutine loop |
+		 coroutine := LLVMCoroutine on: b.
+		 coroutine beginAllocatingWith: 'allocate' sizeType: LLVMType i64.
+		 loop := function appendBlock: 'loop'.
+		 b
+			 br: loop;
+			 positionAtEnd: loop.
+		 self print: 'step' on: b.
+		 coroutine suspend.
+		 b
+			 br: loop;
+			 positionAtEnd: coroutine cleanupBlock.
+		 self print: 'cleanup' on: b.
+		 coroutine endFreeingWith: 'release' ]) addAttribute: 'noinline'.
+	self defineMain: [ :b |
+		| handle |
+		handle := b call: 'endless' returnType: LLVMType ptr args: {  }.
+		b coroResume: handle.
+		self print: 'destroy' on: b.
+		b coroDestroy: handle.
+		self print: 'end' on: b ].
+	self assertOutput: 'alloc step step destroy cleanup free end'
+]
+
+{ #category : 'tests - switched-resume' }
 LLVMCoroutineLoweringTest >> testGeneratorIsSplit [
 
 	| lowered |
