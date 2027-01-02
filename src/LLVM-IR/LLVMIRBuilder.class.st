@@ -375,7 +375,7 @@ LLVMIRBuilder >> coroCheckFunctionPointer: aGlobal [
 LLVMIRBuilder >> coroCheckIn: idNames for: aName [
 	"The current function must be a coroutine of the right kind: each has its own suspend and end."
 
-	(idNames anySatisfy: [ :each | self coroHasCall: each , '(' with: '' ]) ifFalse: [
+	(idNames anySatisfy: [ :each | self currentFunction hasCall: each , '(' with: '' ]) ifFalse: [
 		self error: aName , ' needs a ' , (' or ' join: idNames) , ' in function ' , self currentFunction name ]
 ]
 
@@ -383,7 +383,7 @@ LLVMIRBuilder >> coroCheckIn: idNames for: aName [
 LLVMIRBuilder >> coroCheckNoOther: aNamePrefix [
 	"LLVM stops with a fatal error when a coroutine has two of these."
 
-	(self coroHasCall: aNamePrefix with: '') ifTrue: [
+	(self currentFunction hasCall: aNamePrefix with: '') ifTrue: [
 		self error: 'Function ' , self currentFunction name , ' already has a ' , aNamePrefix ]
 ]
 
@@ -493,7 +493,7 @@ LLVMIRBuilder >> coroEnd: handleOrNil unwind: aBoolean [
 	of a switched-resume coroutine, and is unreachable in the others unless aBoolean is true, which stands for a block that
 	unwinds. CoroEarly replaces a missing handle."
 
-	(aBoolean = false and: [ self coroHasCall: 'llvm.coro.id.retcon.once(' with: '' ]) ifTrue: [
+	(aBoolean = false and: [ self currentFunction hasCall: 'llvm.coro.id.retcon.once(' with: '' ]) ifTrue: [
 		self currentFunction coroutinePrototype ifNotNil: [ :prototype |
 			prototype returnType isVoid ifFalse: [
 				self error: 'The continuation of ' , self currentFunction name , ' must return ' , prototype returnType irString
@@ -508,7 +508,7 @@ LLVMIRBuilder >> coroEnd: handleOrNil unwind: aBoolean resultsToken: aToken [
 		coroCheckBoolean: aBoolean for: 'llvm.coro.end';
 		coroCheckIn: self coroIdNames for: 'llvm.coro.end'.
 	handleOrNil ifNotNil: [ self coroCheckPointer: handleOrNil for: 'llvm.coro.end' ].
-	(aBoolean not and: [ self coroHasCall: 'llvm.coro.end(' with: ', i1 false, ' ]) ifTrue: [
+	(aBoolean not and: [ self currentFunction hasCall: 'llvm.coro.end(' with: ', i1 false, ' ]) ifTrue: [
 		self error: 'Function ' , self currentFunction name , ' already has a llvm.coro.end without unwind' ].
 	^ self
 		  callIntrinsic: 'llvm.coro.end'
@@ -648,14 +648,6 @@ LLVMIRBuilder >> coroHandleFromPromise: promiseValue align: alignInteger [
 	"Emit `@llvm.coro.promise` in the other direction: from the address of the promise to the handle."
 
 	^ self coroPromise: promiseValue align: alignInteger from: true name: 'hdl'
-]
-
-{ #category : 'private - coroutines' }
-LLVMIRBuilder >> coroHasCall: aNamePrefix with: aString [
-
-	^ self currentFunction blocks anySatisfy: [ :block |
-		  block instructions anySatisfy: [ :each |
-			  (each includesSubstring: '@' , aNamePrefix) and: [ aString isEmpty or: [ each includesSubstring: aString ] ] ] ]
 ]
 
 { #category : 'coroutines - switched-resume' }
@@ -950,9 +942,9 @@ LLVMIRBuilder >> coroSuspend: saveTokenOrNil final: aBoolean [
 	self coroCheckIn: #( 'llvm.coro.id' ) for: 'llvm.coro.suspend'.
 	saveTokenOrNil ifNotNil: [ self coroCheckToken: saveTokenOrNil from: #( 'llvm.coro.save' ) for: 'llvm.coro.suspend' ].
 	self coroCheckBoolean: aBoolean for: 'llvm.coro.suspend'.
-	(saveTokenOrNil isNotNil and: [ self coroHasCall: 'llvm.coro.suspend(' with: '(' , saveTokenOrNil typedOperand , ',' ]) ifTrue: [
+	(saveTokenOrNil isNotNil and: [ self currentFunction hasCall: 'llvm.coro.suspend(' with: '(' , saveTokenOrNil typedOperand , ',' ]) ifTrue: [
 		self error: 'The ' , saveTokenOrNil typedOperand , ' already has its llvm.coro.suspend' ].
-	(aBoolean and: [ self coroHasCall: 'llvm.coro.suspend(' with: ', i1 true)' ]) ifTrue: [
+	(aBoolean and: [ self currentFunction hasCall: 'llvm.coro.suspend(' with: ', i1 true)' ]) ifTrue: [
 		self error: 'Function ' , self currentFunction name , ' already has a final llvm.coro.suspend' ].
 	^ self
 		  callIntrinsic: 'llvm.coro.suspend'

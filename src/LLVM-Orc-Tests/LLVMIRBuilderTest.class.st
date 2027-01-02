@@ -383,6 +383,20 @@ LLVMIRBuilderTest >> testFrameModelOffsets [
 ]
 
 { #category : 'tests' }
+LLVMIRBuilderTest >> testFunctionHasCallWithAText [
+	"The name is a prefix, and both must be in the same instruction of any block."
+
+	| fn |
+	fn := (LLVMModule named: 'm') defineFunction: 'f' returnType: LLVMType void paramTypes: {  } paramNames: {  }.
+	(fn appendBlock: 'entry') addInstruction: 'call void @other(i1 false)'.
+	(fn appendBlock: 'next') addInstruction: 'call void @llvm.coro.end(ptr null, i1 true)'.
+	self assert: (fn hasCall: 'llvm.coro.end(' with: ', i1 true)').
+	self assert: (fn hasCall: 'llvm.coro' with: '').
+	self deny: (fn hasCall: 'llvm.coro(' with: '').
+	self deny: (fn hasCall: 'llvm.coro.end(' with: 'i1 false')
+]
+
+{ #category : 'tests' }
 LLVMIRBuilderTest >> testModuleMetadataAndDeterministicPrinting [
 
 	| ir1 ir2 |

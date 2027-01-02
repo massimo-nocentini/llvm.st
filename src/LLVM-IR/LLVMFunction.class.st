@@ -145,6 +145,15 @@ LLVMFunction >> hasAttribute: aString [
 	^ attributes isNotNil and: [ attributes substrings includes: aString ]
 ]
 
+{ #category : 'testing' }
+LLVMFunction >> hasCall: aNamePrefix with: aString [
+	"Whether an instruction calls a function whose name starts so, and contains aString, which may be empty."
+
+	^ blocks anySatisfy: [ :block |
+		  block instructions anySatisfy: [ :each |
+			  (each includesSubstring: '@' , aNamePrefix) and: [ each includesSubstring: aString ] ] ]
+]
+
 { #category : 'initialization' }
 LLVMFunction >> initializeNamed: aName returnType: aRetType paramTypes: aParamTypes paramNames: aParamNames in: anLLVMModule [
 
