@@ -297,6 +297,46 @@ LLVMCanonicalLowerersTest >> stateOf: machine compiler: aWasmCompilerOrNil [
 ]
 
 { #category : 'tests' }
+LLVMCanonicalLowerersTest >> testAtCacheEntryIsTheOneOfTheInterpreter [
+	"The handlers look in the cache that the C code of interp.c fills, so both must go by the same constants."
+
+	| source constantNamed |
+	source := LLVMInterpPreparer
+		          prepareInterpSource: LLVMCanonicalAndInterpPreparerTest new syntheticInterpSource
+		          bridgeDir: '/vm/llvmir'
+		          withJIT: false
+		          withAOT: false.
+	constantNamed := [ :name |
+		                 | text |
+		                 text := ((source lines detect: [ :line | line beginsWith: '#define ' , name , ' ' ]) substrings: ' ') last.
+		                 (text beginsWith: '0x')
+			                 ifTrue: [ Integer readFrom: (text allButFirst: 2) base: 16 ]
+			                 ifFalse: [ text asInteger ] ].
+	#( 16r8008 16r81F8 16r8200 16r12345678 ) do: [ :receiver |
+		#( 0 1 ) do: [ :isPut |
+			| index |
+			index := ((receiver bitShift: -1) bitAnd: (constantNamed value: 'AtCacheMask'))
+			         + (isPut * (constantNamed value: 'AtPutBase')).
+			self
+				exitsOf: 'define dso_local i64 @bc_entry() {
+entry:
+  %v = tail call i64 @vm_stack_pop()
+  %e = tail call ptr @vm_at_cache_entry(i64 %v, i32 ' , isPut printString , ')
+  %i = ptrtoint ptr %e to i64
+  tail call void @vm_stack_push(i64 %i)
+  %r = tail call i64 @vm_dispatch_next(i32 2)
+  ret i64 %r
+}'
+				function: 'bc_entry'
+				stack: { receiver }
+				prepare: [ :machine | machine wordAt: self vmAddress + LLVMHotStateOffsets offAc put: 16r9000 ]
+				do: [ :exit :machine :description |
+					self
+						assert: description , ' ' , exit value first printString
+						equals: description , ' ' , (16r9000 + (index * 8)) printString ] ] ]
+]
+
+{ #category : 'tests' }
 LLVMCanonicalLowerersTest >> testBackwardJumpsKeepTheStackForTheEvents [
 	"The jump stops for events when the stack pointer is under the limit. The whole stack is then in memory and ip at the target."
 
