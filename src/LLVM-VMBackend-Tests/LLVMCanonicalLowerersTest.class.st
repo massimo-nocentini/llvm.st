@@ -312,6 +312,34 @@ entry:
 ]
 
 { #category : 'tests' }
+LLVMCanonicalLowerersTest >> testBlocksMeetWithTheStackOfThePredecessor [
+
+	{
+		(1 -> #( 11 1002 )).
+		(0 -> #( 22 1002 )) } do: [ :each |
+		self
+			exitsOf: 'define dso_local i64 @bc_meet() {
+entry:
+  %v = tail call i64 @vm_stack_pop()
+  %c = trunc i64 %v to i1
+  br i1 %c, label %left, label %right
+left:
+  tail call void @vm_stack_push(i64 11)
+  br label %join
+right:
+  tail call void @vm_stack_push(i64 22)
+  br label %join
+join:
+  %r = tail call i64 @vm_dispatch_next(i32 2)
+  ret i64 %r
+}'
+			function: 'bc_meet'
+			stack: { each key. 1002 }
+			do: [ :exit :machine :description |
+				self assert: description , ' ' , exit printString equals: description , ' ' , (#next -> each value) printString ] ]
+]
+
+{ #category : 'tests' }
 LLVMCanonicalLowerersTest >> testColdExitsKeepTheStack [
 	"The interpreter does the bytecode again from its start. It finds the top where the name of the exit says it is."
 
