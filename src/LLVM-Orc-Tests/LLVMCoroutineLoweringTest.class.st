@@ -387,6 +387,41 @@ LLVMCoroutineLoweringTest >> testDestroyBeforeTheEnd [
 	self assertOutput: 'alloc step step destroy cleanup free end'
 ]
 
+{ #category : 'tests - switched-resume' }
+LLVMCoroutineLoweringTest >> testFrameAlignment [
+	"The frame holds a variable with an alignment of 64, so the coroutine asks for its alignment."
+
+	self defineFunction: 'aligned' returning: LLVMType ptr parameters: {  } do: [ :b :function |
+		| id variable size handle suspend resume cleanup |
+		id := b coroIdAlign: 0 promise: nil.
+		variable := b alloca: LLVMType i32 name: 'variable' align: 64.
+		size := b coroSize: LLVMType i64.
+		self print: (b coroAlign: LLVMType i32) on: b.
+		module declareFunction: 'aligned_alloc' returnType: LLVMType ptr paramTypes: { LLVMType i64. LLVMType i64 }.
+		handle := b
+			          coroBegin: id
+			          memory: (b call: 'aligned_alloc' returnType: LLVMType ptr args: { b coroAlign: LLVMType i64. size }).
+		b store: (LLVMValue i32: 42) to: variable align: 64.
+		suspend := function appendBlock: 'suspend'.
+		resume := function appendBlock: 'resume'.
+		cleanup := function appendBlock: 'cleanup'.
+		b
+			switch: (b coroSuspend: nil final: false) default: suspend cases: { 0 -> resume. 1 -> cleanup };
+			positionAtEnd: resume.
+		self print: (b load: LLVMType i32 from: variable align: 64) on: b.
+		b
+			br: cleanup;
+			positionAtEnd: cleanup;
+			coroFree: id frame: handle;
+			br: suspend;
+			positionAtEnd: suspend;
+			coroEnd: handle unwind: false;
+			ret: handle ].
+	self defineMain: [ :b | b coroResume: (b call: 'aligned' returnType: LLVMType ptr args: {  }) ].
+	"Optimized, LLVM keeps the constant out of the frame."
+	self assertOutput: '64 42' optimized: '8 42'
+]
+
 { #category : 'tests - elision' }
 LLVMCoroutineLoweringTest >> testFrameElidedWhenTheCoroutineEndsByItself [
 	"Without a final suspend the second part runs into the cleanup."
