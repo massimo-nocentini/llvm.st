@@ -903,3 +903,101 @@ LLVMOrcAsyncAndCacheTest >> testUnavailablePluginSafeDefaults [
 	self assert: (report includesSubstring: 'LLVMOrcEngine: unavailable').
 	self assert: (report includesSubstring: 'asyncCompile: false')
 ]
+
+{ #category : 'tests' }
+LLVMOrcAsyncAndCacheTest >> testAsyncCompilationWorksInAForkedChild [
+	"The child has no compiler thread: jobs of the parent must end there and new ones must compile."
+
+	| call source poll pid status units kill |
+	self skipUnlessAsyncPluginAvailable.
+	Smalltalk os isWindows ifTrue: [ ^ self skip ].
+	engine enable.
+	units := OrderedCollection new.
+	call := [ :declaration :expression |
+	        | unit |
+	        unit := engine
+		                compilePrimitiveIR: declaration , '
+declare i64 @llvmir_prim_stack_value(i64)
+declare void @llvmir_prim_pop_then_push(i64, i64)
+define void @p() {
+  %s = alloca i32
+  store i32 -1, ptr %s
+  %oop = call i64 @llvmir_prim_stack_value(i64 0)
+  %a = ashr i64 %oop, 3
+  %arg = trunc i64 %a to i32
+  ' , expression , '
+  %x = sext i32 %r to i64
+  %sh = shl i64 %x, 3
+  %res = or i64 %sh, 1
+  call void @llvmir_prim_pop_then_push(i64 3, i64 %res)
+  ret void
+}
+!llvmir.orc.extern_c = !{!0}
+!0 = !{i32 1}'
+		                symbol: 'p'
+		                name: 'fork_probe'
+		                optLevel: 1.
+	        units add: unit ].
+	source := 'define i64 @d(ptr %vm, ptr %sp, ptr %fp, i64 %m, i32 %pc) nounwind { ret i64 0 }
+!llvmir.aot.entries = !{!0}
+!0 = !{!"d", !"0x1", !"0x2", i32 4}'.
+	poll := [ :job :pause |
+	        | answer count |
+	        count := 0.
+	        [
+	        answer := (engine primitivePollAsync: job) first.
+	        answer = 0 and: [ count < 1000 ] ] whileTrue: [
+		        count := count + 1.
+		        engine invokePrimitiveUnit: pause with: 10000 ].
+	        answer ].
+	[
+	| fork exit wait pause before |
+	fork := call value: 'declare i32 @fork()' value: '%r = call i32 @fork()'.
+	exit := call value: 'declare void @_exit(i32)' value: '%r = add i32 %arg, 0
+  call void @_exit(i32 %arg)'.
+	wait := call
+		        value: 'declare i32 @waitpid(i32, ptr, i32)'
+		        value: '%w = call i32 @waitpid(i32 %arg, ptr %s, i32 1)
+  %r = load i32, ptr %s'.
+	kill := call value: 'declare i32 @kill(i32, i32)' value: '%r = call i32 @kill(i32 %arg, i32 9)'.
+	pause := call
+		         value: 'declare i32 @usleep(i32)'
+		         value: '%r = call i32 @usleep(i32 %arg)'.
+	before := (1 to: 8) collect: [ :i |
+		          engine
+			          primitiveCompileAsync: source
+			          name: 'before_fork'
+			          opt: 2
+			          semaphoreIndex: 0 ].
+	pid := engine invokePrimitiveUnit: fork with: 0.
+	pid = 0 ifTrue: [ "the child: never return to the test runner"
+		| result |
+		result := [
+		          ((before collect: [ :job | poll value: job value: pause ])
+			           allSatisfy: [ :answer | answer = 1 or: [ answer = -1 ] ])
+			          ifFalse: [ 3 ]
+			          ifTrue: [
+				          (poll
+					           value: (engine
+							            primitiveCompileAsync: source
+							            name: 'after_fork'
+							            opt: 0
+							            semaphoreIndex: 0)
+					           value: pause) = 1
+					          ifTrue: [ 42 ]
+					          ifFalse: [ 4 ] ] ]
+			          on: Error
+			          do: [ :ex | ex return: 5 ].
+		engine invokePrimitiveUnit: exit with: result ].
+	self assert: pid > 0.
+	status := -1.
+	1 to: 3000 do: [ :i |
+		status = -1 ifTrue: [
+			status := engine invokePrimitiveUnit: wait with: pid.
+			status = -1 ifTrue: [ engine invokePrimitiveUnit: pause with: 10000 ] ] ].
+	self assert: status >> 8 equals: 42.
+	before do: [ :job | self assert: (poll value: job value: pause) equals: 1 ] ] ensure: [
+		(pid isNotNil and: [ pid > 0 and: [ status = -1 ] ]) ifTrue: [
+			engine invokePrimitiveUnit: kill with: pid ].
+		units do: [ :each | engine retireCodeUnit: each ] ]
+]
