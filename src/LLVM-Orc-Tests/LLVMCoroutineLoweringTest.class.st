@@ -387,6 +387,42 @@ LLVMCoroutineLoweringTest >> testDestroyBeforeTheEnd [
 	self assertOutput: 'alloc step step destroy cleanup free end'
 ]
 
+{ #category : 'tests - elision' }
+LLVMCoroutineLoweringTest >> testElideSafeCallPutsTheFrameIntoTheCaller [
+	"Both print their allocations, and the inner one is destroyed before the outer one goes on."
+
+	| passes |
+	self defineTracingAllocator.
+	self defineGenerator.
+	self defineFunction: 'outer' returning: LLVMType ptr parameters: {  } do: [ :b |
+		| coroutine inner |
+		self
+			should: [ b callElideSafe: 'generator' args: { LLVMValue i32: 7 } ]
+			raise: Error
+			whoseDescriptionIncludes: 'function outer is no coroutine'
+			description: 'refused outside of a coroutine'.
+		coroutine := LLVMCoroutine on: b.
+		coroutine beginAllocatingWith: 'allocate' sizeType: LLVMType i64.
+		inner := b callElideSafe: 'generator' args: { LLVMValue i32: 7 }.
+		coroutine suspend.
+		b coroResume: inner.
+		self print: (b load: LLVMType i32 from: (b coroPromise: inner align: 4) align: 4) on: b.
+		b coroDestroy: inner.
+		coroutine
+			finalSuspend;
+			endFreeingWith: 'release' ].
+	self defineMain: [ :b |
+		| handle |
+		handle := b call: 'outer' returnType: LLVMType ptr args: {  }.
+		b
+			coroResume: handle;
+			coroDestroy: handle ].
+	self assert: (module printIR includesSubstring: '= call ptr @generator(i32 7) coro_elide_safe').
+	passes := 'coro-early,cgscc(coro-split%1),coro-cleanup'.
+	self assert: (self outputWithPasses: (passes copyReplaceAll: '%1' with: '')) equals: 'alloc alloc 1 free free'.
+	self assert: (self outputWithPasses: (passes copyReplaceAll: '%1' with: ',coro-annotation-elide')) equals: 'alloc 1 free'
+]
+
 { #category : 'tests - switched-resume' }
 LLVMCoroutineLoweringTest >> testFrameAlignment [
 	"The frame holds a variable with an alignment of 64, so the coroutine asks for its alignment."

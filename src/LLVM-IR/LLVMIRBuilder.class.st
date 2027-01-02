@@ -57,6 +57,24 @@ LLVMIRBuilder >> address32: aBoolean [
 	address32 := aBoolean == true
 ]
 
+{ #category : 'coroutines - switched-resume' }
+LLVMIRBuilder >> callElideSafe: aFunctionNameOrValue args: args [
+	"Call a coroutine that answers its handle with the attribute coro_elide_safe: a promise that it is destroyed before
+	the calling coroutine is, and that the caller does not hand it on. The pass coro-annotation-elide then needs no
+	allocation for it. The callee must use coroAlloc: and coroFree:frame:."
+
+	(self currentFunction hasAttribute: 'presplitcoroutine') ifFalse: [
+		self error: 'The function ' , self currentFunction name , ' is no coroutine, coro_elide_safe has no effect there' ].
+	^ self
+		  emitCallTarget: (self calleeOperandStringFor: aFunctionNameOrValue)
+		  callingConv: (self callingConvForCallee: aFunctionNameOrValue)
+		  signatureType: nil
+		  returnType: LLVMType ptr
+		  args: args
+		  attributes: 'coro_elide_safe'
+		  name: 'hdl'
+]
+
 { #category : 'calls' }
 LLVMIRBuilder >> callIndirect: fnPtrValue callingConv: aStringOrNil returnType: aReturnType paramTypes: aParamTypesArray args: argsArray name: prefixString [
 
@@ -1038,6 +1056,30 @@ LLVMIRBuilder >> coroVoidIntrinsic: aName pointer: aValue [
 		  name: ''
 ]
 
+{ #category : 'private' }
+LLVMIRBuilder >> emitCallTarget: calleeStr callingConv: ccOrNil signatureType: fnTypeOrNil returnType: aReturnType args: argsArray attributes: attributesOrNil name: prefixString [
+
+	| argStr typeStr ccPrefix line reg |
+	argStr := String streamContents: [ :s |
+		          argsArray withIndexDo: [ :arg :i |
+			          i > 1 ifTrue: [ s nextPutAll: ', ' ].
+			          s nextPutAll: arg typedOperand ] ].
+	typeStr := fnTypeOrNil
+		           ifNil: [ aReturnType irString ]
+		           ifNotNil: [ fnTypeOrNil irString ].
+	ccPrefix := (ccOrNil notNil and: [ ccOrNil isNotEmpty ])
+		            ifTrue: [ ccOrNil , ' ' ]
+		            ifFalse: [ '' ].
+	line := 'call ' , ccPrefix , typeStr , ' ' , calleeStr , '(' , argStr , ')'.
+	attributesOrNil ifNotNil: [ line := line , ' ' , attributesOrNil ].
+	aReturnType isVoid ifTrue: [
+		currentBlock addInstruction: line.
+		^ nil ].
+	reg := self newRegisterPrefixed: prefixString type: aReturnType.
+	currentBlock addInstruction: reg irOperand , ' = ' , line.
+	^ reg
+]
+
 { #category : 'accessing' }
 LLVMIRBuilder >> emitInvariantGroupOnSpurHeaders [
 
@@ -1675,26 +1717,14 @@ LLVMIRBuilder >> currentModule [
 { #category : 'private' }
 LLVMIRBuilder >> emitCallTarget: calleeStr callingConv: ccOrNil signatureType: fnTypeOrNil returnType: aReturnType args: argsArray name: prefixString [
 
-	| argStr typeStr ccPrefix line reg |
-	argStr := String streamContents: [ :s |
-		          argsArray withIndexDo: [ :arg :i |
-			          i > 1 ifTrue: [ s nextPutAll: ', ' ].
-			          s nextPutAll: arg typedOperand ] ].
-	typeStr := fnTypeOrNil
-		           ifNil: [ aReturnType irString ]
-		           ifNotNil: [ fnTypeOrNil irString ].
-	ccPrefix := (ccOrNil notNil and: [ ccOrNil isNotEmpty ])
-		            ifTrue: [ ccOrNil , ' ' ]
-		            ifFalse: [ '' ].
-	aReturnType isVoid ifTrue: [
-		line := 'call ' , ccPrefix , typeStr , ' ' , calleeStr , '(' , argStr , ')'.
-		currentBlock addInstruction: line.
-		^ nil ].
-	reg := self newRegisterPrefixed: prefixString type: aReturnType.
-	line := reg irOperand , ' = call ' , ccPrefix , typeStr , ' ' , calleeStr , '('
-	        , argStr , ')'.
-	currentBlock addInstruction: line.
-	^ reg
+	^ self
+		  emitCallTarget: calleeStr
+		  callingConv: ccOrNil
+		  signatureType: fnTypeOrNil
+		  returnType: aReturnType
+		  args: argsArray
+		  attributes: nil
+		  name: prefixString
 ]
 
 { #category : 'private' }
