@@ -116,6 +116,19 @@ LLVMToolchainTest >> testMissingToolIsReported [
 	self withTools: #( 'opt' 'llc' ) do: [ self assert: toolchain missingTools isNil ]
 ]
 
+{ #category : 'tests - running' }
+LLVMToolchainTest >> testProgramThatFails [
+
+	| module |
+	self skipWithout: toolchain missingToolsToRun.
+	module := self programDoing: [ :b | b callIntrinsic: 'llvm.trap' returnType: LLVMType void paramTypes: {  } args: {  } name: '' ].
+	self
+		should: [ toolchain outputOf: module passes: 'default<O0>' ]
+		raise: Error
+		whoseDescriptionIncludes: 'The program failed with exit code 1'
+		description: 'no error'
+]
+
 { #category : 'tests - lowering' }
 LLVMToolchainTest >> testReleaseDeletesTheFiles [
 

@@ -41,6 +41,24 @@ LLVMToolchain >> directory [
 	^ directory
 ]
 
+{ #category : 'private' }
+LLVMToolchain >> errorText [
+	"What the last command wrote to stderr."
+
+	^ (directory / 'stderr.txt') contents
+]
+
+{ #category : 'private' }
+LLVMToolchain >> exitCodeOf: aCommand [
+	"Run the shell command in my directory. As in the shell, 128 and the number of the signal stand for a command that a
+	signal ended."
+
+	| status signal |
+	status := LibC uniqueInstance system: 'cd "' , directory fullName , '" && { ' , aCommand , '; } 2>stderr.txt'.
+	signal := status bitAnd: 127.
+	^ signal = 0 ifTrue: [ status bitShift: -8 ] ifFalse: [ signal + 128 ]
+]
+
 { #category : 'initialization' }
 LLVMToolchain >> initialize [
 
@@ -108,23 +126,25 @@ LLVMToolchain >> release [
 
 { #category : 'private' }
 LLVMToolchain >> run: aToolName with: arguments [
-	"Run a tool in my directory. Signal an error with its text when it fails."
+	"Run a tool. Signal an error with its text when it fails."
 
-	| tool status |
+	| tool |
 	tool := (self class toolNamed: aToolName) ifNil: [ self error: 'There is no ' , aToolName , ' on this machine' ].
-	status := LibC uniqueInstance system: 'cd "' , directory fullName , '" && "' , tool , '" ' , arguments , ' 2>stderr.txt'.
-	status = 0 ifFalse: [ self error: aToolName , ' ' , arguments , ' failed: ' , (directory / 'stderr.txt') contents ]
+	(self exitCodeOf: '"' , tool , '" ' , arguments) = 0 ifFalse: [
+		self error: aToolName , ' ' , arguments , ' failed: ' , self errorText ]
 ]
 
 { #category : 'private' }
 LLVMToolchain >> runProgram [
-	"The shell sets the limit of processor time. macOS has no command for a limit, but every shell has ulimit."
+	"The shell sets the limit of processor time. macOS has no command for a limit, but every shell has ulimit. SIGXCPU is
+	signal 24 on both."
 
-	| status |
-	status := LibC uniqueInstance system:
-		          'cd "' , directory fullName , '" && { ulimit -c 0 && ulimit -S -t ' , secondsToRun printString
-		          , ' && ./program > output.txt; } 2>stderr.txt'.
-	status = 0 ifFalse: [ self error: 'The program was stopped after ' , secondsToRun printString , ' s of processor time' ]
+	| exitCode |
+	exitCode := self exitCodeOf: 'ulimit -c 0 && ulimit -S -t ' , secondsToRun printString , ' && ./program > output.txt'.
+	exitCode = 0 ifTrue: [ ^ self ].
+	exitCode = (128 + 24) ifTrue: [
+		self error: 'The program was stopped after ' , secondsToRun printString , ' s of processor time' ].
+	self error: 'The program failed with exit code ' , exitCode printString , ': ' , self errorText
 ]
 
 { #category : 'accessing' }
