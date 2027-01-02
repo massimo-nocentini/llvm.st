@@ -534,6 +534,7 @@ LLVMCoroutineIntrinsicsTest >> testCoroSaveAndSuspend [
 	builder coroSuspend: save final: true.
 	self assertLast: '%susp.4 = call i8 @llvm.coro.suspend(token %save.3, i1 true)'.
 	self should: [ builder coroSuspend: nil final: true ] refuseWith: 'already has a final llvm.coro.suspend'.
+	self should: [ builder coroSuspend: save final: false ] refuseWith: 'token %save.3 already has its llvm.coro.suspend'.
 	self should: [ builder coroSuspend: id final: false ] refuseWith: 'needs the token of llvm.coro.save, got token %id.0'.
 	self should: [ builder coroSuspend: nil final: 1 ] refuseWith: 'must be true or false, got 1'.
 	self should: [ builder coroSave: nil ] refuseWith: 'llvm.coro.save needs a ptr, got nil'

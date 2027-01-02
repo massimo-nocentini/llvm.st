@@ -975,12 +975,14 @@ LLVMIRBuilder >> coroSubfunctionAddress: handleValue index: anInteger [
 { #category : 'coroutines - switched-resume' }
 LLVMIRBuilder >> coroSuspend: saveTokenOrNil final: aBoolean [
 	"Emit `@llvm.coro.suspend` of a switched-resume coroutine. The i8 that it answers goes into a switch: 0 resumed,
-	1 destroyed, anything else (the default) suspended. Without a save token the state is saved here.
+	1 destroyed, anything else (the default) suspended. Without a save token the state is saved here, and a token is for one suspend.
 	At the final suspend, one for each coroutine, coroDone: becomes true and only destroying is allowed."
 
 	self coroCheckIn: #( 'llvm.coro.id' ) for: 'llvm.coro.suspend'.
 	saveTokenOrNil ifNotNil: [ self coroCheckToken: saveTokenOrNil from: #( 'llvm.coro.save' ) for: 'llvm.coro.suspend' ].
 	self coroCheckBoolean: aBoolean for: 'llvm.coro.suspend'.
+	(saveTokenOrNil isNotNil and: [ self coroHasCall: 'llvm.coro.suspend(' with: '(' , saveTokenOrNil typedOperand , ',' ]) ifTrue: [
+		self error: 'The ' , saveTokenOrNil typedOperand , ' already has its llvm.coro.suspend' ].
 	(aBoolean and: [ self coroHasCall: 'llvm.coro.suspend(' with: ', i1 true)' ]) ifTrue: [
 		self error: 'Function ' , self currentFunction name , ' already has a final llvm.coro.suspend' ].
 	^ self
