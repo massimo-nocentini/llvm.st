@@ -224,6 +224,13 @@ LLVMCoroutineLoweringTest >> print: aStringOrValue on: aBuilder [
 		ifFalse: [ aBuilder printLine: '%d' with: { aStringOrValue } ]
 ]
 
+{ #category : 'helpers - modules' }
+LLVMCoroutineLoweringTest >> scriptsOfThePatterns [
+	"The pragmas that give the methods an icon in the browser."
+
+	^ (LLVMCoroutinePatterns class methods flatCollect: [ :each | each pragmas ]) select: [ :each | each selector = #script: ]
+]
+
 { #category : 'running' }
 LLVMCoroutineLoweringTest >> setUp [
 
@@ -387,6 +394,14 @@ LLVMCoroutineLoweringTest >> testCleanupWithABranch [
 		b coroDestroy: (b call: 'owner' returnType: LLVMType ptr args: { inner }).
 		self print: 'end' on: b ].
 	self assertOutput: 'closed closed end'
+]
+
+{ #category : 'tests - patterns' }
+LLVMCoroutineLoweringTest >> testCommentNamesThePatterns [
+
+	| names |
+	names := self scriptsOfThePatterns collect: [ :each | '`' , each method selector , '`' ].
+	self assert: (names reject: [ :each | LLVMCoroutinePatterns comment includesSubstring: each ]) asArray equals: #(  )
 ]
 
 { #category : 'tests - elision' }
@@ -890,7 +905,7 @@ LLVMCoroutineLoweringTest >> testPatternsAnswerValidModules [
 	"The browser evaluates the script when the icon of the method is clicked."
 
 	| scripts |
-	scripts := (LLVMCoroutinePatterns class methods flatCollect: [ :each | each pragmas ]) select: [ :each | each selector = #script: ].
+	scripts := self scriptsOfThePatterns.
 	self deny: scripts isEmpty.
 	scripts do: [ :each |
 		self assert: each arguments first equals: 'self ' , each method selector , ' inspect'.

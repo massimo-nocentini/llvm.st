@@ -33,6 +33,8 @@ b ret: (LLVMValue i32: 0).
 module
 ```
 
+`LLVMCoroutinePatterns` shows what coroutines are good for, with a program for each use.
+
 The frame has the alignment that its variables need, and the values that live across a suspend. `beginAllocatingWith:sizeType:` is for functions like malloc, which give a fixed alignment. Where the frame needs more, as for the wide vectors of AVX, use `beginAllocatingAlignedWith:sizeType:` with a function like aligned_alloc.
 
 `opt -O2` lowers coroutines like everything else. Alone their passes are `-passes=""coro-early,cgscc(coro-split),coro-cleanup""`, with coro-elide and coro-annotation-elide to avoid allocations. `LLVMCoroutineLoweringTest` has programs for all ABIs, `LLVMCoroutineWasmTest` runs them as WebAssembly.

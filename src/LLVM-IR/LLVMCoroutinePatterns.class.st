@@ -7,6 +7,16 @@ A coroutine is a function that can stop in the middle and go on later from the s
 - The *promise* is a variable in the frame that others can reach through the handle. Values come out of the coroutine there.
 - At its *final suspend* a coroutine is done: it cannot be resumed any more. To *destroy* it, done or not, runs its cleanup and frees the frame.
 
+The patterns, from simple to difficult:
+- `generator`: a function that hands out many values, one at a time.
+- `earlyCancel`: stop a coroutine in the middle, and give back what it holds.
+- `lazyPipeline`: a source, a filter and a map, each with its own loop.
+- `treeWalk`: go through a tree with plain recursion, and take the values as a sequence.
+- `sameFringe`: compare two such walks, one value of each at a time.
+- `producerAndConsumer`: two coroutines that go on with each other, with nobody in between.
+- `cooperativeScheduler`: many tasks that take turns on one thread.
+- `asyncAwait`: wait for an answer as if it were the result of a call.
+
 Each pattern answers an `LLVMModule`. Its program prints lines of the form 'who: what', so the output shows how control moves. Click on the icon of a method to inspect the module, or run it:
 
 ```smalltalk
