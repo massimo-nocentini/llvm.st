@@ -656,6 +656,22 @@ LLVMCoroutineIntrinsicsTest >> testCoroSuspendAsync [
 	self assertDeclared: 'declare { i32, ptr } @llvm.coro.suspend.async.sl_i32p0s(i32, ptr, ptr, ...)'
 ]
 
+{ #category : 'tests - async' }
+LLVMCoroutineIntrinsicsTest >> testCoroSuspendAsyncWithADebugLocation [
+	"The location is part of the line that defines the value of coroAsyncResume."
+
+	self beginAsyncCoroutine.
+	builder currentDebugLocationId: 7.
+	builder
+		coroSuspendAsync: builder coroAsyncResume
+		projection: 'project'
+		tailCall: 'go'
+		args: function arguments
+		resumedWith: { LLVMType i32. LLVMType ptr }
+		contextIndex: 1.
+	self assertLast: '%susp.3 = call { i32, ptr } (i32, ptr, ptr, ...) @llvm.coro.suspend.async.sl_i32p0s(i32 1, ptr %resume.2, ptr @project, ptr @go, i32 %n, ptr %context), !dbg !7'
+]
+
 { #category : 'tests - returned continuation' }
 LLVMCoroutineIntrinsicsTest >> testCoroSuspendRetcon [
 

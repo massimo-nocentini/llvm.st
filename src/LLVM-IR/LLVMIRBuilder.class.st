@@ -1023,7 +1023,7 @@ LLVMIRBuilder >> coroSuspendAsync: resumeValue projection: projectionNameOrValue
 	| name projection function type |
 	name := 'llvm.coro.suspend.async'.
 	self coroCheckIn: #( 'llvm.coro.id.async' ) for: name.
-	((self coroDefinitionOf: resumeValue) = 'call ptr @llvm.coro.async.resume()') ifFalse: [
+	((self coroDefinitionOf: resumeValue) beginsWith: 'call ptr @llvm.coro.async.resume()') ifFalse: [
 		self error: name , ' needs the value of llvm.coro.async.resume, got ' , resumeValue typedOperand ].
 	projection := self
 		              coroFunction: projectionNameOrValue
