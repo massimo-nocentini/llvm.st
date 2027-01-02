@@ -79,9 +79,12 @@ LLVMToolchainTest >> tearDown [
 
 { #category : 'tests - documentation' }
 LLVMToolchainTest >> testExampleOfTheClassComment [
+	"It makes a program for this machine, in my subclass too."
 
-	| parts |
-	self skipWithout: toolchain missingToolsToRun.
+	| native missing parts |
+	native := LLVMToolchain new.
+	missing := [ native missingToolsToRun ] ensure: [ native release ].
+	self skipWithout: missing.
 	parts := LLVMToolchain comment splitOn: '```'.
 	self assert: parts size equals: 3.
 	self assert: (LLVMToolchain compiler evaluate: (parts second allButFirst: 'smalltalk' size)) equals: 'the answer is 42' , String lf
