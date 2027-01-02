@@ -346,6 +346,16 @@ LLVMCoroutineIntrinsicsTest >> testCoroIdRetconOnce [
 	self assert: (function hasAttribute: 'presplitcoroutine')
 ]
 
+{ #category : 'tests - returned continuation' }
+LLVMCoroutineIntrinsicsTest >> testCoroPrepareRetcon [
+
+	self assert: (builder coroPrepareRetcon: function) type equals: LLVMType ptr.
+	self assertLast: '%prepared.0 = call ptr @llvm.coro.prepare.retcon(ptr @f)'.
+	self assertDeclared: 'declare ptr @llvm.coro.prepare.retcon(ptr)'.
+	self should: [ builder coroPrepareRetcon: (function argumentAt: 1) ] refuseWith: 'llvm.coro.prepare.retcon needs a function, got ptr %a'.
+	self should: [ builder coroPrepareRetcon: 'gone' ] refuseWith: 'Declare or define @gone first'
+]
+
 { #category : 'tests - handles' }
 LLVMCoroutineIntrinsicsTest >> testCoroResumeAndDestroy [
 

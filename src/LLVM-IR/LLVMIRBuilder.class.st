@@ -592,6 +592,28 @@ LLVMIRBuilder >> coroNoop [
 		  name: 'noop'
 ]
 
+{ #category : 'private - coroutines' }
+LLVMIRBuilder >> coroPrepare: aFunctionNameOrValue for: aName [
+
+	| function |
+	function := self coroFunction: aFunctionNameOrValue for: aName.
+	self coroTypeOfFunction: function.
+	^ self
+		  callIntrinsic: aName
+		  returnType: LLVMType ptr
+		  paramTypes: { LLVMType ptr }
+		  args: { function }
+		  name: 'prepared'
+]
+
+{ #category : 'coroutines - returned continuation' }
+LLVMIRBuilder >> coroPrepareRetcon: aFunctionNameOrValue [
+	"Emit `@llvm.coro.prepare.retcon`: the address of a coroutine for an indirect call, which LLVM cannot inline before the
+	coroutine is split."
+
+	^ self coroPrepare: aFunctionNameOrValue for: 'llvm.coro.prepare.retcon'
+]
+
 { #category : 'coroutines - handles' }
 LLVMIRBuilder >> coroPromise: handleValue align: alignInteger [
 	"Emit `@llvm.coro.promise`: the address of the promise of a switched-resume coroutine. The alignment must be the one of
