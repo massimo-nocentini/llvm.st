@@ -471,8 +471,8 @@ LLVMAOTClusterCompiler >> analyzeAcyclicClusterCallee: calleeMethod nargs: expec
 		temps := state first copy.
 		stack := state second copy.
 
-		(ins hasExtA and: [ (#( 226 227 228 233 234 240 243 ) includes: op) not ]) ifTrue: [ ^ nil ].
-		(ins hasExtB and: [ (#( 232 237 238 239 ) includes: op) not ]) ifTrue: [ ^ nil ].
+		(ins hasExtA and: [ (#( 226 227 228 234 240 243 ) includes: op) not ]) ifTrue: [ ^ nil ].
+		(ins hasExtB and: [ (#( 232 233 237 238 239 ) includes: op) not ]) ifTrue: [ ^ nil ].
 		ins isJump ifTrue: [
 			(ins isBackwardJump or: [
 				 ins jumpTarget isNil or: [

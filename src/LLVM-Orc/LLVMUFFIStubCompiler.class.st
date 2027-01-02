@@ -375,14 +375,8 @@ LLVMUFFIStubCompiler >> constantValueOf: anIns in: aCompiledMethod ifNone: aBloc
 	op = 79 ifTrue: [ ^ nil ].
 	op = 80 ifTrue: [ ^ 0 ].
 	op = 81 ifTrue: [ ^ 1 ].
-	op = 232 ifTrue: [
-		^ anIns operand + (anIns hasExtB
-			   ifTrue: [ anIns extB bitShift: 8 ]
-			   ifFalse: [ 0 ]) ].
-	op = 233 ifTrue: [
-		^ Character value: (anIns operand + (anIns hasExtA
-				    ifTrue: [ anIns extA bitShift: 8 ]
-				    ifFalse: [ 0 ])) ].
+	op = 232 ifTrue: [ ^ anIns pushIntegerValue ].
+	op = 233 ifTrue: [ ^ Character value: anIns charCode ].
 	^ aBlock value
 ]
 

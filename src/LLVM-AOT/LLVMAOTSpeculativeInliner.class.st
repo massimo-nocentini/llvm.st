@@ -108,10 +108,10 @@ LLVMAOTSpeculativeInliner class >> isEligibleForSpeculativeLeafInline: calleeMet
 		| op |
 		op := ins opcode.
 		(self isSupportedPureLeafOpcode: op) ifFalse: [ ^ false ].
-		(ins hasExtA and: [ (op = 226 or: [ op = 228 or: [ op = 233 ] ]) not ]) ifTrue: [
+		(ins hasExtA and: [ (op = 226 or: [ op = 228 ]) not ]) ifTrue: [
 			^ false ].
 		(ins hasExtB and: [
-			 (op = 232 or: [ op = 237 or: [ op = 238 or: [ op = 239 ] ] ]) not ]) ifTrue: [
+			 (#( 232 233 237 238 239 ) includes: op) not ]) ifTrue: [
 			^ false ].
 
 		"Reject receiver ivar loads on Context (married slots) or immediates."
@@ -1743,15 +1743,13 @@ LLVMAOTSpeculativeInliner >> emitInlinedInstruction: cIns callee: callee rcvr: r
 		b store: val to: (inStackSlots at: cInDepth + 1) align: 8.
 		^ b br: cNextBlk ].
 	op = 232 ifTrue: [
-		| imm smi |
-		imm := cIns operand + (cIns hasExtB ifTrue: [ cIns extB bitShift: 8 ] ifFalse: [ 0 ]).
-		smi := (imm bitShift: 3) bitOr: LLVMAOTFrameModel spurSmiTag.
+		| smi |
+		smi := (cIns pushIntegerValue bitShift: 3) bitOr: LLVMAOTFrameModel spurSmiTag.
 		b store: (LLVMValue i64: smi) to: (inStackSlots at: cInDepth + 1) align: 8.
 		^ b br: cNextBlk ].
 	op = 233 ifTrue: [
-		| cp chOop |
-		cp := cIns operand + (cIns hasExtA ifTrue: [ cIns extA bitShift: 8 ] ifFalse: [ 0 ]).
-		chOop := (cp bitShift: 3) bitOr: LLVMAOTFrameModel spurCharTag.
+		| chOop |
+		chOop := (cIns charCode bitShift: 3) bitOr: LLVMAOTFrameModel spurCharTag.
 		b store: (LLVMValue i64: chOop) to: (inStackSlots at: cInDepth + 1) align: 8.
 		^ b br: cNextBlk ].
 

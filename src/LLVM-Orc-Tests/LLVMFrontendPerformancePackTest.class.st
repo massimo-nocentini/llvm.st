@@ -2293,3 +2293,33 @@ LLVMFrontendPerformancePackTest >> testRawGlobalLinesRegisterTheirNames [
 	self assert: (ir lines count: [ :line | line beginsWith: '@llvmir_aot_ksel = ' ]) equals: 1
 ]
 
+{ #category : 'tests - decoding' }
+LLVMFrontendPerformancePackTest >> testPushCharacterIsExtendedByExtendB [
+	"Bytecode 233 takes its high byte from Extend B (225). The image compiler uses literals, so the test writes the bytecodes."
+
+	| cls method code ins |
+	ins := (LLVMSistaDecoder decodeBytecodes: #[ 225 1 233 44 92 ]) byPc at: 0.
+	self assert: ins charCode equals: 300.
+	ins := (LLVMSistaDecoder decodeBytecodes: #[ 225 255 232 44 92 ]) byPc at: 0.
+	self assert: ins pushIntegerValue equals: -212.
+	self
+		should: [ LLVMSistaDecoder decodeBytecodes: #[ 225 255 233 44 92 ] ]
+		raise: LLVMOrcUnsupportedMethod.
+
+	cls := self newTempClassNamed: #LLVMPushCharFixture slots: #(  ).
+	cls compile: 'character ^ 200 + 1 + 1'.
+	cls compile: 'loop: n
+	| r |
+	1 to: n do: [ :i | r := self character ].
+	^ r'.
+	method := cls >> #character.
+	code := #[ 225 1 233 44 92 ].
+	self assert: method endPC - method initialPC + 1 >= code size.
+	code withIndexDo: [ :byte :i | method at: method initialPC + i - 1 put: byte ].
+	method flushCache.
+	self assert: (cls new loop: 2000) equals: (Character value: 300).
+	LLVMOrcEngine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
+	engine enable.
+	engine compileAndInstall: method.
+	self assert: (cls new loop: 10) equals: (Character value: 300)
+]

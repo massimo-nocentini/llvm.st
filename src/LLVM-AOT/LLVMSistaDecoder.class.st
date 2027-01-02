@@ -191,6 +191,8 @@ LLVMSistaDecoder >> computeStackDepthsAndCFG [
 					dOut := d - k + 1 ]
 				ifFalse: [ dOut := d + 1 ].
 			succs := { ins nextPc } ].
+		(op = 233 and: [ ins charCode < 0 ]) ifTrue: [
+			LLVMOrcUnsupportedMethod signal: 'Negative extB on push Character at pc ' , cur asString ].
 		(op = 234 or: [ op = 235 ]) ifTrue: [
 			| na |
 			(ins hasExtB and: [ ins extB < 0 ]) ifTrue: [

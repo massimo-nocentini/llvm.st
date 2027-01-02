@@ -142,13 +142,13 @@ LLVMAOTSliceLowering class >> lowerMethod: aCompiledMethod layout: aTargetLayout
 { #category : 'constants' }
 LLVMAOTSliceLowering class >> supportedExtAOpcodes [
 
-	^ #( 226 227 228 233 234 235 240 243 249 )
+	^ #( 226 227 228 234 235 240 243 249 )
 ]
 
 { #category : 'constants' }
 LLVMAOTSliceLowering class >> supportedExtBOpcodes [
 
-	^ #( 232 234 235 237 238 239 )
+	^ #( 232 233 234 235 237 238 239 )
 ]
 
 { #category : 'constants' }
@@ -1429,15 +1429,13 @@ LLVMAOTSliceLowering >> lowerInstruction: ins inDepth: inDepth [
 		builder store: val to: (stackSlots at: inDepth + 1) align: 8.
 		^ builder br: rawNextBlk ].
 	op = 232 ifTrue: [
-		| imm smi |
-		imm := ins operand + (ins hasExtB ifTrue: [ ins extB bitShift: 8 ] ifFalse: [ 0 ]).
-		smi := (imm bitShift: 3) bitOr: LLVMAOTFrameModel spurSmiTag.
+		| smi |
+		smi := (ins pushIntegerValue bitShift: 3) bitOr: LLVMAOTFrameModel spurSmiTag.
 		builder store: (LLVMValue i64: smi) to: (stackSlots at: inDepth + 1) align: 8.
 		^ builder br: rawNextBlk ].
 	op = 233 ifTrue: [
-		| cp chOop |
-		cp := ins operand + (ins hasExtA ifTrue: [ ins extA bitShift: 8 ] ifFalse: [ 0 ]).
-		chOop := (cp bitShift: 3) bitOr: LLVMAOTFrameModel spurCharTag.
+		| chOop |
+		chOop := (ins charCode bitShift: 3) bitOr: LLVMAOTFrameModel spurCharTag.
 		builder store: (LLVMValue i64: chOop) to: (stackSlots at: inDepth + 1) align: 8.
 		^ builder br: rawNextBlk ].
 

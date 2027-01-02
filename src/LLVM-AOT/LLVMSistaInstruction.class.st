@@ -214,6 +214,14 @@ LLVMSistaInstruction >> rawBytes: aByteArray [
 ]
 
 { #category : 'decoding' }
+LLVMSistaInstruction >> charCode [
+	"The code of the Character pushed by bytecode 233. It is extended by Extend B, not by Extend A."
+
+	opcode = 233 ifFalse: [ self error: 'Opcode ' , opcode asString , ' is not a push Character instruction' ].
+	^ operand + (self hasExtB ifTrue: [ extB bitShift: 8 ] ifFalse: [ 0 ])
+]
+
+{ #category : 'decoding' }
 LLVMSistaInstruction >> closureCopyCount [
 
 	opcode = 249 ifFalse: [
@@ -294,6 +302,14 @@ LLVMSistaInstruction >> literalIndex [
 			  ifTrue: [ base + (extA bitShift: 5) ]
 			  ifFalse: [ base ] ].
 	self error: 'Opcode ' , opcode asString , ' is not a literal instruction'
+]
+
+{ #category : 'decoding' }
+LLVMSistaInstruction >> pushIntegerValue [
+	"The SmallInteger pushed by bytecode 232"
+
+	opcode = 232 ifFalse: [ self error: 'Opcode ' , opcode asString , ' is not a push Integer instruction' ].
+	^ operand + (self hasExtB ifTrue: [ extB bitShift: 8 ] ifFalse: [ 0 ])
 ]
 
 { #category : 'decoding' }

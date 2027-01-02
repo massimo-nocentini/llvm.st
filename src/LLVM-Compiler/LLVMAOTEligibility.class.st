@@ -105,14 +105,14 @@ LLVMAOTEligibility class >> specialSelectorArgCounts [
 LLVMAOTEligibility class >> supportedExtAOpcodes [
 	"Opcodes that accept extA in lower_pass3_aot.py"
 
-	^ #( 226 227 228 233 234 240 243 )
+	^ #( 226 227 228 234 240 243 )
 ]
 
 { #category : 'constants' }
 LLVMAOTEligibility class >> supportedExtBOpcodes [
 	"Opcodes that accept extB in lower_pass3_aot.py (op 234 requires extB in 0..31)"
 
-	^ #( 232 234 237 238 239 )
+	^ #( 232 233 234 237 238 239 )
 ]
 
 { #category : 'constants' }

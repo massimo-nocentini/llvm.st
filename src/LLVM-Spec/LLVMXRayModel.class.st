@@ -300,16 +300,8 @@ LLVMXRayModel >> formatInstruction: anInstruction [
 		^ (anInstruction pushNewArrayPopValues
 			   ifTrue: [ 'pushNewArrayPop: ' ]
 			   ifFalse: [ 'pushNewArray: ' ]) , anInstruction pushNewArrayCount printString ].
-	op = 232 ifTrue: [
-		| val |
-		val := anInstruction operand
-		       + (anInstruction hasExtB ifTrue: [ anInstruction extB * 256 ] ifFalse: [ 0 ]).
-		^ 'pushInt: ' , val printString ].
-	op = 233 ifTrue: [
-		| cp |
-		cp := anInstruction operand
-		      + (anInstruction hasExtA ifTrue: [ anInstruction extA * 256 ] ifFalse: [ 0 ]).
-		^ 'pushChar: ' , (Character value: (cp max: 0)) printString ].
+	op = 232 ifTrue: [ ^ 'pushInt: ' , anInstruction pushIntegerValue printString ].
+	op = 233 ifTrue: [ ^ 'pushChar: ' , (Character value: (anInstruction charCode max: 0)) printString ].
 	op = 234 ifTrue: [
 		^ 'extSend: ' , (self literalSummaryAt: anInstruction sendLiteralIndex) , ' ('
 		  , anInstruction sendNumArgs printString , ' args)' ].

@@ -1639,10 +1639,9 @@ LLVMAOTSharedClosureHelpers >> emitExecClosurePushesAndReturnsWithCbPtr: cbA bcP
 
 	self beginBlock: 'op_push_char_u8'.
 	pcB1 := self load: 'i8' from: bcA offset: 1 align: 1.
-	self ins: '%pch_u = zext i8 ' , pcB1 , ' to i32'.
-	self ins: '%pch_ea = shl i32 %ext_a, 8'.
-	self ins: '%pch_v32 = or i32 %pch_ea, %pch_u'.
-	self ins: '%pch_v64 = zext i32 %pch_v32 to i64'.
+	self ins: '%pch_u = zext i8 ' , pcB1 , ' to i64'.
+	self ins: '%pch_eb = shl i64 %ext_b, 8'.
+	self ins: '%pch_v64 = add i64 %pch_u, %pch_eb'.
 	self ins: '%pch_sh = shl i64 %pch_v64, 3'.
 	self ins: '%ch_oop = or i64 %pch_sh, 2'.
 	self term: 'br label %do_push'.
