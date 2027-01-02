@@ -2189,3 +2189,41 @@ LLVMFrontendPerformancePackTest >> testTurn3ReviewM1bHigherPriorityPreemptionDur
 	self assert: foldedL6Art expectedLiteralHash notNil.
 	self assert: probe basicSizeCalls >= 2
 ]
+
+{ #category : 'tests - vector loops' }
+LLVMFrontendPerformancePackTest >> testVectorLoopKeepsLimitOfReassignedTemp [
+	"The limit temp is assigned in the loop, so its size must be read again in each iteration."
+
+	| cls bytes ir |
+	cls := self newTempClassNamed: #LLVMVecStaleLimitFixture slots: #(  ).
+	cls compile: 'sum: x with: y
+	<llvmAot>
+	<llvmAotVectorize>
+	<llvmAotType: #x as: #ByteArray>
+	<llvmAotType: #y as: #ByteArray>
+	| a s i |
+	a := x. s := 0. i := 1.
+	[ i <= a size ] whileTrue: [ a := y. s := s + (y at: i). i := i + 1 ].
+	^ s'.
+	cls compile: 'control: x with: y
+	<llvmAot>
+	<llvmAotVectorize>
+	<llvmAotType: #x as: #ByteArray>
+	<llvmAotType: #y as: #ByteArray>
+	| a s i |
+	a := x. s := 0. i := 1.
+	[ i <= a size ] whileTrue: [ s := s + (y at: i). i := i + 1 ].
+	^ s'.
+	ir := (LLVMAOTSliceLowering lowerMethod: cls >> #sum:with: layout: LLVMTargetLayout defaultOffline) irString.
+	self deny: (ir includesSubstring: '_vec_olatch').
+	ir := (LLVMAOTSliceLowering lowerMethod: cls >> #control:with: layout: LLVMTargetLayout defaultOffline) irString.
+	self assert: (ir includesSubstring: '_vec_olatch').
+	LLVMOrcEngine isAvailable ifFalse: [ self skip: 'LLVMOrcPlugin is not loaded in this VM' ].
+	engine enable.
+	engine compileAndInstall: cls >> #sum:with:.
+	bytes := [ :n | ByteArray new: n withAll: 1 ].
+	5 timesRepeat: [
+		self assert: (cls new sum: (bytes value: 3) with: (bytes value: 1000)) equals: 1000.
+		self assert: (cls new sum: (bytes value: 1000) with: (bytes value: 3)) equals: 3 ]
+]
+

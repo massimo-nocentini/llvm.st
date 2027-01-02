@@ -1696,6 +1696,8 @@ LLVMAOTSpecializationAndVectorPass >> scanBodyNodes: bodyNodes latchStartPc: lat
 								      ifFalse: [ ins operand ].
 							ti = ivTemp ifTrue: [ ^ nil ].
 							(limKind = 'temp' and: [ ti = limArg ]) ifTrue: [ ^ nil ].
+							"`i <= a size` reads `a` again on every iteration, but the preheader reads its size once."
+							(limKind = 'size' and: [ limArg first = ('tmp_' , ti asString) ]) ifTrue: [ ^ nil ].
 							bodyWrittenTemps add: ti ]
 						ifFalse: [ ^ nil ] ] ] ].
 
