@@ -62,6 +62,23 @@ LLVMGeneratedFileTest >> testAnUnreadableOldOutputIsReplaced [
 		ensure: [ directory ensureDeleteAll ]
 ]
 
+{ #category : 'tests' }
+LLVMGeneratedFileTest >> testNoOtherFileStaysInTheDirectory [
+	"Neither after a file was written nor after an error. A directory cannot be replaced by a file."
+
+	self withDirectoryDo: [ :directory |
+		| namesIn |
+		namesIn := [ (directory children collect: [ :each | each basename ]) sorted asArray ].
+		#( 'first' 'second' ) do: [ :text |
+			LLVMGeneratedFile write: text to: directory / 'out.ll'.
+			self assert: (directory / 'out.ll') contents equals: text.
+			self assert: namesIn value equals: #( 'out.ll' ) ].
+		(directory / 'taken' / 'inside') ensureCreateDirectory.
+		self should: [ LLVMGeneratedFile write: 'third' to: directory / 'taken' ] raise: Error.
+		self assert: namesIn value equals: #( 'out.ll' 'taken' ).
+		self assert: (directory / 'taken' / 'inside') exists ]
+]
+
 { #category : 'helpers' }
 LLVMGeneratedFileTest >> withDirectoryDo: aBlock [
 
