@@ -323,3 +323,11 @@ LLVMCoroutineIntrinsicsTest >> testTokenTypeAndNoneToken [
 	self assert: LLVMValue noneToken typedOperand equals: 'token none'.
 	self assert: LLVMValue noneToken isConstant
 ]
+
+{ #category : 'tests - types' }
+LLVMCoroutineIntrinsicsTest >> testUnreachableEndsABlock [
+
+	builder unreachable.
+	self assertLast: 'unreachable'.
+	self assert: builder currentBlock isTerminated
+]

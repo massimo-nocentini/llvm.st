@@ -1562,6 +1562,12 @@ LLVMIRBuilder >> fsub: lhsValue and: rhsValue fastMathFlags: flagsOrNil [
 		  fastMath: flagsOrNil
 ]
 
+{ #category : 'terminators' }
+LLVMIRBuilder >> unreachable [
+
+	currentBlock addTerminator: 'unreachable'
+]
+
 { #category : 'private' }
 LLVMIRBuilder >> validateMatchingIntegerOperandsLhs: lhsValue rhs: rhsValue op: opLabel [
 
