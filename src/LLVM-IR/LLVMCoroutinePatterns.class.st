@@ -112,8 +112,9 @@ LLVMCoroutinePatterns class >> cooperativeScheduler [
 	first handle from the queue and resumes it, until the queue is empty. A task that is done does not come back to the
 	queue, and main destroys it.
 
-	I print the steps of three tasks of 1, 3 and 2 steps: 'task 1: step 0', 'task 2: step 0', 'task 3: step 0', and then
-	'task 1: done' and 'task 1: close', while the other two go on in turns."
+	I print the steps of three tasks of 1, 3 and 2 steps, and before each step the choice of main: 'main: resume task 1',
+	'task 1: step 0', 'main: resume task 2', 'task 2: step 0' and so on. Task 1 is the first with 'done' and 'close', while
+	the other two go on in turns."
 
 	<script: 'self cooperativeScheduler inspect'>
 	| module |
@@ -134,6 +135,7 @@ LLVMCoroutinePatterns class >> cooperativeScheduler [
 				| task |
 				task := b call: 'dequeue' returnType: LLVMType ptr args: { queue }.
 				b
+					printLine: 'main: resume task %d' with: { b load: LLVMType i32 fromPromiseOf: task align: 4 };
 					coroResume: task;
 					if: (b coroDone: task) then: [ b coroDestroy: task ] ].
 		b printLine: 'main: the queue is empty' ].
@@ -365,17 +367,18 @@ LLVMCoroutinePatterns class >> defineSwapIn: module [
 { #category : 'coroutines' }
 LLVMCoroutinePatterns class >> defineTaskIn: module [
 	"Emit the task ptr task(ptr queue, i32 number, i32 steps), which waits in the queue before each step and behind the
-	last one."
+	last one. Its promise is its number."
 
 	module defineFunction: 'task' returnType: LLVMType ptr paramTypes: { LLVMType ptr. LLVMType i32. LLVMType i32 } do: [ :b :function |
-		| number coroutine counter enqueue |
+		| number coroutine promise counter enqueue |
 		number := function argumentAt: 2.
 		coroutine := LLVMCoroutine on: b.
 		enqueue := [ b coroAwaitSuspendVoid: 'enqueue' awaiter: (function argumentAt: 1) handle: coroutine handle ].
+		promise := coroutine promise: LLVMType i32 align: 4.
 		counter := b alloca: LLVMType i32 name: 'counter' align: 4.
-		coroutine
-			beginAllocatingWith: 'malloc' sizeType: LLVMType i64;
-			suspendAfterSave: enqueue.
+		coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
+		b store: number to: promise align: 4.
+		coroutine suspendAfterSave: enqueue.
 		self count: counter on: b below: (function argumentAt: 3) do: [ :step |
 			b printLine: 'task %d: step %d' with: { number. step }.
 			coroutine suspendAfterSave: enqueue ].
