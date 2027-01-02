@@ -22,3 +22,12 @@ LLVMToolchain class >> toolNamed: aToolName [
 		candidates add: home asFileReference / '.local' / 'opt' / 'llvm-23.1.7' / 'bin' / aToolName ].
 	^ candidates detect: [ :each | each isFile ] ifFound: [ :each | each fullName ] ifNone: [ nil ]
 ]
+
+{ #category : 'testing' }
+LLVMToolchain >> missingTools [
+	"A text that names the first tool that this machine does not have, or nil."
+
+	#( 'opt' 'llc' ) do: [ :each |
+		(self class toolNamed: each) ifNil: [ ^ 'opt/llc not available on PATH: no ' , each ] ].
+	^ nil
+]

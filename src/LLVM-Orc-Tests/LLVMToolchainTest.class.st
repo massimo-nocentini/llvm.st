@@ -4,9 +4,36 @@ I verify how `LLVMToolchain` finds the LLVM tools, lowers modules and runs progr
 Class {
 	#name : 'LLVMToolchainTest',
 	#superclass : 'TestCase',
+	#instVars : [
+		'toolchain'
+	],
 	#category : 'LLVM-Orc-Tests',
 	#package : 'LLVM-Orc-Tests'
 }
+
+{ #category : 'helpers' }
+LLVMToolchainTest >> newToolchain [
+
+	^ LLVMToolchain new
+]
+
+{ #category : 'running' }
+LLVMToolchainTest >> setUp [
+
+	super setUp.
+	toolchain := self newToolchain
+]
+
+{ #category : 'tests - finding' }
+LLVMToolchainTest >> testMissingToolIsReported [
+
+	self
+		withEnvironment: { 'LLVMIR_OPT' -> '/bin/sh'. 'LLVMIR_LLC' -> nil. 'PATH' -> '/nowhere'. 'HOME' -> '/nowhere' }
+		do: [
+			self assert: toolchain missingTools equals: 'opt/llc not available on PATH: no llc'.
+			OSEnvironment current at: 'LLVMIR_LLC' put: '/bin/sh'.
+			self assert: toolchain missingTools isNil ]
+]
 
 { #category : 'tests - finding' }
 LLVMToolchainTest >> testToolFromTheEnvironment [
