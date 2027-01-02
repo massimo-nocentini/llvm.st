@@ -47,6 +47,21 @@ LLVMCoroutinePictureTest >> pictureOf: lines [
 ]
 
 { #category : 'tests - picture' }
+LLVMCoroutinePictureTest >> testArrowsWhereControlMoves [
+	"From the side of a box down to the top of the next one, to the right and to the left."
+
+	| canvas boxes arrows |
+	canvas := self canvasOf: #( 'main: a' 'squares: b' 'squares: c' 'main: d' ).
+	boxes := (self boxesIn: canvas) collect: [ :each | each encompassingRectangle ].
+	arrows := (canvas shapes asArray select: [ :each | each class = RSPolyline ]) collect: [ :each | each controlPoints asArray ].
+	self assert: arrows size = 2 description: arrows size asString , ' arrows'.
+	self assert: (arrows first first closeTo: boxes first rightCenter precision: 2).
+	self assert: (arrows first last closeTo: boxes second topCenter precision: 2).
+	self assert: (arrows second first closeTo: boxes third leftCenter precision: 2).
+	self assert: (arrows second last closeTo: boxes fourth topCenter precision: 2)
+]
+
+{ #category : 'tests - picture' }
 LLVMCoroutinePictureTest >> testCanvasIsAsLargeAsThePicture [
 	"Seen from its top left corner, without a zoom."
 

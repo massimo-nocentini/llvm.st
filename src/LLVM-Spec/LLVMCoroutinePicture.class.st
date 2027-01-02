@@ -27,6 +27,31 @@ LLVMCoroutinePicture class >> of: aText title: aString [
 ]
 
 { #category : 'drawing' }
+LLVMCoroutinePicture >> arrowFrom: aBox to: another [
+	"Along the row of the first box, where nothing else stands, and down to the other one."
+
+	| start end ink |
+	start := aBox encompassingRectangle.
+	end := another encompassingRectangle topCenter.
+	start := end x > start right
+		         ifTrue: [ start rightCenter ]
+		         ifFalse: [ start leftCenter ].
+	ink := Color fromHexString: '444444'.
+	^ RSPolyline new
+		  controlPoints: {
+				  start.
+				  (end x @ start y).
+				  end };
+		  noPaint;
+		  color: ink;
+		  markerEnd: (RSShapeFactory arrow
+				   size: 8;
+				   color: ink;
+				   yourself);
+		  yourself
+]
+
+{ #category : 'drawing' }
 LLVMCoroutinePicture >> boxAround: aLabel in: aColumn [
 	"The boxes of a lane have the same width."
 
@@ -45,20 +70,19 @@ LLVMCoroutinePicture >> boxAround: aLabel in: aColumn [
 { #category : 'drawing' }
 LLVMCoroutinePicture >> canvas [
 
-	| canvas names labels columns |
+	| canvas names labels columns boxes |
 	names := self lanes collect: [ :each | (self text: each model: each) bold ].
 	labels := events collect: [ :each | self text: each value model: each ].
 	columns := self columnsFor: names and: labels.
 	canvas := RSCanvas new.
 	canvas addAll: self titles.
 	names do: [ :each | canvas addShape: (each translateTo: (columns at: each model) center x @ (self rowOf: 0)) ].
-	labels withIndexDo: [ :each :i |
-		| column |
-		column := columns at: each model key.
-		each translateTo: column center x @ (self rowOf: i).
-		canvas
-			addShape: (self boxAround: each in: column);
-			addShape: each ].
+	labels withIndexDo: [ :each :i | each translateTo: (columns at: each model key) center x @ (self rowOf: i) ].
+	boxes := labels collect: [ :each | self boxAround: each in: (columns at: each model key) ].
+	self moves do: [ :i | canvas addShape: (self arrowFrom: (boxes at: i) to: (boxes at: i + 1)) ].
+	canvas
+		addAll: boxes;
+		addAll: labels.
 	^ self fit: canvas
 ]
 
