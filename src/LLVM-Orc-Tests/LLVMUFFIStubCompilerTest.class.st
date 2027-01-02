@@ -796,7 +796,6 @@ LLVMUFFIStubCompilerTest >> testStructByValueDeclinedWithoutHangAndDiskCachePres
 
 		(engine isAvailable and: [ engine isUffiCalloutSupported ]) ifFalse: [ ^ self ].
 		engine enable.
-		cacheDir ensureCreateDirectory.
 		engine enableDiskCacheIn: cacheDir fullName.
 
 		"2. Compile twin uFFI methods across cache miss + cache hit and verify LIT_KEYED slot separation survives .orcobj hit"

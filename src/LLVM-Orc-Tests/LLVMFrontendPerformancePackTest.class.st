@@ -1558,7 +1558,6 @@ LLVMFrontendPerformancePackTest >> testChallengeVector4SpecializationsPicFlags48
 	cls compile: 'asyncCachedFolded: x ^ x + 333333'.
 	asyncCm := cls >> #asyncCachedFolded:.
 	cacheDir := FileLocator temp / ('llvm_pack3_objcache_' , UUID new asString36).
-	cacheDir ensureCreateDirectory.
 	tcCls := Smalltalk globals at: #TFUFFIBasicTypeMarshallingTest ifAbsent: [ nil ].
 	libCls := Smalltalk globals at: #TFTestLibraryUsingSameThreadRunner ifAbsent: [ nil ].
 	[

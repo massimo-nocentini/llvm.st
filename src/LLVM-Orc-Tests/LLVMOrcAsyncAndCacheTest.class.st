@@ -41,11 +41,11 @@ LLVMOrcAsyncAndCacheTest >> newMockEngineAvailable: availBool [
 
 { #category : 'helpers' }
 LLVMOrcAsyncAndCacheTest >> newTempCacheDir [
+	"The plugin creates it, with the permissions that it wants."
 
 	| dir |
 	dir := FileLocator temp
 	       / ('pharo-orc-cache-test-' , UUID new asString36).
-	dir ensureCreateDirectory.
 	temporaryDirs add: dir.
 	^ dir
 ]
@@ -1000,4 +1000,73 @@ define void @p() {
 		(pid isNotNil and: [ pid > 0 and: [ status = -1 ] ]) ifTrue: [
 			engine invokePrimitiveUnit: kill with: pid ].
 		units do: [ :each | engine retireCodeUnit: each ] ]
+]
+
+{ #category : 'tests - live' }
+LLVMOrcAsyncAndCacheTest >> testCacheDirectoryOfOtherUsersIsRefused [
+
+	| dir chmod mode refused |
+	self skipUnlessAsyncPluginAvailable.
+	Smalltalk os isWindows ifTrue: [ ^ self skip ].
+	engine enable.
+	chmod := [ :modeString :aDir |
+	         self assert: (LibC runCommand: 'chmod ' , modeString , ' "' , aDir pathString , '"') equals: 0 ].
+	mode := [ :aDir | aDir permissions asString ].
+	refused := [ :aDir |
+	           [ engine enableDiskCacheIn: aDir. false ]
+		           on: LLVMOrcError
+		           do: [ :ex | ex return: true ] ].
+
+	dir := self newTempCacheDir.
+	self assert: (engine enableDiskCacheIn: dir / 'a' / 'b').
+	self assert: (mode value: dir) equals: 'rwx------'.
+	self assert: (mode value: dir / 'a' / 'b') equals: 'rwx------'.
+
+	"Writable by the group: refused, and not changed"
+	chmod value: '770' value: dir / 'a' / 'b'.
+	self assert: (refused value: dir / 'a' / 'b').
+	self assert: (mode value: dir / 'a' / 'b') equals: 'rwxrwx---'.
+	chmod value: '707' value: dir / 'a' / 'b'.
+	self assert: (refused value: dir / 'a' / 'b').
+	chmod value: '700' value: dir / 'a' / 'b'.
+	self assert: (engine enableDiskCacheIn: dir / 'a' / 'b').
+
+	"A parent in which everybody can rename"
+	chmod value: '777' value: dir.
+	self assert: (refused value: dir / 'a' / 'b').
+	chmod value: '1777' value: dir.
+	self assert: (engine enableDiskCacheIn: dir / 'a' / 'b').
+	engine disableDiskCache
+]
+
+{ #category : 'tests - live' }
+LLVMOrcAsyncAndCacheTest >> testOldTemporaryFilesOfTheCacheAreCountedAndRemoved [
+	"They stay when a VM is killed while it writes."
+
+	| dir write cls old young stats |
+	self skipUnlessAsyncPluginAvailable.
+	Smalltalk os isWindows ifTrue: [ ^ self skip ].
+	engine enable.
+	dir := self newTempCacheDir.
+	self assert: (engine enableDiskCacheIn: dir).
+	write := [ :name |
+	         (dir / name) binaryWriteStreamDo: [ :s |
+		         s nextPutAll: (ByteArray new: 1000) ].
+	         dir / name ].
+	old := write value: 'aa.orcobj.tmp.1.1'.
+	young := write value: 'bb.orcobj.tmp.1.2'.
+	self assert: (LibC runCommand: 'touch -t 202001010000 "' , old pathString , '"') equals: 0.
+	stats := engine cacheStats.
+	self assert: (stats at: #bytesOnDisk) equals: 2000.
+	self assert: (stats at: #entryCount) equals: 0.
+
+	cls := self newTempClassNamed: #LLVMOrcTempFileProbe.
+	cls compile: 'twice: n ^ n + n'.
+	installedUnits add: (engine compileAndInstall: cls >> #twice:) unit.
+	self assert: (engine cacheStats at: #entryCount) equals: 1.
+	self deny: old exists.
+	self assert: young exists.
+	engine clearDiskCache.
+	self deny: young exists.
+	engine disableDiskCache
 ]
