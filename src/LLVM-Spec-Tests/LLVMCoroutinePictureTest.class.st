@@ -303,6 +303,17 @@ LLVMCoroutinePictureTest >> testMoreLanesThanColours [
 ]
 
 { #category : 'tests - modules' }
+LLVMCoroutinePictureTest >> testPictureLeavesNoFiles [
+	"Looks at the toolchains of this image, because others may work in the same directory for temporary files."
+
+	| before |
+	self skipWithoutTools.
+	before := LLVMToolchain allInstances.
+	self numbersProgram coroutinePicture.
+	self deny: ((LLVMToolchain allInstances copyWithoutAll: before) anySatisfy: [ :each | each directory exists ])
+]
+
+{ #category : 'tests - modules' }
 LLVMCoroutinePictureTest >> testPictureOfAProgram [
 
 	| picture |
