@@ -69,6 +69,15 @@ LLVMCoroutineIntrinsicsTest >> beginAsyncFunctionReturning: aType [
 ]
 
 { #category : 'helpers' }
+LLVMCoroutineIntrinsicsTest >> beginCoroutine [
+	"A coroutine with the helper, in the function f."
+
+	^ (LLVMCoroutine on: builder)
+		  beginAllocatingWith: 'malloc' sizeType: LLVMType i64;
+		  yourself
+]
+
+{ #category : 'helpers' }
 LLVMCoroutineIntrinsicsTest >> beginRetconFunctionReturning: aType prototype: prototypeType parameters: types [
 	"A new function aType @r(ptr %buffer, i32 %n), its continuation prototype, an allocator and a deallocator."
 
@@ -731,8 +740,7 @@ LLVMCoroutineIntrinsicsTest >> testHelperRefusesOtherResults [
 LLVMCoroutineIntrinsicsTest >> testHelperSuspendsAfterTheSaveAndTheCode [
 
 	| coroutine |
-	coroutine := LLVMCoroutine on: builder.
-	coroutine beginAllocatingWith: 'malloc' sizeType: LLVMType i64.
+	coroutine := self beginCoroutine.
 	self
 		assert: [
 			coroutine suspendAfterSave: [
@@ -741,6 +749,22 @@ LLVMCoroutineIntrinsicsTest >> testHelperSuspendsAfterTheSaveAndTheCode [
 			   'call void @enqueue(ptr %hdl.5)'
 			   '%susp.7 = call i8 @llvm.coro.suspend(token %save.6, i1 false)'
 			   'switch i8 %susp.7, label %coro.suspend [' )
+]
+
+{ #category : 'tests - helper' }
+LLVMCoroutineIntrinsicsTest >> testHelperSuspendsForTheLastTimeAfterASave [
+
+	| coroutine |
+	coroutine := self beginCoroutine.
+	self
+		assert: [
+			coroutine finalSuspendAfterSave: [
+				builder call: 'enqueue' returnType: LLVMType void args: { coroutine handle } ] ]
+		emits: #( '%save.6 = call token @llvm.coro.save(ptr %hdl.5)'
+			   'call void @enqueue(ptr %hdl.5)'
+			   '%susp.7 = call i8 @llvm.coro.suspend(token %save.6, i1 true)'
+			   'switch i8 %susp.7, label %coro.suspend [' ).
+	self assert: builder currentBlock name equals: 'coro.trap'
 ]
 
 { #category : 'tests - types' }

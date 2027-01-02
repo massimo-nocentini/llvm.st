@@ -224,6 +224,14 @@ LLVMCoroutine >> finalSuspend [
 	self finalSuspendWith: nil
 ]
 
+{ #category : 'building' }
+LLVMCoroutine >> finalSuspendAfterSave: aBlock [
+	"As suspendAfterSave:, for the final suspend: with coroAwaitSuspendHandle:awaiter:handle: in the block the coroutine
+	ends and goes on with another one."
+
+	self finalSuspendWith: (self saveBefore: aBlock)
+]
+
 { #category : 'private' }
 LLVMCoroutine >> finalSuspendWith: saveTokenOrNil [
 
