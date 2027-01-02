@@ -22,11 +22,28 @@ LLVMCoroutinePicture class >> of: aText title: aString [
 { #category : 'drawing' }
 LLVMCoroutinePicture >> canvas [
 
-	| canvas |
+	| canvas labels columns |
+	labels := events collect: [ :each | self text: each value model: each ].
+	columns := self columnsFor: labels.
 	canvas := RSCanvas new.
-	events withIndexDo: [ :each :i |
-		canvas addShape: ((self text: each value model: each) translateTo: (self lanes indexOf: each key) * 120 @ (self rowOf: i)) ].
+	labels withIndexDo: [ :each :i |
+		canvas addShape: (each translateTo: (columns at: each model key) center x @ (self rowOf: i)) ].
 	^ canvas
+]
+
+{ #category : 'private' }
+LLVMCoroutinePicture >> columnsFor: labels [
+	"The rectangle of each lane, as wide as its longest text needs."
+
+	| columns left |
+	columns := OrderedDictionary new.
+	left := 0.
+	self lanes do: [ :lane |
+		| width |
+		width := (labels select: [ :each | each model key = lane ] thenCollect: [ :each | each width ]) max + 24.
+		columns at: lane put: (left @ 0 extent: width @ (self rowOf: events size + 1)).
+		left := left + width + 24 ].
+	^ columns
 ]
 
 { #category : 'private' }

@@ -51,6 +51,19 @@ LLVMCoroutinePictureTest >> testLineWithoutWhoIsOfMain [
 ]
 
 { #category : 'tests - picture' }
+LLVMCoroutinePictureTest >> testLongTextsDoNotOverlap [
+	"Each lane is as wide as its own longest text needs."
+
+	| labels widths |
+	labels := self labelsOfEventsIn: (self canvasOf:
+			           #( 'a: a text that is much longer than all the others in this picture' 'b: short' 'c: another text that is quite long' 'd: x' )).
+	labels overlappingPairsDo: [ :left :right |
+		self assert: left encompassingRectangle right + 20 < right encompassingRectangle left ].
+	widths := labels overlappingPairsCollect: [ :left :right | right position x - left position x ].
+	self assert: widths last < widths first
+]
+
+{ #category : 'tests - picture' }
 LLVMCoroutinePictureTest >> testTimeGoesDown [
 
 	| labels x |
