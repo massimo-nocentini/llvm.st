@@ -10,6 +10,12 @@ Class {
 }
 
 { #category : 'helpers' }
+LLVMCanonicalLowerersTest >> argumentCountAddress [
+
+	^ 16r4800
+]
+
+{ #category : 'helpers' }
 LLVMCanonicalLowerersTest >> assertPhisNamePredecessorsIn: lines description: aString [
 	"Every phi must name exactly the blocks that branch to its own block."
 
@@ -82,7 +88,7 @@ LLVMCanonicalLowerersTest >> exitValuesOf: machine compiler: aWasmCompiler [
 { #category : 'helpers' }
 LLVMCanonicalLowerersTest >> exitsOf: irText function: fnName stack: anArray do: aBlock [
 	"Run what each lowerer makes of fnName, a bytecode of two bytes, on a stack that holds anArray, top first. Evaluate
-	 aBlock with the exit, the machine and the name of the lowerer."
+	 aBlock with the exit, the machine, the name of the lowerer and the WebAssembly compiler or nil."
 
 	self
 		lowerersDo: [ :lines :description :compilerOrNil |
@@ -94,7 +100,8 @@ LLVMCanonicalLowerersTest >> exitsOf: irText function: fnName stack: anArray do:
 			aBlock
 				cull: (self exitOf: machine compiler: compilerOrNil)
 				cull: machine
-				cull: description ]
+				cull: description
+				cull: compilerOrNil ]
 		on: irText
 		function: fnName
 ]
@@ -188,6 +195,8 @@ LLVMCanonicalLowerersTest >> machineWithStack: anArray tosInRegister: aBoolean [
 		valueOf: '%method' put: self ipAddress - 16;
 		valueOf: '%vm' put: self vmAddress;
 		immediate: 'cur_ip_off' put: 16;
+		immediate: 'caller_ip_off' put: 18;
+		wordAt: self vmAddress + LLVMHotStateOffsets offArgcP put: self argumentCountAddress;
 		valueOf: '%vm_true' put: self trueOop;
 		valueOf: '%vm_false' put: self falseOop;
 		wordAt: self vmAddress + LLVMHotStateOffsets offTrue put: self trueOop;
@@ -415,6 +424,46 @@ join:
   ret i64 %r
 }'
 		function: 'bc_diamond'
+]
+
+{ #category : 'tests' }
+LLVMCanonicalLowerersTest >> testSendsPassTheReturnAddressAndTheCount [
+	"The caller goes on after the last byte of the send. The count is in the name of the shared code or in the argument
+	 count of the interpreter; the tag of a super send is where the C code reads it, at outTos."
+
+	#( #( 'vm_send_selector(i64 77, i32 2, i32 3)' 2 nil )
+	   #( 'vm_send_selector(i64 77, i32 5, i32 3)' 5 nil )
+	   #( 'vm_send_super(i64 77, i32 12, i32 2, i32 3)' 2 12 ) ) do: [ :each |
+		self
+			exitsOf: 'define dso_local i64 @bc_send() {
+entry:
+  %r = tail call i64 @' , each first , '
+  ret i64 %r
+}'
+			function: 'bc_send'
+			stack: #( 1001 1002 1003 1004 1005 1006 )
+			do: [ :exit :machine :description :compilerOrNil |
+				| found |
+				found := compilerOrNil
+					         ifNotNil: [
+						         | values |
+						         values := self exitValuesOf: machine compiler: compilerOrNil.
+						         { values first. (values at: 5). (values at: 6). (values at: 8 ifAbsent: [ nil ]) } ]
+					         ifNil: [
+						         {
+							         machine arguments second.
+							         machine arguments fifth.
+							         (machine target last isDigit
+								          ifTrue: [ machine target last digitValue ]
+								          ifFalse: [ machine wordAt: self argumentCountAddress ]).
+							         (each third ifNotNil: [ machine wordAt: self vmAddress + LLVMHotStateOffsets offOutTos ]) } ].
+				self
+					assert: description , ' ' , found printString
+					equals: description , ' ' , {
+							self ipAddress + 2.
+							77.
+							each second.
+							each third } printString ] ]
 ]
 
 { #category : 'tests' }
