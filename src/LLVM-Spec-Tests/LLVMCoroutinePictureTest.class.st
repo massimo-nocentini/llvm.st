@@ -410,6 +410,22 @@ LLVMCoroutinePictureTest >> testPictureOfNothing [
 ]
 
 { #category : 'tests - modules' }
+LLVMCoroutinePictureTest >> testPicturesOfThePatternsDiffer [
+	"Without files, because Pharo needs a second to compress each. So this can look at all patterns."
+
+	| forms |
+	self
+		skipWithoutTools;
+		skipWithoutCairo.
+	forms := (LLVMCoroutinePatterns class selectorsInProtocol: #patterns) collect: [ :each |
+		         | form |
+		         form := (LLVMCoroutinePatterns perform: each) coroutinePicture canvas asForm.
+		         self deny: (self isBlank: form) description: 'The picture of ' , each , ' is blank'.
+		         { form extent. form bits } ].
+	self assert: forms asSet size = forms size description: 'Two patterns have the same picture'
+]
+
+{ #category : 'tests - modules' }
 LLVMCoroutinePictureTest >> testProgramForAPictureHasLittleTime [
 	"The image waits for the program."
 
