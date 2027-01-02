@@ -87,6 +87,13 @@ LLVMToolchainTest >> testExampleOfTheClassComment [
 	self assert: (LLVMToolchain compiler evaluate: (parts second allButFirst: 'smalltalk' size)) equals: 'the answer is 42' , String lf
 ]
 
+{ #category : 'tests - running' }
+LLVMToolchainTest >> testExitCodeOfACommand [
+	"The last one ends the shell itself."
+
+	self assert: (#( 'true' 'exit 3' 'kill -9 $$' ) collect: [ :each | toolchain exitCodeOf: each ]) equals: #( 0 3 137 )
+]
+
 { #category : 'tests - lowering' }
 LLVMToolchainTest >> testFailingToolShowsItsErrorText [
 
