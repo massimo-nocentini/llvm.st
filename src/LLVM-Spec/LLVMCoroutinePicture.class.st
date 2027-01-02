@@ -13,10 +13,33 @@ Class {
 	#tag : 'UI'
 }
 
+{ #category : 'colors' }
+LLVMCoroutinePicture class >> laneColors [
+	"In this order neighbours are easy to tell apart, also for readers who do not see all colours."
+
+	^ #( '257DE0' 'F47230' '00B894' 'F2A600' 'EE7FAC' '008A17' '6A4CE2' 'EC4647' ) collect: [ :each | Color fromHexString: each ]
+]
+
 { #category : 'instance creation' }
 LLVMCoroutinePicture class >> of: aText title: aString [
 
 	^ self new setText: aText title: aString
+]
+
+{ #category : 'drawing' }
+LLVMCoroutinePicture >> boxAround: aLabel in: aColumn [
+	"The boxes of a lane have the same width."
+
+	| color |
+	color := self colorOf: aLabel model key.
+	^ RSBox new
+		  extent: aColumn width @ 24;
+		  cornerRadius: 5;
+		  color: (color alphaMixed: 0.12 with: Color white);
+		  borderColor: color;
+		  model: aLabel model;
+		  position: aLabel position;
+		  yourself
 ]
 
 { #category : 'drawing' }
@@ -30,8 +53,21 @@ LLVMCoroutinePicture >> canvas [
 	canvas addAll: self titles.
 	names do: [ :each | canvas addShape: (each translateTo: (columns at: each model) center x @ (self rowOf: 0)) ].
 	labels withIndexDo: [ :each :i |
-		canvas addShape: (each translateTo: (columns at: each model key) center x @ (self rowOf: i)) ].
+		| column |
+		column := columns at: each model key.
+		each translateTo: column center x @ (self rowOf: i).
+		canvas
+			addShape: (self boxAround: each in: column);
+			addShape: each ].
 	^ self fit: canvas
+]
+
+{ #category : 'colors' }
+LLVMCoroutinePicture >> colorOf: aLane [
+	"main is grey. With more lanes than colours the names still tell them apart."
+
+	aLane = 'main' ifTrue: [ ^ Color fromHexString: '666666' ].
+	^ self class laneColors atWrap: ((self lanes copyWithout: 'main') indexOf: aLane)
 ]
 
 { #category : 'private' }

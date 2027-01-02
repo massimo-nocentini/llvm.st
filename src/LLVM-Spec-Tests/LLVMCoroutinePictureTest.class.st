@@ -6,6 +6,13 @@ Class {
 }
 
 { #category : 'helpers' }
+LLVMCoroutinePictureTest >> boxesIn: aCanvas [
+	"Of the events, in the order of time."
+
+	^ aCanvas shapes asArray select: [ :each | each class = RSBox ]
+]
+
+{ #category : 'helpers' }
 LLVMCoroutinePictureTest >> canvasOf: lines [
 
 	^ self ifCairo: [ (self pictureOf: lines) canvas ]
@@ -66,6 +73,24 @@ LLVMCoroutinePictureTest >> testEventsAreWhoAndWhat [
 	self
 		assert: (self pictureOf: #( 'main: resume' 'task 1: got: 7' '' )) events asArray
 		equals: { ('main' -> 'resume'). ('task 1' -> 'got: 7') }
+]
+
+{ #category : 'tests - picture' }
+LLVMCoroutinePictureTest >> testEventsHaveTheColourOfTheirLane [
+	"main is grey."
+
+	| canvas boxes colors |
+	canvas := self canvasOf: #( 'main: a' 'squares: bbbbbbbb' 'numbers: c' 'squares: d' ).
+	boxes := self boxesIn: canvas.
+	self assert: boxes size = 4 description: boxes size asString , ' boxes'.
+	boxes with: (self labelsOfEventsIn: canvas) do: [ :box :label |
+		self assert: (box encompassingRectangle containsRect: label encompassingRectangle) ].
+	colors := boxes collect: [ :each | each borderColor ].
+	self assert: colors first saturation equals: 0.
+	self assert: colors second saturation > 0.5.
+	self assert: colors third saturation > 0.5.
+	self deny: colors second equals: colors third.
+	self assert: colors fourth equals: colors second
 ]
 
 { #category : 'tests - picture' }
