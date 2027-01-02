@@ -44,9 +44,11 @@ LLVMCoroutinePicture >> arrowFrom: aBox to: another [
 				  end };
 		  noPaint;
 		  color: ink;
-		  markerEnd: (RSShapeFactory arrow
-				   size: 8;
-				   color: ink;
+		  markerEnd: ((RSShapeFactory arrow
+				    size: 10;
+				    color: ink;
+				    yourself) asMarker
+				   offset: 6;
 				   yourself);
 		  yourself
 ]

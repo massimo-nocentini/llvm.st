@@ -47,6 +47,18 @@ LLVMCoroutinePictureTest >> pictureOf: lines [
 ]
 
 { #category : 'tests - picture' }
+LLVMCoroutinePictureTest >> testArrowHeadsAreNotHidden [
+	"The middle of a head would be on the edge of the box, and the box hides its half."
+
+	| arrow marker |
+	arrow := (self canvasOf: #( 'main: a' 'squares: b' )) shapes asArray detect: [ :each | each class = RSPolyline ].
+	marker := arrow markerEnd.
+	self
+		assert: marker offset >= (marker shape height / 2)
+		description: 'a head of ' , marker offset asString , ' above the box'
+]
+
+{ #category : 'tests - picture' }
 LLVMCoroutinePictureTest >> testArrowsWhereControlMoves [
 	"From the side of a box down to the top of the next one, to the right and to the left."
 
