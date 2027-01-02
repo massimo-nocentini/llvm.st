@@ -429,6 +429,18 @@ LLVMInlineSelfPluginTest >> testEscapingClosureNestedCallsAndTempCollisionAvoida
 ]
 
 { #category : 'tests' }
+LLVMInlineSelfPluginTest >> testFreshNameIsNotInUseAndIsThenReserved [
+
+	| plugin used |
+	plugin := LLVMInlineSelfPlugin new.
+	used := Set withAll: #( #__t_x #__t_x_2 ).
+	self assert: (plugin freshName: '__t_y' notIn: used) equals: '__t_y'.
+	self assert: (plugin freshName: '__t_y' notIn: used) equals: '__t_y_2'.
+	self assert: (plugin freshName: '__t_x' notIn: used) equals: '__t_x_3'.
+	self assert: used equals: (Set withAll: #( #__t_x #__t_x_2 #__t_x_3 #__t_y #__t_y_2 ))
+]
+
+{ #category : 'tests' }
 LLVMInlineSelfPluginTest >> testLeftToRightSingleEvaluationOfArguments [
 	"Side-effecting arguments must be evaluated left-to-right and exactly once on both #checked exact-class hit and #checked subclass-override miss"
 

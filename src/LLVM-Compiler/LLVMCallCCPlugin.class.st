@@ -110,14 +110,7 @@ LLVMCallCCPlugin >> containsReferencesTo: targetSym in: aNode shadowed: shadowed
 { #category : 'private - naming' }
 LLVMCallCCPlugin >> freshTempName: aPrefix [
 
-	| candidate index |
-	candidate := aPrefix asSymbol.
-	index := 1.
-	[ usedNames includes: candidate ] whileTrue: [
-		index := index + 1.
-		candidate := (aPrefix , '_' , index printString) asSymbol ].
-	usedNames add: candidate.
-	^ candidate asString
+	^ self freshName: aPrefix notIn: usedNames
 ]
 
 { #category : 'private - lowering' }

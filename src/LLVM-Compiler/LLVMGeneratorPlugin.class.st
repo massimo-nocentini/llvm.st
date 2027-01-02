@@ -239,14 +239,7 @@ LLVMGeneratorPlugin >> emitToState: stateId statement: aNode [
 { #category : 'private - naming' }
 LLVMGeneratorPlugin >> freshNamePrefixed: prefixString [
 
-	| idx candidate |
-	candidate := prefixString asSymbol.
-	idx := 0.
-	[ usedNames includes: candidate ] whileTrue: [
-		idx := idx + 1.
-		candidate := (prefixString , '_' , idx asString) asSymbol ].
-	usedNames add: candidate.
-	^ candidate
+	^ (self freshName: prefixString notIn: usedNames) asSymbol
 ]
 
 { #category : 'private - naming' }

@@ -199,6 +199,20 @@ LLVMPragmaPlugin >> errorNoticeClass [
 		  ifAbsent: [ Smalltalk globals at: #RBErrorNotice ]
 ]
 
+{ #category : 'ast nodes' }
+LLVMPragmaPlugin >> freshName: aPrefix notIn: usedNames [
+	"Answer aPrefix, or aPrefix with the first free number, and add it to the symbols of usedNames"
+
+	| candidate index |
+	candidate := aPrefix asSymbol.
+	index := 1.
+	[ usedNames includes: candidate ] whileTrue: [
+		index := index + 1.
+		candidate := (aPrefix , '_' , index printString) asSymbol ].
+	usedNames add: candidate.
+	^ candidate asString
+]
+
 { #category : 'analysis' }
 LLVMPragmaPlugin >> hasAnalyzedSelfVariableIn: aNode [
 	"Before semantic analysis (addParsePlugin:), `self` is still an unresolved variable (isSelfVariable = false);
